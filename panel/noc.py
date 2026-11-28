@@ -141,7 +141,7 @@ def probe_all(routers, default_community):
 def health_round(conn, cur, s):
     cur.execute("SELECT id, shortname, nasname, snmp_community, snmp_port FROM nas ORDER BY id LIMIT 500")
     routers = cur.fetchall()
-    cur.execute("SELECT nasipaddress AS ip, COUNT(*) AS c FROM radacct WHERE acctstoptime IS NULL GROUP BY nasipaddress")
+    cur.execute("SELECT nasipaddress AS ip, COUNT(DISTINCT username) AS c FROM radacct WHERE acctstoptime IS NULL GROUP BY nasipaddress")
     ppp = {r["ip"]: int(r["c"]) for r in cur.fetchall()}
     cur.execute("SELECT * FROM nas_health")
     prev = {r["nas_id"]: r for r in cur.fetchall()}

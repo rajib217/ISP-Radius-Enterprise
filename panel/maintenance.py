@@ -412,7 +412,7 @@ def main():
     import core
     core.apply_timezone(s.get("timezone"))
 
-    cur.execute("SELECT COUNT(*) AS c FROM radacct WHERE acctstoptime IS NULL")
+    cur.execute("SELECT COUNT(DISTINCT username) AS c FROM radacct WHERE acctstoptime IS NULL")
     online = cur.fetchone()["c"]
     cur.execute("INSERT INTO stats_snapshots (ts, online) VALUES (NOW(), %s) "
                 "ON DUPLICATE KEY UPDATE online = VALUES(online)", (online,))
@@ -483,6 +483,13 @@ def main():
 
     stale = int(s["stale_minutes"])
     if stale > 0:
+        # a live session is silent for up to one interim interval (Settings > interim interval); closing it earlier
+        # makes a connected customer look offline. So wait at least two missed updates plus 5 minutes
+        try:
+            interim = int(s.get("interim_interval") or 600)
+        except ValueError:
+            interim = 600
+        stale = max(stale, -(-interim * 2 // 60) + 5)
         cur.execute(
             "UPDATE radacct SET acctstoptime = COALESCE(acctupdatetime, acctstarttime), "
             "acctterminatecause = 'Stale-Session' "

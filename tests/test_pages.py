@@ -968,6 +968,34 @@ def check_rules(flask_app, ids):
           "radclient reads the router secret from a private temp file (-S) that is removed afterwards; it is never "
           "on the command line " + repr([c for c, _x, _y in _seen]))
 
+    # ---- online count: one customer with two open sessions (a leftover row after a router reboot) is one online;
+    #      a session closed as stale comes back with its next interim update; a real Stop / an admin reset stays closed
+    _ou = one("SELECT username FROM subscribers ORDER BY id LIMIT 1")["username"]
+    _on0 = adm.get("/api/live").get_json()["online"]
+    _had = one("SELECT COUNT(*) AS c FROM radacct WHERE username = %s AND acctstoptime IS NULL", (_ou,))["c"]
+    run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, acctstarttime, acctupdatetime) VALUES "
+        "('ci-dup1', 'ci-dup1-u', %s, '10.9.9.8', NOW() - INTERVAL 3 HOUR, NOW() - INTERVAL 2 HOUR), "
+        "('ci-dup2', 'ci-dup2-u', %s, '10.9.9.8', NOW() - INTERVAL 1 HOUR, NOW())", (_ou, _ou))
+    _on1 = adm.get("/api/live").get_json()["online"]
+    run("UPDATE radacct SET acctstoptime = COALESCE(acctupdatetime, acctstarttime), acctterminatecause = 'Stale-Session' "
+        "WHERE acctuniqueid IN ('ci-dup1-u', 'ci-dup2-u')")
+    run("UPDATE radacct SET acctstoptime = NOW(), acctterminatecause = 'Admin-Reset' WHERE acctuniqueid = 'ci-dup2-u'")
+    _closed = one("SELECT acctstoptime IS NULL AS open FROM radacct WHERE acctuniqueid = 'ci-dup1-u'")["open"]
+    # an interim update (what FreeRADIUS's interim-update query does: newer acctupdatetime, counters; no stop time)
+    run("UPDATE radacct SET acctupdatetime = NOW(), acctsessiontime = 3600, acctinputoctets = 5 "
+        "WHERE acctuniqueid IN ('ci-dup1-u', 'ci-dup2-u')")
+    _back = one("SELECT acctstoptime IS NULL AS open, acctterminatecause AS why FROM radacct WHERE acctuniqueid = 'ci-dup1-u'")
+    _reset = one("SELECT acctstoptime IS NULL AS open FROM radacct WHERE acctuniqueid = 'ci-dup2-u'")["open"]
+    # a Stop for the reopened session closes it for good
+    run("UPDATE radacct SET acctstoptime = NOW(), acctterminatecause = 'User-Request', acctupdatetime = NOW() + INTERVAL 1 SECOND "
+        "WHERE acctuniqueid = 'ci-dup1-u'")
+    _stop = one("SELECT acctstoptime IS NULL AS open, acctterminatecause AS why FROM radacct WHERE acctuniqueid = 'ci-dup1-u'")
+    run("DELETE FROM radacct WHERE acctuniqueid IN ('ci-dup1-u', 'ci-dup2-u')")
+    check(_on1 == _on0 + (0 if _had else 1) and not _closed and _back == {"open": 1, "why": ""} and not _reset
+          and _stop == {"open": 0, "why": "User-Request"},
+          "online count: two open sessions of one customer count once; a stale-closed session reopens on its next "
+          "interim update; an admin reset and a real Stop stay closed " + repr((_on0, _on1, _had, _back, _reset, _stop)))
+
     # ---- dashboard: Expired online / Disabled online open their lists, and each card's number is that list's count
     _eo = one("SELECT id, username, expiry_date, status, grace_until FROM subscribers WHERE status = 'active' ORDER BY id LIMIT 1")
     run("UPDATE subscribers SET expiry_date = CURDATE() - INTERVAL 2 DAY, grace_until = NULL WHERE id = %s", (_eo["id"],))

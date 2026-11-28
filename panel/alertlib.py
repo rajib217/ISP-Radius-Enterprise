@@ -180,7 +180,7 @@ def run(conn, cur, s):
         a = cur.fetchone() or {}
         cur.execute("SELECT COALESCE(SUM(amount), 0) AS m, COUNT(*) AS n FROM payments WHERE DATE(paid_at) = CURDATE() - INTERVAL 1 DAY")
         p = cur.fetchone() or {}
-        cur.execute("SELECT COUNT(*) AS c FROM radacct WHERE acctstoptime IS NULL")
+        cur.execute("SELECT COUNT(DISTINCT username) AS c FROM radacct WHERE acctstoptime IS NULL")
         on = cur.fetchone()["c"]
         cur_name = s.get("currency", "")
         msgs.append("☀️ %s daily summary\nOnline now: %d of %d customers\nExpiring today: %d, tomorrow: %d, in 2-3 days: %d\n"

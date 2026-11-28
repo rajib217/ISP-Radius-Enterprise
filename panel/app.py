@@ -279,7 +279,7 @@ def inject():
     nav_nodes = nav.build() if getattr(g, "me", None) else []
     live_online = None
     if _sees_live():          # the topbar "online" pill: ISP-wide count, so admin and staff with Online access only
-        live_online = q("SELECT COUNT(*) AS c FROM radacct WHERE acctstoptime IS NULL", one=True)["c"]
+        live_online = q("SELECT COUNT(DISTINCT username) AS c FROM radacct WHERE acctstoptime IS NULL", one=True)["c"]
     return {
         "full_width": nav.full_width() if getattr(g, "me", None) else False,
         "me": getattr(g, "me", None),
@@ -627,7 +627,7 @@ def dashboard():
            "SUM(" + db.expiring_sql(7) + ") AS expiring "
            "FROM subscribers s", one=True)
     stats = {k: n(v) for k, v in st.items()}
-    online = q("SELECT COUNT(*) AS c FROM radacct WHERE acctstoptime IS NULL", one=True)["c"]
+    online = q("SELECT COUNT(DISTINCT username) AS c FROM radacct WHERE acctstoptime IS NULL", one=True)["c"]
 
     snaps = q("SELECT ts, online FROM stats_snapshots WHERE ts >= NOW() - INTERVAL 24 HOUR ORDER BY ts")
     series = {"labels": [s["ts"].strftime("%H:%M") for s in snaps],
@@ -675,7 +675,7 @@ def dashboard():
 def api_live():
     if g.get("me") and core.my_downline() is not None:
         abort(403)            # ISP-wide numbers; sellers (and their own staff) see only their own customers
-    online = q("SELECT COUNT(*) AS c FROM radacct WHERE acctstoptime IS NULL", one=True)["c"]
+    online = q("SELECT COUNT(DISTINCT username) AS c FROM radacct WHERE acctstoptime IS NULL", one=True)["c"]
     bad = q("SELECT COUNT(*) AS c FROM radpostauth WHERE reply = 'Access-Reject' "
             "AND authdate >= NOW() - INTERVAL 1 HOUR", one=True)["c"]
     return jsonify(online=online, rejects_hour=bad, time=datetime.now().strftime("%H:%M:%S"))

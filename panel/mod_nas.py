@@ -50,7 +50,7 @@ def nas_list():
     pg = pager(total)
     rows = q("SELECT n.id, n.nasname, n.shortname, n.type, n.description, n.group_id, n.coa_enabled, n.last_status, n.snmp_community, n.seller, "
              "n.last_checked, g.name AS group_name, "
-             "(SELECT COUNT(*) FROM radacct ra WHERE ra.nasipaddress = n.nasname AND ra.acctstoptime IS NULL) "
+             "(SELECT COUNT(DISTINCT ra.username) FROM radacct ra WHERE ra.nasipaddress = n.nasname AND ra.acctstoptime IS NULL) "
              "AS online FROM nas n LEFT JOIN nas_groups g ON g.id = n.group_id" + cond +
              " ORDER BY n.id LIMIT %s OFFSET %s", params + [pg["per"], pg["offset"]])
     if core.can("network", "edit"):
@@ -173,7 +173,7 @@ def nas_ping_all():
 @route("/nas-groups", module="network")
 def nas_groups():
     rows = q("SELECT g.id, g.name, g.note, COUNT(n.id) AS routers, "
-             "COALESCE(SUM((SELECT COUNT(*) FROM radacct ra WHERE ra.nasipaddress = n.nasname "
+             "COALESCE(SUM((SELECT COUNT(DISTINCT ra.username) FROM radacct ra WHERE ra.nasipaddress = n.nasname "
              "AND ra.acctstoptime IS NULL)), 0) AS online FROM nas_groups g LEFT JOIN nas n ON n.group_id = g.id "
              "GROUP BY g.id, g.name, g.note ORDER BY g.name")
     return render_template("nas_groups.html", rows=rows)
@@ -578,7 +578,7 @@ def network_diagram():
     if core.my_downline() is not None:
         return redirect(url_for("olts"))
     nases = q("SELECT n.id, n.shortname, n.nasname, n.last_status, g.name AS gname, "
-              "(SELECT COUNT(*) FROM radacct ra WHERE ra.nasipaddress = n.nasname AND ra.acctstoptime IS NULL) AS online "
+              "(SELECT COUNT(DISTINCT ra.username) FROM radacct ra WHERE ra.nasipaddress = n.nasname AND ra.acctstoptime IS NULL) AS online "
               "FROM nas n LEFT JOIN nas_groups g ON g.id = n.group_id ORDER BY g.name, n.shortname LIMIT 60")
     devs = q("SELECT d.id, d.name, d.kind, d.ip, d.nas_id, d.last_status, "
              "(SELECT COUNT(*) FROM onus o WHERE o.olt_id = d.id) AS onus FROM net_devices d ORDER BY d.kind, d.name LIMIT 200")

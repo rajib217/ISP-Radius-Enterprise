@@ -768,6 +768,13 @@ ALTER TABLE sub_notifications ADD KEY IF NOT EXISTS idx_batch (batch);
 -- when the login was refused for a username that is not a customer. Accepted logins and existing customers' wrong
 -- passwords are never stored (every customer has radcheck rows; radcheck and radpostauth share FreeRADIUS's
 -- collation, the panel tables may not yet on a fresh install). maintenance.py wipes the kept ones after 3 days.
+-- A session the maintenance job closed as 'Stale-Session' (no router update for a while, e.g. while FreeRADIUS or
+-- the link was down) that is still connected: its next Interim-Update only moves acctupdatetime forward, so the row
+-- stayed closed and the customer looked offline. Reopen it then. A real Stop sets acctstoptime and is not touched.
+-- (acctterminatecause is set first: both conditions read the original acctstoptime.)
+DROP TRIGGER IF EXISTS radacct_stale_back;
+CREATE TRIGGER radacct_stale_back BEFORE UPDATE ON radacct FOR EACH ROW SET NEW.acctterminatecause = IF(OLD.acctterminatecause = 'Stale-Session' AND NEW.acctstoptime <=> OLD.acctstoptime AND NEW.acctupdatetime > OLD.acctupdatetime, '', NEW.acctterminatecause), NEW.acctstoptime = IF(OLD.acctterminatecause = 'Stale-Session' AND NEW.acctstoptime <=> OLD.acctstoptime AND NEW.acctupdatetime > OLD.acctupdatetime, NULL, NEW.acctstoptime);
+
 DROP TRIGGER IF EXISTS radpostauth_pass;
 CREATE TRIGGER radpostauth_pass BEFORE INSERT ON radpostauth FOR EACH ROW SET NEW.pass = IF(NEW.reply = 'Access-Reject' AND NEW.username <> '' AND NOT EXISTS (SELECT 1 FROM radcheck WHERE username = NEW.username), LEFT(NEW.pass, 64), '');
 UPDATE radpostauth p SET p.pass = '' WHERE p.pass <> '' AND (p.reply <> 'Access-Reject' OR EXISTS (SELECT 1 FROM radcheck rc WHERE rc.username = p.username));

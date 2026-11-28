@@ -123,7 +123,7 @@ def _service():
 def _summary():
     rows = q("SELECT reply, COUNT(*) AS c FROM radpostauth WHERE authdate >= NOW() - INTERVAL 1 HOUR GROUP BY reply")
     by = {r["reply"]: int(r["c"]) for r in rows}
-    online = q("SELECT COUNT(*) AS c FROM radacct WHERE acctstoptime IS NULL", one=True)["c"]
+    online = q("SELECT COUNT(DISTINCT username) AS c FROM radacct WHERE acctstoptime IS NULL", one=True)["c"]
     return {"accept": by.get("Access-Accept", 0), "reject": by.get("Access-Reject", 0), "online": int(online or 0)}
 
 

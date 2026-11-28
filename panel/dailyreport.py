@@ -58,7 +58,7 @@ def build(cur, day):
     d["subs"] = {k: int(c.get(k) or 0) for k in ("new_c", "total", "dues_n", "exp_today", "exp_tomorrow", "exp_3")}
     due = _one(cur, "SELECT COALESCE(SUM(" + db.DUE_SQL + "), 0) AS amount FROM subscribers s WHERE " + db.ENDED)
     d["subs"]["dues_amount"] = float(due.get("amount") or 0)
-    d["online"] = int(_one(cur, "SELECT COUNT(*) AS c FROM radacct WHERE acctstoptime IS NULL").get("c") or 0)
+    d["online"] = int(_one(cur, "SELECT COUNT(DISTINCT username) AS c FROM radacct WHERE acctstoptime IS NULL").get("c") or 0)
     t = _one(cur, "SELECT SUM(created_at >= %s AND created_at < %s) AS opened, SUM(closed_at >= %s AND closed_at < %s) AS closed, "
                   "SUM(status IN ('open', 'pending')) AS open_now FROM tickets", (start, end, start, end))
     d["tickets"] = {k: int(t.get(k) or 0) for k in ("opened", "closed", "open_now")}
