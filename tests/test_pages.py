@@ -4160,6 +4160,10 @@ def check_rules(flask_app, ids):
     check("setSvgLabel" in _cjs and "tabindex" in _cjs and '"sr-only"' in _cjs
           and "data-autosubmit" in _ajs and "tok-eye" in _ajs and "syncConfirm" in _ajs and "isp-dash-" in _ajs,
           "charts are keyboard-readable with a hidden data table, and the moved settings scripts and bulk/dashboard helpers live in app.js")
+    _tbl_fn = _cjs.split("function addTable", 1)[1].split("\n  }\n", 1)[0] if "function addTable" in _cjs else ""
+    check('box.className = "sr-only"' in _tbl_fn and "t.className" not in _tbl_fn and "box.appendChild(t)" in _tbl_fn,
+          "a chart's hidden data table sits in a 1px div (a table itself ignores height: 1px and stretched the page "
+          "into endless blank scroll)")
     _bk = open(os.path.join(ROOT, "panel", "templates", "settings_backup.html"), encoding="utf-8").read()
     _st = open(os.path.join(ROOT, "panel", "templates", "settings.html"), encoding="utf-8").read()
     _sl = open(os.path.join(ROOT, "panel", "templates", "settings_logs.html"), encoding="utf-8").read()

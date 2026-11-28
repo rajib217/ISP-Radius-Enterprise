@@ -28,8 +28,12 @@
      visually-hidden data table below stays in the accessibility tree, and the donut legend links stay reachable. */
   function setSvgLabel(svgEl, text) { svgEl.setAttribute("tabindex", "0"); svgEl.setAttribute("aria-label", text); }
   function addTable(host, caption, headers, rows) {
+    /* The hidden box is a div around the table, not the table itself: a table ignores height: 1px and grows to fit
+       its rows, so a 24-hour chart's table (hundreds of rows) made the page thousands of pixels taller than its
+       content (endless blank scroll; the sticky sidebar scrolled away with the end of the layout). */
+    var box = document.createElement("div");
+    box.className = "sr-only";
     var t = document.createElement("table");
-    t.className = "sr-only";
     var cap = document.createElement("caption"); cap.textContent = caption; t.appendChild(cap);
     var thead = document.createElement("thead"), thr = document.createElement("tr");
     headers.forEach(function (h) { var th = document.createElement("th"); th.textContent = h; thr.appendChild(th); });
@@ -41,7 +45,8 @@
       tb.appendChild(tr);
     });
     t.appendChild(tb);
-    host.appendChild(t);
+    box.appendChild(t);
+    host.appendChild(box);
   }
   function keyNav(el, count, showAt, hide) {
     var idx = -1;
