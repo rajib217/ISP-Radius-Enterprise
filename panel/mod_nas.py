@@ -10,6 +10,7 @@ from markupsafe import escape
 
 import core
 import mod_network
+import radius
 from core import NAS_NAME_RE, audit, commit, get_db, insert, pager, q, route, x
 
 NAS_TYPES = [("mikrotik", "MikroTik"), ("cisco", "Cisco"), ("juniper", "Juniper"), ("huawei", "Huawei"),
@@ -18,13 +19,10 @@ GROUP_RE = re.compile(r"^[A-Za-z0-9_. \-]{2,64}$")
 
 
 def reload_radius():
+    """Open the firewall for the routers, then restart FreeRADIUS so it reads the router list again, unless its
+    settings check fails (then the running server is left alone). ("ok" | "check" | "fail", message)."""
     sync_firewall()
-    try:
-        r = subprocess.run(["sudo", "-n", "/usr/bin/systemctl", "restart", "freeradius"],
-                           capture_output=True, text=True, timeout=20)
-        return r.returncode == 0, (r.stderr or r.stdout).strip()
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, str(exc)
+    return radius.restart_freeradius()
 
 
 def sync_firewall():
@@ -111,10 +109,16 @@ def nas_save():
         x("UPDATE nas SET seller = %s WHERE nasname = %s", (seller, name))
     audit("nas_saved", name)
     commit()
-    ok, msg = reload_radius()
-    flash("Router saved and RADIUS restarted, so it is active now." if ok else
-          "Router saved, but RADIUS could not restart (%s). Run: sudo systemctl restart freeradius" % (msg or "unknown error"),
-          "success" if ok else "warn")
+    st, msg = reload_radius()
+    if st == "ok":
+        flash("Router saved and RADIUS restarted, so it is active now.", "success")
+    elif st == "check":
+        flash("Router saved, but RADIUS was not restarted: it would not start with its current settings (%s). "
+              "The running RADIUS was left alone, so logins keep working; the new router works after this is fixed "
+              "and RADIUS is restarted (Server tools)." % msg, "warn")
+    else:
+        flash("Router saved, but RADIUS could not restart (%s). Run: sudo systemctl restart freeradius"
+              % (msg or "unknown error"), "warn")
     return redirect(url_for("nas_list"))
 
 

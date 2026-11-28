@@ -73,6 +73,9 @@ if (( ${NEED:-0} > ${HAVE:-0} )); then
    Run it once by hand on the server:  cd $SRC_DIR && sudo ./install.sh
    (Nothing was changed. Customers stay online.)"
 fi
+# the panel's sudo rules (FreeRADIUS config check + restart); checked with visudo, the old file stays if this fails
+bash "$SRC_DIR/deploy/isp-panel-sudoers.sh" \
+  || c_warn "Could not refresh /etc/sudoers.d/isp-panel: the panel restarts FreeRADIUS without checking its settings first."
 
 # ------------------------------------------------------------ 1. stage and test
 c_ok "Staging the new code"

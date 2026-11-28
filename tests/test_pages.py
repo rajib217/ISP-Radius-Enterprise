@@ -904,6 +904,70 @@ def check_rules(flask_app, ids):
           "ONUs can't be added by hand (no button, the form is refused); Edit changes only the note")
     run("DELETE FROM onus WHERE name LIKE 'ONU-CI-%%'")
 
+    # ---- FreeRADIUS restart: its own settings check runs first; when that fails the running server is left alone.
+    #      radclient gets the router secret from a private file (-S), never on the command line
+    import radius as _frr
+
+    class _Done:
+        def __init__(self, code, out=""):
+            self.returncode, self.stdout, self.stderr = code, out, ""
+
+    _calls, _seen = [], []
+    _check = {"res": (0, "")}
+
+    def _fake_run(cmd, **kw):
+        cmd = list(cmd)
+        _calls.append(cmd)
+        if "-Cx" in cmd:
+            return _Done(*_check["res"])
+        if cmd and cmd[0] == "radclient":
+            _f = cmd[cmd.index("-S") + 1]
+            _seen.append((cmd, open(_f).read(), _f))
+            return _Done(0, "Received Disconnect-ACK" if "disconnect" in cmd else "Received Access-Accept")
+        return _Done(0)
+
+    _orig_run, _orig_which = subprocess.run, _frr.shutil.which
+    subprocess.run, _frr.shutil.which = _fake_run, (lambda *a, **k: "/usr/sbin/freeradius")
+    try:
+        _check["res"] = (1, "Loading sql\nrlm_sql_mysql: Couldn't connect to MySQL server: Access denied for user "
+                            "'radius'@'127.0.0.1'\nInstantiation failed for module \"sql\"")
+        del _calls[:]
+        _bad = _frr.restart_freeradius()
+        _bad_restarted = any("restart" in c for c in _calls)
+        _tr = adm.post("/tools/reload", data={"_csrf": "ci"})
+        _ns = adm.post("/nas/save", data={"_csrf": "ci", "nasname": "10.9.9.250", "shortname": "ci-frcheck",
+                                          "type": "mikrotik", "secret": "ci-secret-1"})
+        _tr_restarted = any("restart" in c for c in _calls)
+        _check["res"] = (0, "")
+        del _calls[:]
+        _good = _frr.restart_freeradius()
+        _good_cmds = [c[:5] for c in _calls]
+        _check["res"] = (1, "sudo: a password is required")
+        del _calls[:]
+        _nosudo = _frr.restart_freeradius()
+        _nosudo_restarted = any("restart" in c for c in _calls)
+        _d = _frr.disconnect_session("10.9.9.9", "s3cr3t-ci", 3799, "user1", "81a00001")
+        _l = _frr.test_login("user1", "pw", "loc4l-ci")
+    finally:
+        subprocess.run, _frr.shutil.which = _orig_run, _orig_which
+    _tools = adm.get("/tools").get_data(as_text=True)
+    run("DELETE FROM nas WHERE nasname = '10.9.9.250'")
+    check(_bad[0] == "check" and "Access denied" in _bad[1] and not _bad_restarted and not _tr_restarted
+          and _tr.status_code == 302 and _ns.status_code == 302
+          and "Nothing was stopped" in _tools and "was left alone" in _tools
+          and _good[0] == "ok" and _good_cmds == [["sudo", "-n", "-u", "freerad", "/usr/sbin/freeradius"],
+                                                  ["sudo", "-n", "/usr/bin/systemctl", "restart", "freeradius"]]
+          and _nosudo[0] == "ok" and _nosudo_restarted,
+          "FreeRADIUS restart: a failing settings check stops it (Server tools and router save say so); a passing "
+          "check restarts; no sudo rule yet restarts as before " + repr((_bad, _good, _nosudo, _good_cmds)))
+    check(_d[0] is True and _l[0] is True and len(_seen) == 2
+          and all("s3cr3t-ci" not in " ".join(c) and "loc4l-ci" not in " ".join(c) for c, _x, _y in _seen)
+          and [x for _c, x, _y in _seen] == ["s3cr3t-ci\n", "loc4l-ci\n"]
+          and not any(os.path.exists(f) for _c, _x, f in _seen)
+          and _seen[0][0][-1] == "disconnect" and _seen[1][0][-1] == "auth",
+          "radclient reads the router secret from a private temp file (-S) that is removed afterwards; it is never "
+          "on the command line " + repr([c for c, _x, _y in _seen]))
+
     # ---- dashboard: Expired online / Disabled online open their lists, and each card's number is that list's count
     _eo = one("SELECT id, username, expiry_date, status, grace_until FROM subscribers WHERE status = 'active' ORDER BY id LIMIT 1")
     run("UPDATE subscribers SET expiry_date = CURDATE() - INTERVAL 2 DAY, grace_until = NULL WHERE id = %s", (_eo["id"],))

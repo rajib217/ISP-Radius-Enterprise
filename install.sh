@@ -841,12 +841,8 @@ WantedBy=timers.target
 EOF
 sed -i "s#__APP__#$APP_DIR#g" /etc/systemd/system/isp-panel*.service
 
-# allow the panel to reload FreeRADIUS after NAS changes (nothing else)
-cat > /etc/sudoers.d/isp-panel <<'EOF'
-isp-panel ALL=(root) NOPASSWD: /usr/bin/systemctl reload freeradius, /usr/bin/systemctl restart freeradius, /usr/bin/systemctl start --no-block isp-panel-fwsync.service
-EOF
-chmod 440 /etc/sudoers.d/isp-panel
-visudo -cf /etc/sudoers.d/isp-panel >/dev/null || { rm -f /etc/sudoers.d/isp-panel; die "sudoers check failed"; }
+# allow the panel to check and restart FreeRADIUS after NAS changes (nothing else)
+bash "$SRC_DIR/deploy/isp-panel-sudoers.sh" || die "sudoers check failed"
 
 # ------------------------------------------------------------------ first data
 c_ok "Saving the company profile, super admin and router"

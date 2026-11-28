@@ -5,8 +5,11 @@ FreeRADIUS needs into the standard radcheck / radreply / radusergroup /
 radgroupreply tables so FreeRADIUS never has to know about the panel.
 """
 import ipaddress
+import os
 import re
+import shutil
 import subprocess
+import tempfile
 from datetime import date, datetime, time, timedelta
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -238,6 +241,64 @@ def _run(cmd, stdin, timeout):
         return "timeout"
 
 
+def _radclient(args, secret, stdin, timeout):
+    """radclient with the shared secret in a private temp file (-S), never on the command line, where any user on
+    the server could read it in the process list while the request runs."""
+    fd, path = tempfile.mkstemp(prefix="isp-radsecret-")        # mode 0600
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(secret + "\n")
+        return _run(["radclient", "-S", path] + args, stdin, timeout)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+# FreeRADIUS restart after router changes. It reads its router list (nas table) only when it starts, so a restart is
+# needed, but a restart that cannot start again (wrong database password, broken file) stops the server that is
+# running and every login is refused. So its own config check runs first, as the service user, like install.sh does.
+FR_BIN_DIRS = "/usr/sbin:/usr/bin:/sbin:/bin"     # same order as deploy/isp-panel-sudoers.sh
+_FR_ERR = re.compile(r"error|failed|denied|couldn't|cannot|unable", re.I)
+
+
+def check_freeradius():
+    """(True, "") the settings load; (False, why) a restart would fail; (None, why) the check can't run here
+    (no sudo rule yet: install.sh / update.sh writes it)."""
+    fr = shutil.which("freeradius", path=FR_BIN_DIRS)
+    if not fr:
+        return None, "freeradius not found"
+    try:
+        r = subprocess.run(["sudo", "-n", "-u", "freerad", fr, "-Cx", "-lstdout"],
+                           capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return False, "the settings check did not finish in 30 seconds"
+    except OSError as exc:
+        return None, str(exc)
+    if r.returncode == 0:
+        return True, ""
+    out = ((r.stdout or "") + (r.stderr or "")).strip()
+    if out.startswith("sudo:"):
+        return None, out.splitlines()[0]
+    errs = [ln.strip() for ln in out.splitlines() if _FR_ERR.search(ln)]
+    return False, ("; ".join(errs[:2]) or "the settings check failed")[:300]
+
+
+def restart_freeradius():
+    """Returns (status, message): "ok" restarted; "check" not restarted because it would not start again (nothing
+    was stopped); "fail" the restart itself failed."""
+    ok, why = check_freeradius()
+    if ok is False:
+        return "check", why
+    try:
+        r = subprocess.run(["sudo", "-n", "/usr/bin/systemctl", "restart", "freeradius"],
+                           capture_output=True, text=True, timeout=20)
+        return ("ok" if r.returncode == 0 else "fail"), (r.stderr or r.stdout or "").strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "fail", str(exc)
+
+
 def _quote_ok(value):
     return not any(ch in value for ch in ('"', "\\", "\n", "\r"))
 
@@ -257,8 +318,7 @@ def disconnect_session(nas_ip, secret, port, username, session_id, framed_ip=Non
             pkt += "Framed-IP-Address = %s\n" % framed_ip
         except ValueError:
             pass
-    out = _run(["radclient", "-x", "-t", "2", "-r", "1", "%s:%d" % (nas_ip, int(port)),
-                "disconnect", secret], pkt, 10)
+    out = _radclient(["-x", "-t", "2", "-r", "1", "%s:%d" % (nas_ip, int(port)), "disconnect"], secret, pkt, 10)
     if "Disconnect-ACK" in out:
         return True, "Disconnected"
     if "Disconnect-NAK" in out:
@@ -273,7 +333,7 @@ def test_login(username, password, secret):
     if not (_quote_ok(username) and _quote_ok(password)):
         return False, 'Quotes and backslashes are not supported in this test.'
     pkt = 'User-Name = "%s"\nUser-Password = "%s"\n' % (username, password)
-    out = _run(["radclient", "-x", "-t", "3", "-r", "1", "127.0.0.1:1812", "auth", secret], pkt, 10)
+    out = _radclient(["-x", "-t", "3", "-r", "1", "127.0.0.1:1812", "auth"], secret, pkt, 10)
     # never echo the tested password back to the page
     out = out.replace(password, "********") if password else out
     return "Access-Accept" in out, out.strip()

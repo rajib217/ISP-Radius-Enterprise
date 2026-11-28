@@ -1657,12 +1657,8 @@ def plan_delete(pid):
 #  NAS / routers
 # ====================================================================
 def reload_radius():
-    try:
-        r = subprocess.run(["sudo", "-n", "/usr/bin/systemctl", "restart", "freeradius"],
-                           capture_output=True, text=True, timeout=20)
-        return r.returncode == 0, (r.stderr or r.stdout).strip()
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, str(exc)
+    """("ok" | "check" | "fail", message): see radius.restart_freeradius."""
+    return radius.restart_freeradius()
 
 
 # ====================================================================
@@ -1776,11 +1772,16 @@ def tools():
 @app.route("/tools/reload", methods=["POST"])
 @admin_required
 def tools_reload():
-    ok, msg = reload_radius()
+    st, msg = reload_radius()
     audit("radius_reload", detail=msg)
     commit()
-    flash("FreeRADIUS restarted." if ok else "Restart failed: %s" % (msg or "unknown error"),
-          "success" if ok else "error")
+    if st == "ok":
+        flash("FreeRADIUS restarted.", "success")
+    elif st == "check":
+        flash("Not restarted: FreeRADIUS would not start with its current settings (%s). Nothing was stopped. "
+              "Fix this first; sudo freeradius -XC on the server shows the details." % msg, "error")
+    else:
+        flash("Restart failed: %s" % (msg or "unknown error"), "error")
     return redirect(url_for("tools"))
 
 
