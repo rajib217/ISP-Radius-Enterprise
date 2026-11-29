@@ -1258,18 +1258,30 @@ def check_rules(flask_app, ids):
           "All Subscribers > Payment: a pop-up adds any amount straight to the balance, returns to the list and keeps the "
           "method in the ledger " + repr((_pr.status_code, _pr.headers.get("Location"), _pl)))
 
-    # ---- the Renew drawer on All Subscribers starts with what the customer really pays (a reseller's customer: their
-    #      price + subscriber profit, not the package's list price); Activation never fills in the list price
-    _bc = one("SELECT s.id, p.price AS list_price, " + db.CUSTOMER_PRICE + " AS real_price FROM subscribers s "
+    # ---- All Subscribers > Renew opens the Subscriber Activation page with that customer chosen (no pop-up); the
+    #      price there is what the customer really pays (a reseller's customer: their price + subscriber profit), and
+    #      Activation never fills in the package's list price; the Payment pop-up no longer needs the Activation tick
+    _bc = one("SELECT s.id, s.username, s.plan_id, p.price AS list_price, " + db.CUSTOMER_PRICE + " AS real_price FROM subscribers s "
               "JOIN plans p ON p.id = s.plan_id WHERE s.username = 'banani.cafe'")
     _bc_pg = adm.get("/subscribers?q=banani.cafe").get_data(as_text=True)
-    _bc_at = _bc_pg.find('data-action="/subscribers/%d/renew"' % _bc["id"])
-    _bc_fill = _bc_pg[_bc_at:_bc_at + 400] if _bc_at >= 0 else ""
+    _bc_act = adm.get("/subscribers/activation?username=banani.cafe&next=/subscribers").get_data(as_text=True)
+    _bc_q = adm.get("/subscribers/charge-info?u=banani.cafe&plan=%d" % _bc["plan_id"])
+    _bc_price = (_bc_q.get_json(silent=True) or {}).get("price")
     _act_js = open(os.path.join(ROOT, "panel", "static", "js", "activation.js"), encoding="utf-8").read()
-    check(float(_bc["real_price"]) != float(_bc["list_price"]) and ('"amount": "%.2f"' % float(_bc["real_price"])) in _bc_fill
-          and "o.dataset.price" not in _act_js,
-          "Renew drawer: banani.cafe starts at what they pay (%.2f), not the list price (%.2f); Activation waits for the "
-          "customer's own price " % (float(_bc["real_price"]), float(_bc["list_price"])) + repr(_bc_fill[:200]))
+    _sp0 = run_q("SELECT fkey, allowed FROM role_funcs WHERE role = 'support' AND fkey IN ('sub.activation', 'sub.balance')")
+    run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('support', 'sub.activation', 0), ('support', 'sub.balance', 1) "
+        "ON DUPLICATE KEY UPDATE allowed = VALUES(allowed)")
+    _sup_subs = client(ids["staff"]).get("/subscribers").get_data(as_text=True)
+    run("DELETE FROM role_funcs WHERE role = 'support' AND fkey IN ('sub.activation', 'sub.balance')")
+    for _r in _sp0:
+        run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('support', %s, %s)", (_r["fkey"], _r["allowed"]))
+    check('href="/subscribers/activation?username=banani.cafe&amp;next=' in _bc_pg and 'id="renew-drawer"' not in _bc_pg
+          and '"banani.cafe"' in _bc_act and 'name="next" value="/subscribers"' in _bc_act
+          and _bc_price is not None and float(_bc_price) == float(_bc["real_price"]) != float(_bc["list_price"])
+          and "o.dataset.price" not in _act_js
+          and ('data-open="pay-dlg"' not in _sup_subs or 'id="pay-dlg"' in _sup_subs),
+          "Renew on All Subscribers opens Activation with the customer chosen; there banani.cafe costs what they pay (%s, not "
+          "the list price %.2f); Payment's pop-up shows without the Activation tick" % (_bc_price, float(_bc["list_price"])))
 
     # ---- All Subscribers > Activation opens the Subscriber Activation page (no pop-up), which brings you back after
     _sa_pg = adm.get("/subscribers").get_data(as_text=True)

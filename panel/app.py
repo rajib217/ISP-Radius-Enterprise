@@ -730,9 +730,7 @@ def subscribers():
     rows = q("SELECT s.id, s.username, s.full_name, s.phone, s.area, s.status, s.expiry_date, s.expiry_time, s.grace_until, "
              "s.mac_bind, s.static_ip, s.created_by, s.balance, s.photo, s.plan_id, p.label AS plan_label, p.download_mbps, p.upload_mbps, p.bandwidth_value, p.bandwidth_type, "
              "p.fixed_expire_time, s.expiry_date IS NOT NULL AND " + db.PKG_END + " <= NOW() AS ended, "
-             # what this customer really pays (their seller's price + subscriber profit, discount, fees): the Renew
-             # drawer starts with it, as the customer's own page does (mod_subs.customer_price)
-             "p.price AS plan_price, " + db.CUSTOMER_PRICE + " AS cust_price, p.validity_days AS plan_days, "
+             "p.price AS plan_price, p.validity_days AS plan_days, "
              "a.full_name AS seller_name, a.role AS seller_role, "
              "(SELECT value FROM radcheck rc WHERE rc.username = s.username AND rc.attribute = 'Cleartext-Password' "
              "LIMIT 1) AS password, "

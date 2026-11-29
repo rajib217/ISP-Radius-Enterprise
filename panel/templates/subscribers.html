@@ -134,8 +134,7 @@
           <td class="sel" data-card="select"><input class="row-check" type="checkbox" name="ids" value="{{ s.id }}" data-u="{{ s.username }}" form="bulkForm" aria-label="Select {{ s.username }}"></td>
           <td class="act nowrap" data-card="actions">
             {% if can('subscribers', 'edit') %}
-            {% if can_fn('sub.activation') %}<button type="button" class="ic purple" data-open="renew-drawer" data-action="{{ url_for('subscriber_renew', sid=s.id) }}" data-label="{{ s.username }}"
-              data-fill='{{ {"days": s.plan_days or 30, "amount": "%.2f"|format(s.cust_price|float), "next": request.full_path.rstrip("?")}|tojson }}' title="Renew package" aria-label="Renew {{ s.username }}">{{ icon('bolt') }}<span class="ic-label">Renew</span></button>{% endif %}
+            {% if can_fn('sub.activation') %}<a class="ic purple" href="{{ url_for('subscriber_activation', username=s.username, next=request.full_path.rstrip('?')) }}" title="Renew package" aria-label="Renew {{ s.username }}">{{ icon('bolt') }}<span class="ic-label">Renew</span></a>{% endif %}
             {% if s.online and can_fn('sub.disconnect') %}<form method="post" action="{{ url_for('subscriber_kick', sid=s.id) }}" class="inline" data-confirm="Disconnect {{ s.username }} now? The router lets them reconnect right away.">{{ csrf_input() }}<input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}"><button class="ic amber" type="submit" title="Disconnect session" aria-label="Disconnect {{ s.username }}">{{ icon('unplug') }}<span class="ic-label">Disconnect</span></button></form>{% endif %}
             {% if can_fn('sub.edit') %}<a class="ic gray" href="{{ url_for('subscriber_edit', sid=s.id) }}" title="Edit" aria-label="Edit {{ s.username }}">{{ icon('edit') }}<span class="ic-label">Edit</span></a>{% endif %}
             {% if can_fn('sub.balance') %}<button type="button" class="ic green" data-open="pay-dlg" data-action="{{ url_for('subscriber_balance', sid=s.id) }}" data-label="{{ s.username }}"
@@ -383,7 +382,6 @@
 </dialog>
 {% endif %}
 
-{% if can('subscribers', 'edit') and can_fn('sub.activation') %}
 {% if can_fn('sub.balance') %}
 <dialog class="modal" id="pay-dlg" aria-labelledby="pay-title">
   <form method="post" action="" autocomplete="off">
@@ -400,24 +398,6 @@
       <p class="help" style="margin:0">The amount goes straight into the customer's balance. Activation or Auto renew then takes the package price from it.{% if me.role in ('reseller', 'subreseller', 'retailer') %} It is taken from your own balance ({{ currency }} {{ '%.2f' % me.balance|float }}).{% endif %}</p>
     </div>
     <div class="modal-foot"><span class="grow"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Add to balance</button></div>
-  </form>
-</dialog>
-{% endif %}
-<dialog class="modal drawer" id="renew-drawer" aria-labelledby="renew-title">
-  <form method="post" action="" autocomplete="off">
-    {{ csrf_input() }}<input type="hidden" name="next" value="">
-    <div class="modal-head"><h2 id="renew-title">Renew <span class="mono" data-label-slot></span></h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
-    <div class="modal-body stack">
-      <p class="help">The days are added to the current expiry, or to today if it has passed, and the account is activated.</p>
-      <div class="grid2">
-        <div class="field"><label class="lbl" for="rd-days">Days to add</label><input id="rd-days" name="days" type="number" min="1" max="3650" value="30" required></div>
-        <div class="field"><label class="lbl" for="rd-amount">Amount received ({{ currency }})</label><input id="rd-amount" name="amount" class="mono" type="number" inputmode="decimal" min="0" step="0.01" value="0" required><div class="help">Filled with what this customer pays for their package (their seller's price, discount, taxes / fees). Extra fees are not included here.</div></div>
-      </div>
-      <div class="field"><label class="lbl">Paid by</label>
-        <div class="seg-choice" role="radiogroup">{% for v, l in (('cash', 'Cash'), ('bkash', 'bKash'), ('nagad', 'Nagad'), ('rocket', 'Rocket'), ('bank', 'Bank')) %}<label><input type="radio" name="method" value="{{ v }}" {{ 'checked' if v == 'cash' }}><span>{{ l }}</span></label>{% endfor %}</div></div>
-      <div class="field"><label class="lbl" for="rd-note">Note</label><input id="rd-note" name="note" maxlength="255" placeholder="Receipt number, who paid…"></div>
-    </div>
-    <div class="modal-foot"><span class="grow"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Renew</button></div>
   </form>
 </dialog>
 {% endif %}
