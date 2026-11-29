@@ -68,7 +68,6 @@ STRUCTURE = [
     ]),
     _g("acct", "Accounting", "dollar", module="accounting", items=[
         _i("Payments", "payments", ["payments", "receipt", "payment_add"]),
-        _i("Receive payment", "receive"),
         _i("Cashflow", "cashflow", ["cashflow", "cashflow_categories", "expenses"], fn="cf.module"),
         _i("Income & expense", "acct_summary"),
         _i("Daily report", "daily_report", ["daily_report"], office=True),

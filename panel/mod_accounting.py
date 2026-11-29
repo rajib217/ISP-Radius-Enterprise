@@ -185,22 +185,6 @@ def payment_delete(pid):
     return redirect(url_for("payments"))
 
 
-@route("/accounting/receive", module="accounting")
-def receive():
-    text = request.args.get("q", "").strip()
-    rows = []
-    if text:
-        like = "%" + text + "%"
-        names = core.my_downline()
-        rows = q("SELECT s.id, s.username, s.full_name, s.phone, s.area, s.status, s.expiry_date, p.label AS plan_label, "
-                 "p.price, s.expiry_date IS NOT NULL AND " + db.PKG_END + " <= NOW() AS ended FROM subscribers s LEFT JOIN plans p ON p.id = s.plan_id WHERE (s.username LIKE %s "
-                 "OR s.full_name LIKE %s OR s.phone LIKE %s)" + ("" if names is None else " AND s.created_by IN " + _in(names)) +
-                 " ORDER BY s.username LIMIT 20", [like, like, like] + ([] if names is None else list(names)))
-        for r in rows:
-            r["expired"] = bool(r["ended"])     # at the package's real end time, not just the date
-    return render_template("receive.html", rows=rows, text=text)
-
-
 # ===================================================================== cashflow
 # The company's own book: income and expenses written by hand (table expenses, column kind), plus the money resellers /
 # sub-resellers / retailers pay in for balance (their balance topups: bKash, or balance added by staff), which shows on

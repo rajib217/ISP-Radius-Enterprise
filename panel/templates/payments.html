@@ -6,7 +6,7 @@
   <div><h1>Payments</h1><p class="sub">{{ '{:,}'.format(tot.c) }} payment{{ '' if tot.c == 1 else 's' }} · {{ currency }} {{ tot.total|money }}</p></div>
   <div class="actions">
     {% if can_fn('inv.export') or can_fn('pay.export') %}<a class="btn" href="{{ url_for('payments_export', **keep) }}">{{ icon('download') }}Export CSV</a>{% endif %}
-    {% if can('accounting', 'edit') %}<a class="btn" href="{{ url_for('receive') }}">{{ icon('card') }}Receive payment</a>
+    {% if can('accounting', 'edit') %}
     {% if can_fn('inv.add') %}<button class="btn primary" data-open="pay-dlg" data-new>{{ icon('plus') }}Add other payment</button>{% endif %}{% endif %}
   </div>
 </div>
@@ -84,7 +84,7 @@
     {{ csrf_input() }}
     <div class="modal-head"><h2 id="pay-title">Add other payment</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
     <div class="modal-body stack">
-      <p class="muted" style="margin:0">For money that does not renew the connection: installation fee, device sale, old dues. To renew, use Receive payment.</p>
+      <p class="muted" style="margin:0">For money that does not renew the connection: installation fee, device sale, old dues. To renew, use Renew on the customer, or Activation.</p>
       <div class="grid-2">
         <div class="field"><label class="lbl" for="pp-user">Username</label><input id="pp-user" name="username" required spellcheck="false"></div>
         <div class="field"><label class="lbl" for="pp-amount">Amount ({{ currency }})</label><input id="pp-amount" name="amount" type="number" inputmode="decimal" step="0.01" min="0.01" required></div>

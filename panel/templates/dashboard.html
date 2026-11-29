@@ -12,7 +12,7 @@
 
 <div class="quick" aria-label="Quick actions">
   {% if can('subscribers', 'edit') %}<a class="btn primary" href="{{ url_for('subscriber_new') }}">{{ icon('plus') }}Subscriber</a>{% endif %}
-  {% if can('accounting', 'edit') %}<a class="btn primary" href="{{ url_for('receive') }}">{{ icon('check') }}Activation</a>{% endif %}
+  {% if can('subscribers', 'edit') and (can_fn('sub.activation') or can_fn('sub.mass_activation')) %}<a class="btn primary" href="{{ url_for('subscriber_activation') }}">{{ icon('check') }}Activation</a>{% endif %}
   {% if can('subscribers', 'edit') %}<a class="btn primary" href="{{ url_for('import_csv') }}">{{ icon('upload') }}Import</a>{% endif %}
   {% if can('subscribers') %}<a class="btn primary" href="{{ url_for('subscribers_export') }}">{{ icon('download') }}Export</a>{% endif %}
   {% if can('accounting', 'edit') %}<a class="btn primary" href="{{ url_for('payments') }}">{{ icon('file') }}New Invoice</a>{% endif %}

@@ -996,18 +996,17 @@ def check_rules(flask_app, ids):
           "online count: two open sessions of one customer count once; a stale-closed session reopens on its next "
           "interim update; an admin reset and a real Stop stay closed " + repr((_on0, _on1, _had, _back, _reset, _stop)))
 
-    # ---- Receive payment on a phone: the blue Receive button keeps its colour in the card (it was white on white);
-    #      a customer without a name shows the phone, not "— · phone"
-    _rv = one("SELECT id, username, full_name, phone FROM subscribers WHERE phone <> '' ORDER BY id LIMIT 1")
-    run("UPDATE subscribers SET full_name = '' WHERE id = %s", (_rv["id"],))
-    _rv_pg = adm.get("/accounting/receive?q=" + _rv["username"]).get_data(as_text=True)
-    run("UPDATE subscribers SET full_name = %s WHERE id = %s", (_rv["full_name"], _rv["id"]))
-    _rv_row = _rv_pg.split("<b class=\"mono\">%s</b>" % _rv["username"], 1)[-1].split("</td>", 1)[0]
+    # ---- Receive payment is gone (not wanted): no page, no menu item, no links; Home's Activation opens Activation;
+    #      a phone card keeps the blue button colour (white text no longer on white)
+    _rv_code = adm.get("/accounting/receive").status_code
+    _rv_home = adm.get("/").get_data(as_text=True)
+    _rv_pays = adm.get("/payments").get_data(as_text=True)
+    _rv_subs = adm.get("/subscribers").get_data(as_text=True)
     _css_now = open(os.path.join(ROOT, "panel", "static", "css", "app.css"), encoding="utf-8").read()
-    check("<small>%s" % _rv["phone"] in _rv_row and "—" not in _rv_row and "Receive</a>" in _rv_pg
+    check(_rv_code == 404 and "/accounting/receive" not in _rv_home + _rv_pays + _rv_subs and "Receive payment" not in _rv_home + _rv_pays
+          and 'href="/subscribers/activation"' in _rv_home
           and 'td[data-card="actions"] .btn.primary,' in _css_now and "color: var(--on-accent); }" in _css_now,
-          "Receive payment: a phone card keeps the blue Receive button (white text no longer on white); a customer "
-          "without a name shows their phone without a leading dash " + repr(_rv_row[:120]))
+          "Receive payment is removed (page 404, no menu item or links); Home's Activation button opens the Activation page")
 
     # ---- dropdown menus (Actions on the reseller list) open toward the side with room: near the left edge of a phone
     #      they hang from the left, instead of running off the screen
