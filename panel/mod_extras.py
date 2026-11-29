@@ -179,6 +179,17 @@ def undo_renewal(sub, p):
             cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) "
                         "VALUES (%s, %s, %s, 'activation', %s, %s)",
                         (p["payer_id"], refunded, after, ("Reverted renewal of %s" % sub["username"])[:255], g.me["username"]))
+    # the margins it gave the sellers above (mod_subs.credit_upline) are taken back
+    with get_db().cursor() as cur:
+        cur.execute("SELECT user_id, amount FROM payment_credits WHERE payment_id = %s", (p["id"],))
+        for c in cur.fetchall():
+            cur.execute("UPDATE panel_admins SET balance = balance - %s WHERE id = %s", (c["amount"], c["user_id"]))
+            cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (c["user_id"],))
+            cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) "
+                        "VALUES (%s, %s, %s, 'profit', %s, %s)",
+                        (c["user_id"], -float(c["amount"]), float(cur.fetchone()["balance"]),
+                         ("Reverted profit: renewal of %s" % sub["username"])[:255], g.me["username"]))
+        cur.execute("DELETE FROM payment_credits WHERE payment_id = %s", (p["id"],))
     x("DELETE FROM payments WHERE id = %s", (p["id"],))
     plan = q("SELECT * FROM plans WHERE id = %s", (plan_id,), one=True)
     with get_db().cursor() as cur:
@@ -364,13 +375,16 @@ def admin_package_remove(aid, pid):
     names = core.my_downline()
     if names is not None and (u["username"] not in names or u["id"] == g.me["id"]):
         abort(403)
-    used = q("SELECT COUNT(*) AS c FROM subscribers WHERE created_by = %s AND plan_id = %s", (u["username"], pid), one=True)["c"]
+    import mod_people
+    used = mod_people.plans_in_use_below(aid, u["username"], [pid]).get(pid, 0)
     plan = q("SELECT label, name FROM plans WHERE id = %s", (pid,), one=True) or abort(404)
     back = request.form.get("next") or url_for("admin_view", aid=aid)
     if used:
-        flash("Not removed: %d of %s's customers use %s. Move them to another package first." % (used, u["username"], plan["label"] or plan["name"]), "error")
+        flash("Not removed: %d customer%s of %s (or of the users below them) use %s. Move them to another package first." % (
+            used, "" if used == 1 else "s", u["username"], plan["label"] or plan["name"]), "error")
         return redirect(core.safe_next(back) or url_for("admin_view", aid=aid))
     x("DELETE FROM user_plans WHERE user_id = %s AND plan_id = %s", (aid, pid))
+    mod_people.sync_downline(aid)            # the users below lose it too
     audit("user_package_removed", u["username"], plan["name"])
     commit()
     flash("%s removed from %s's packages." % (plan["label"] or plan["name"], u["username"]), "success")

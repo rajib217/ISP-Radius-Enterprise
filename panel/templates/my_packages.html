@@ -9,8 +9,8 @@
 <div class="mp-cards">
   <div class="panel mp-card"><small>Packages</small><b>{{ rows|length }}</b><span>{{ tot.free }} free</span></div>
   <div class="panel mp-card"><small>Your subscribers on these packages</small><b>{{ '{:,}'.format(tot.subs) }}</b><span>across {{ tot.used }} package{{ '' if tot.used == 1 else 's' }}</span></div>
-  <div class="panel mp-card"><small>Billing per cycle at current prices</small><b>{{ m(tot.billing) }}</b><span>subscribers &times; subscriber price, before discounts</span></div>
-  <div class="panel mp-card"><small>Average subscriber margin</small><b>{{ '%.1f'|format(tot.margin) }}%</b><span>subscriber profit &divide; purchase price</span></div>
+  <div class="panel mp-card"><small>Billing per cycle at current prices</small><b>{{ m(tot.billing) }}</b><span>{{ 'your subscribers &times; subscriber price, plus the price the users below you pay for theirs'|safe if show_rp else 'subscribers &times; subscriber price' }}, before discounts</span></div>
+  <div class="panel mp-card"><small>Average margin</small><b>{{ '%.1f'|format(tot.margin) }}%</b><span>your profit per cycle ({{ m(tot.profit) }}) &divide; purchase price</span></div>
 </div>
 
 <section class="panel mp-list" data-tt="my-packages" data-tt-title="My Packages">
@@ -31,7 +31,7 @@
       <th data-k="subs" data-sort="num" class="num">Subscribers</th>
       <th data-k="cost" data-sort="num" class="num">Purchase Price</th>
       <th data-k="sub_pays" data-sort="num" class="num">Subscriber pays</th>
-      {% if show_rp %}<th data-k="res_pays" data-sort="num" class="num">Reseller pays</th>{% endif %}
+      {% if show_rp %}<th data-k="res_pays" data-sort="num" class="num">{{ rp_label }} pays</th>{% endif %}
       <th data-k="status" data-sort="text">Status</th>
       <th data-k="speed" data-sort="text" data-tt-hide>Speed</th>
       <th data-k="valid" data-sort="num" data-tt-hide>Valid for</th>

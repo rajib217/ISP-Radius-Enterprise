@@ -134,7 +134,8 @@ def my_packages():
     names = list(core.my_downline() or [me])     # a seller's own customers and their downline's
     rows = q("SELECT p.*, (SELECT COUNT(*) FROM subscribers s WHERE s.plan_id = p.id) AS total, "
              "(SELECT COUNT(*) FROM subscribers s WHERE s.plan_id = p.id AND s.created_by IN (" + ",".join(["%s"] * len(names)) +
-             ")) AS mine FROM plans p ORDER BY p.download_mbps, p.label", names)
+             ")) AS mine, (SELECT COUNT(*) FROM subscribers s WHERE s.plan_id = p.id AND s.created_by = %s) AS own "
+             "FROM plans p ORDER BY p.download_mbps, p.label", list(names) + [me])
     if allowed is not None:
         rows = [r for r in rows if r["id"] in allowed]
     month = {r["plan_id"]: r for r in q(
@@ -167,13 +168,19 @@ def my_packages():
         tot["subs"] += r["subs"]
         tot["used"] += 1 if r["subs"] else 0
         tot["free"] += 1 if r["free"] else 0
-        tot["billing"] += r["subs"] * (r["cost"] + r["sp"])
-        tot["profit"] += r["subs"] * r["sp"]
+        # a seller earns the subscriber profit on their own customers and their Sub-reseller / Retailer profit on every
+        # customer below them (mod_subs.credit_upline); the office's own customers pay the package price
+        down = (r["subs"] - r["own"]) if seller else 0
+        own = r["own"] if seller else r["subs"]
+        tot["billing"] += own * (r["cost"] + r["sp"]) + down * (r["cost"] + r["rp"])
+        tot["profit"] += own * r["sp"] + down * r["rp"]
         tot["cost"] += r["subs"] * r["cost"]
     tot["margin"] = tot["profit"] * 100 / tot["cost"] if tot["cost"] else 0.0
     can_delete = g.me["role"] == "admin" and core.can("plans", "edit") and core.can_fn("pkg.delete")
+    child = CHILD_ROLE.get(g.me["role"]) if seller else None
+    rp_label = core.tier_name(child) if child and child not in core.tiers_off() else None
     return render_template("my_packages.html", rows=rows, restricted=allowed is not None, seller=seller, tot=tot,
-                           show_rp=not seller or g.me["role"] == "reseller", can_delete=can_delete,
+                           show_rp=bool(rp_label), rp_label=rp_label, can_delete=can_delete,
                            role_label=core.role_labels().get(g.me["role"], g.me["role"]))
 
 
@@ -675,48 +682,147 @@ def _money_in(text):
     return v if 0 <= v < 10 ** 8 else None
 
 
+def sync_downline(uid):
+    """A sub-reseller's / retailer's package price is fixed: their parent's price + the parent's Sub-reseller (Retailer)
+    profit. After a seller's prices change, everyone below them gets the new prices, and loses any package the seller
+    above no longer has (callers refuse that first while customers below still use it). Any depth."""
+    rows = q("SELECT id, parent_id, role FROM panel_admins")
+    kids = {}
+    for r in rows:
+        kids.setdefault(r["parent_id"], []).append(r)
+    todo, seen = [uid], {uid}
+    while todo:
+        pid = todo.pop()
+        theirs = {r["plan_id"]: r for r in q("SELECT plan_id, price, subreseller_profit FROM user_plans WHERE user_id = %s "
+                                               "AND price IS NOT NULL", (pid,))}
+        for k in kids.get(pid, []):
+            if k["role"] not in core.SELLER_ROLES or k["id"] in seen:
+                continue
+            seen.add(k["id"])
+            todo.append(k["id"])
+            for r in q("SELECT plan_id FROM user_plans WHERE user_id = %s", (k["id"],)):
+                up = theirs.get(r["plan_id"])
+                if up is None:
+                    x("DELETE FROM user_plans WHERE user_id = %s AND plan_id = %s", (k["id"], r["plan_id"]))
+                else:
+                    x("UPDATE user_plans SET price = %s WHERE user_id = %s AND plan_id = %s",
+                      (round(float(up["price"]) + float(up["subreseller_profit"] or 0), 2), k["id"], r["plan_id"]))
+
+
+def resync_after_change(user_ids):
+    """After packages were given to / taken from these users some other way (Packages > Assign, Allocation): a user
+    below another seller gets the fixed price (or loses a package the seller above does not have), and everyone below
+    each user follows (sync_downline)."""
+    if not user_ids:
+        return
+    rows = {r["id"]: r for r in q("SELECT c.id, c.role, c.parent_id, p.role AS prole FROM panel_admins c "
+                                   "LEFT JOIN panel_admins p ON p.id = c.parent_id WHERE c.id IN ("
+                                   + ",".join(["%s"] * len(user_ids)) + ")", list(user_ids))}
+    for uid in user_ids:
+        r = rows.get(uid)
+        if r and r["role"] in core.SELLER_ROLES and r["prole"] in core.SELLER_ROLES:
+            sync_downline(r["parent_id"])
+        else:
+            sync_downline(uid)
+
+
+def parent_lacks(user_ids, plan_id):
+    """The users here who sit below a seller who does not have this package and is not getting it now with them (so
+    they cannot be given it)."""
+    if not user_ids:
+        return set()
+    lacks = {r["id"]: r["parent_id"] for r in q(
+        "SELECT c.id, c.parent_id FROM panel_admins c JOIN panel_admins p ON p.id = c.parent_id WHERE c.id IN ("
+        + ",".join(["%s"] * len(user_ids)) + ") AND c.role IN ('reseller', 'subreseller', 'retailer') "
+        "AND p.role IN ('reseller', 'subreseller', 'retailer') AND NOT EXISTS (SELECT 1 FROM user_plans up "
+        "WHERE up.user_id = p.id AND up.plan_id = %s AND up.price IS NOT NULL)", list(user_ids) + [plan_id])}
+    out, changed = set(lacks), True
+    while changed:                    # a parent given it in the same go (and not itself refused) covers the child
+        changed = False
+        for uid in list(out):
+            if lacks[uid] in user_ids and lacks[uid] not in out:
+                out.discard(uid)
+                changed = True
+    return out
+
+
+def plans_in_use_below(uid, username, plan_ids):
+    """{plan_id: customers} of this user and everyone below them who use these packages."""
+    if not plan_ids:
+        return {}
+    names = core.downline_of(uid, username)
+    return {r["plan_id"]: r["c"] for r in q(
+        "SELECT plan_id, COUNT(*) AS c FROM subscribers WHERE plan_id IN (" + ",".join(["%s"] * len(plan_ids)) + ") AND created_by IN ("
+        + ",".join(["%s"] * len(names)) + ") GROUP BY plan_id", list(plan_ids) + list(names))}
+
+
 def _packages_page(u, endpoint, allowed=None, back=None, profit_ok=True):
-    """Price list for one user (shared by the admin page and by a seller pricing their own downline)."""
+    """Price list for one user (shared by the admin page and by a seller pricing their own downline). Below another
+    seller the price is fixed (the seller's price + their Sub-reseller / Retailer profit): only which packages they get
+    and their own profits are chosen here."""
     aid = u["id"]
     plans = q("SELECT id, label, name, price FROM plans ORDER BY download_mbps, label")
     if allowed is not None:
         plans = [p for p in plans if p["id"] in allowed]
     mine = {r["plan_id"]: r for r in q("SELECT plan_id, price, sub_profit, subreseller_profit FROM user_plans WHERE user_id = %s", (aid,))}
+    up = q("SELECT role FROM panel_admins WHERE id = %s", (u["parent_id"],), one=True) if u["parent_id"] else None
+    below_seller = bool(up) and up["role"] in core.SELLER_ROLES and u["role"] in core.SELLER_ROLES
     parent = {}
-    if u["parent_id"]:
-        parent = {r["plan_id"]: r["price"] for r in q("SELECT plan_id, price FROM user_plans WHERE user_id = %s AND price IS NOT NULL", (u["parent_id"],))}
+    if below_seller:
+        parent = {r["plan_id"]: r for r in q("SELECT plan_id, price, subreseller_profit FROM user_plans WHERE user_id = %s "
+                                              "AND price IS NOT NULL", (u["parent_id"],))}
+        plans = [p for p in plans if p["id"] in parent]          # only what the seller above has
+    child = CHILD_ROLE.get(u["role"])
+    rp_label = ("%s profit" % core.tier_name(child)) if child and child not in core.tiers_off() else None
     for p in plans:
         p["title"] = p["label"] or p["name"]
-        p["min"] = float(parent[p["id"]]) if p["id"] in parent else None
+        p["min"] = None
+        p["fixed"] = round(float(parent[p["id"]]["price"]) + float(parent[p["id"]]["subreseller_profit"] or 0), 2) \
+            if p["id"] in parent else None
     if request.method == "POST":
         rows, bad = [], []
         for p in plans:
-            raw = request.form.get("price_%d" % p["id"], "").strip()
-            if raw == "":
-                continue
-            price = _money_in(raw)
+            if p["fixed"] is not None:
+                if not request.form.get("on_%d" % p["id"]):
+                    continue
+                price = p["fixed"]
+            else:
+                raw = request.form.get("price_%d" % p["id"], "").strip()
+                if raw == "":
+                    continue
+                price = _money_in(raw)
+            old = mine.get(p["id"]) or {}
             if profit_ok:
                 sp = _money_in(request.form.get("sp_%d" % p["id"], "0") or "0")
-                rp = _money_in(request.form.get("rp_%d" % p["id"], "0") or "0")
+                rp = _money_in(request.form.get("rp_%d" % p["id"], "0") or "0") if rp_label else 0.0
             else:                    # My Packages > Manage Profit not ticked: the profits stay as they are
-                old = mine.get(p["id"]) or {}
                 sp, rp = float(old.get("sub_profit") or 0), float(old.get("subreseller_profit") or 0)
-            if price is None or sp is None or rp is None or (p["min"] is not None and price < p["min"]):
+            if price is None or sp is None or rp is None:
                 bad.append(p["title"])
                 continue
             rows.append((aid, p["id"], price, sp, rp))
         if bad:
-            flash("Nothing saved. Check the price (it cannot be below the minimum) for: %s." % ", ".join(bad[:6]), "error")
+            flash("Nothing saved. Check the price and profits for: %s." % ", ".join(bad[:6]), "error")
             return redirect(url_for(endpoint, aid=aid))
-        if allowed is None:
+        # a package customers (theirs or below them) still use cannot be taken away here
+        gone = [p["id"] for p in plans if p["id"] in mine] if allowed is not None or below_seller else list(mine)
+        gone = [pid for pid in gone if pid not in {r[1] for r in rows}]
+        used = plans_in_use_below(aid, u["username"], gone)
+        if used:
+            names = {p["id"]: p["label"] or p["name"] for p in q("SELECT id, label, name FROM plans")}
+            flash("Nothing saved. Customers of %s (or of the users below them) still use: %s. Move them to another package "
+                  "first." % (u["username"], ", ".join("%s (%d)" % (names.get(k, k), n) for k, n in list(used.items())[:6])), "error")
+            return redirect(url_for(endpoint, aid=aid))
+        if allowed is None and not below_seller:
             x("DELETE FROM user_plans WHERE user_id = %s", (aid,))
-        else:   # a seller only manages the packages they may use: leave any other row alone
+        else:   # only the packages shown here: leave any other row alone
             for pid in [p["id"] for p in plans]:
                 x("DELETE FROM user_plans WHERE user_id = %s AND plan_id = %s", (aid, pid))
         if rows:
             with get_db().cursor() as cur:
                 cur.executemany("INSERT INTO user_plans (user_id, plan_id, price, sub_profit, subreseller_profit) "
                                 "VALUES (%s, %s, %s, %s, %s)", rows)
+        sync_downline(aid)
         audit("packages_assigned", u["username"], "%d packages" % len(rows))
         commit()
         nothing = "no package (resellers sell only what is given to them)" if u["role"] in core.SELLER_ROLES else "every package"
@@ -726,10 +832,13 @@ def _packages_page(u, endpoint, allowed=None, back=None, profit_ok=True):
         r = mine.get(p["id"])
         p["on"] = bool(r)
         p["v_price"] = "" if not r else ("%.2f" % float(r["price"] if r["price"] is not None else p["price"] or 0))
+        if p["fixed"] is not None:
+            p["v_price"] = "%.2f" % p["fixed"] if r else ""
         p["v_sp"] = "0" if not r else "%g" % float(r["sub_profit"] or 0)
         p["v_rp"] = "0" if not r else "%g" % float(r["subreseller_profit"] or 0)
     return render_template("admin_packages.html", u=u, plans=plans, ptype=_ptype(u["role"]), back_url=back,
-                           label=dict(core.role_list()).get(u["role"], u["role"]), profit_ok=profit_ok)
+                           label=dict(core.role_list()).get(u["role"], u["role"]), profit_ok=profit_ok,
+                           rp_label=rp_label, below_seller=below_seller, endpoint=endpoint)
 
 
 @route("/admins/<int:aid>/packages", methods=["GET", "POST"])

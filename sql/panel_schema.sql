@@ -1093,3 +1093,27 @@ ALTER TABLE panel_admins ADD COLUMN IF NOT EXISTS session_ver INT UNSIGNED NOT N
 -- one ('reversal'); reversed_at closes a top-up so it is undone once (sql/migrations/0005_ledger_reverse.sql)
 ALTER TABLE sub_ledger ADD COLUMN IF NOT EXISTS kind VARCHAR(16) NOT NULL DEFAULT '';
 ALTER TABLE sub_ledger ADD COLUMN IF NOT EXISTS reversed_at DATETIME NULL;
+
+-- A sub-reseller's / retailer's balance comes from the seller above them, so when the one below pays for a package each
+-- seller above gets their margin (mod_subs.credit_upline); kept per payment for the profit report and Revert Last Invoice
+CREATE TABLE IF NOT EXISTS payment_credits (
+  id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  payment_id  INT UNSIGNED NOT NULL,
+  user_id     INT UNSIGNED NOT NULL,
+  amount      DECIMAL(10,2) NOT NULL,
+  created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_payment (payment_id),
+  KEY idx_user (user_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- The price of a package for a sub-reseller / retailer is now fixed: their parent's price + the parent's "Sub-reseller
+-- profit" / "Retailer profit" (mod_people.sync_downline). Where that profit is still 0 but every seller directly below
+-- already pays one same higher price, that price difference becomes the profit, so nobody's price changes. Runs once in
+-- effect: after it, the prices below equal price + profit, so nothing matches again.
+UPDATE user_plans up JOIN panel_admins pa ON pa.id = up.user_id
+  JOIN (SELECT c.parent_id, cp.plan_id, MIN(cp.price) AS lo, MAX(cp.price) AS hi FROM user_plans cp
+          JOIN panel_admins c ON c.id = cp.user_id WHERE c.role IN ('subreseller', 'retailer') AND cp.price IS NOT NULL
+         GROUP BY c.parent_id, cp.plan_id) k ON k.parent_id = up.user_id AND k.plan_id = up.plan_id
+   SET up.subreseller_profit = k.lo - up.price
+ WHERE pa.role IN ('reseller', 'subreseller') AND up.price IS NOT NULL AND up.subreseller_profit = 0
+   AND k.lo = k.hi AND k.lo > up.price;

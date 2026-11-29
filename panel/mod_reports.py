@@ -160,6 +160,37 @@ def _profit_rows(span, ids=None):
              list(span) + extra)
 
 
+def _credit_rows(span, ids=None, daily=False):
+    """The margin each seller got from the sellers below them (payment_credits, mod_subs.credit_upline) in the period,
+    per seller (or per day when daily)."""
+    if ids is not None:
+        where, extra = " AND c.user_id IN (" + ",".join(["%s"] * len(ids)) + ")", list(ids)
+    else:
+        names = core.my_downline()
+        where, extra = (" AND a.username IN (" + ",".join(["%s"] * len(names)) + ")", list(names)) if names is not None else ("", [])
+    head = "DATE(p.paid_at) AS d" if daily else "a.id, a.username, a.full_name, a.role, a.parent_id"
+    return q("SELECT " + head + ", SUM(c.amount) AS below FROM payment_credits c JOIN payments p ON p.id = c.payment_id "
+             "JOIN panel_admins a ON a.id = c.user_id WHERE p.paid_at >= %s AND p.paid_at < %s + INTERVAL 1 DAY" + where +
+             " GROUP BY " + ("DATE(p.paid_at)" if daily else "a.id, a.username, a.full_name, a.role, a.parent_id"), list(span) + extra)
+
+
+def _merged_rows(span, ids=None):
+    """_profit_rows plus what each seller earned from the users below them; profit = own sales + that."""
+    out = {}
+    for r in _profit_rows(span, ids):
+        col, cost = float(r["collected"] or 0), float(r["cost"] or 0)
+        out[r["id"]] = {"id": r["id"], "username": r["username"], "full_name": r["full_name"], "role": r["role"],
+                        "sales": r["sales"], "collected": col, "cost": cost, "below": 0.0}
+    for r in _credit_rows(span, ids):
+        row = out.setdefault(r["id"], {"id": r["id"], "username": r["username"], "full_name": r["full_name"], "role": r["role"],
+                                       "sales": 0, "collected": 0.0, "cost": 0.0, "below": 0.0})
+        row["below"] = float(r["below"] or 0)
+    for row in out.values():
+        row["profit"] = round(row["collected"] - row["cost"] + row["below"], 2)
+        row["margin"] = round((row["collected"] - row["cost"]) * 100 / row["collected"], 1) if row["collected"] else 0
+    return sorted(out.values(), key=lambda r: -r["profit"])
+
+
 def _sales_rows(span, ids, limit=None):
     """Every sale of the chosen seller(s) with the customer, what they paid and the seller's cost."""
     where, extra = _scope(ids)
@@ -172,22 +203,19 @@ def _sales_rows(span, ids, limit=None):
 def _profit_report(span, days, labels):
     sellers = _sellers()
     chosen, ids, below = _pick(sellers)
-    rows = _profit_rows(span, ids)
-    out, tot = [], {"sales": 0, "collected": 0.0, "cost": 0.0}
-    for r in rows:
-        col, cost = float(r["collected"] or 0), float(r["cost"] or 0)
-        out.append({"id": r["id"], "username": r["username"], "full_name": r["full_name"], "role": r["role"],
-                    "sales": r["sales"], "collected": col, "cost": cost, "profit": round(col - cost, 2),
-                    "margin": round((col - cost) * 100 / col, 1) if col else 0})
-        tot["sales"] += r["sales"]
-        tot["collected"] += col
-        tot["cost"] += cost
-    tot["profit"] = round(tot["collected"] - tot["cost"], 2)
+    out = _merged_rows(span, ids)
+    tot = {"sales": 0, "collected": 0.0, "cost": 0.0, "below": 0.0}
+    for r in out:
+        for k in tot:
+            tot[k] += r[k]
+    tot["profit"] = round(tot["collected"] - tot["cost"] + tot["below"], 2)
     where, extra = _scope(ids)
     daily = {r["d"]: float(r["profit"] or 0) for r in q(
         "SELECT DATE(p.paid_at) AS d, SUM(p.amount - p.cost) AS profit FROM payments p JOIN panel_admins a ON a.id = p.payer_id "
         "WHERE p.cost IS NOT NULL AND p.paid_at >= %s AND p.paid_at < %s + INTERVAL 1 DAY" + where + " GROUP BY DATE(p.paid_at)",
         list(span) + extra)}
+    for r in _credit_rows(span, ids, daily=True):
+        daily[r["d"]] = daily.get(r["d"], 0) + float(r["below"] or 0)
     sales = []
     if chosen:
         for r in _sales_rows(span, ids, 500):
@@ -214,11 +242,10 @@ def profit_csv():
                         "%.2f" % (float(r["amount"] or 0) - float(r["cost"] or 0)), clean(r["note"])])
         name = "seller-sales-%s" % chosen["username"]
     else:
-        w.writerow(["username", "name", "role", "sales", "customers_paid", "seller_paid", "profit"])
-        for r in _profit_rows((start, end)):
-            col, cost = float(r["collected"] or 0), float(r["cost"] or 0)
+        w.writerow(["username", "name", "role", "sales", "customers_paid", "seller_paid", "from_users_below", "profit"])
+        for r in _merged_rows((start, end)):
             w.writerow([clean(r["username"]), clean(r["full_name"]), r["role"], r["sales"],
-                        "%.2f" % col, "%.2f" % cost, "%.2f" % (col - cost)])
+                        "%.2f" % r["collected"], "%.2f" % r["cost"], "%.2f" % r["below"], "%.2f" % r["profit"]])
         name = "seller-profit"
     return Response("\ufeff" + buf.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": "attachment; filename=%s-%s-to-%s.csv" % (name, start, end)})

@@ -110,23 +110,31 @@ def plan_assign(pid):
               "WHERE a.role <> 'admin' AND a.is_active = 1 ORDER BY FIELD(a.role, 'reseller', 'subreseller', 'retailer'), a.username",
               (pid, pid))
     if request.method == "POST":
+        import mod_people
         want = {int(v) for v in request.form.getlist("users") if v.isdigit()}
         add = [u for u in users if u["id"] in want and not u["has_it"]]
         drop = [u for u in users if u["id"] not in want and u["has_it"]]
-        kept = [u["username"] for u in drop if u["customers"]]
-        drop = [u for u in drop if not u["customers"]]
+        # below a seller only what the seller above has (at their fixed price); never away while customers below use it
+        lacks = mod_people.parent_lacks([u["id"] for u in add], pid)
+        skipped = [u["username"] for u in add if u["id"] in lacks]
+        add = [u for u in add if u["id"] not in lacks]
+        kept = [u["username"] for u in drop if mod_people.plans_in_use_below(u["id"], u["username"], [pid])]
+        drop = [u for u in drop if u["username"] not in kept]
         with get_db().cursor() as cur:
             if add:
                 cur.executemany("INSERT IGNORE INTO user_plans (user_id, plan_id, price) VALUES (%s, %s, %s)",
                                 [(u["id"], pid, plan["price"]) for u in add])
             for u in drop:
                 cur.execute("DELETE FROM user_plans WHERE user_id = %s AND plan_id = %s", (u["id"], pid))
+        mod_people.resync_after_change([u["id"] for u in add + drop])
         audit("plan_assigned", plan["name"], "+%d -%d" % (len(add), len(drop)))
         commit()
         msg = "%s: given to %d, taken from %d." % (plan["label"] or plan["name"], len(add), len(drop))
         if kept:
-            msg += " Kept for %s: their customers use it." % ", ".join(kept[:8])
-        flash(msg, "warn" if kept else "success")
+            msg += " Kept for %s: their customers (or customers below them) use it." % ", ".join(kept[:8])
+        if skipped:
+            msg += " Not given to %s: the seller above them does not have it." % ", ".join(skipped[:8])
+        flash(msg, "warn" if kept or skipped else "success")
         return redirect(url_for("plans"))
     return render_template("plan_assign.html", plan=plan, users=users, roles=dict(core.role_list()))
 

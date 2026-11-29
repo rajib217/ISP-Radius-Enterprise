@@ -123,7 +123,7 @@ def do_renew(sub, days, amount, method="cash", note="", notify=True, exact=False
     if expiry_time is not _KEEP:
         x("UPDATE subscribers SET expiry_time = %s WHERE id = %s", (expiry_time, sub["id"]))
     # what a reseller / sub-reseller / retailer paid for this package (set by charge_me just before), kept for the profit report
-    charged = g.pop("charged", None) or (None, None)
+    charged = g.pop("charged", None) or (None, None, ())
     # prev_*: what this renewal changed, so Revert Last Invoice can put it back; from_balance: what it took from (or,
     # negative, added to) the customer's balance
     pay_id = insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, period_to, "
@@ -134,6 +134,9 @@ def do_renew(sub, days, amount, method="cash", note="", notify=True, exact=False
                      sub.get("status"), round(float(from_balance or 0), 2),
                      sub.get("plan_id") if prev_plan_id is _KEEP else prev_plan_id))
     g.last_payment = pay_id
+    if charged[2]:
+        with get_db().cursor() as cur:
+            save_credits(cur, pay_id, charged[2])
     with get_db().cursor() as cur:
         # renewed out of the expired / disabled policy: sync_subscriber queues the reconnect (radius.py)
         radius.sync_subscriber(cur, sub["username"], plan, "active", new_expiry, sub["static_ip"])
@@ -175,9 +178,11 @@ def seller_cost(cur, seller_id, plan_id, days=None):
     return cost
 
 
-def charge_seller(cur, seller_id, plan_id, label, by, days=None):
+def charge_seller(cur, seller_id, plan_id, label, by, days=None, credits=None):
     """Take the seller's package price (seller_cost) from their balance for one activation or renewal and write it in
-    their ledger. Returns None when done (or when the price is 0), or a short reason when their balance is too low."""
+    their ledger, then give each seller above them their margin (credit_upline). Returns None when done (or when the
+    price is 0), or a short reason when their balance is too low. credits: a list that gets (user_id, amount) for each
+    margin given, so the payment can keep them (save_credits) and Revert Last Invoice can take them back."""
     cost = seller_cost(cur, seller_id, plan_id, days)
     if not cost:
         return None
@@ -191,15 +196,51 @@ def charge_seller(cur, seller_id, plan_id, label, by, days=None):
     cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) "
                 "VALUES (%s, %s, %s, 'activation', %s, %s)",
                 (seller_id, -cost, list(after.values())[0] if after else 0, label[:255], by))
+    got = credit_upline(cur, seller_id, plan_id, cost, label, by, days)
+    if credits is not None:
+        credits.extend(got)
     return None
 
 
+def credit_upline(cur, seller_id, plan_id, cost, label, by, days=None):
+    """A sub-reseller's / retailer's balance came from the seller above them, so each seller above gets their margin
+    back when the one below pays for a package: what the one below paid minus their own price for it (a reseller at 400
+    whose sub-reseller pays 450 gets 50; up the whole chain). Returns [(user_id, amount)]."""
+    out, child, child_cost = [], seller_id, cost
+    for _ in range(6):                        # reseller > sub-reseller > retailer; a guard against a parent loop
+        cur.execute("SELECT p.id, p.role FROM panel_admins c JOIN panel_admins p ON p.id = c.parent_id WHERE c.id = %s", (child,))
+        up = cur.fetchone()
+        if not up or up["role"] not in core.SELLER_ROLES:
+            break
+        up_cost = seller_cost(cur, up["id"], plan_id, days) or 0
+        margin = round(child_cost - up_cost, 2)
+        if margin > 0:
+            cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s", (margin, up["id"]))
+            cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (up["id"],))
+            cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) "
+                        "VALUES (%s, %s, %s, 'profit', %s, %s)",
+                        (up["id"], margin, float(cur.fetchone()["balance"]), ("Profit: " + label)[:255], by))
+            out.append((up["id"], margin))
+        child, child_cost = up["id"], up_cost
+    return out
+
+
+def save_credits(cur, payment_id, credits):
+    """Keep the margins a payment gave the sellers above (credit_upline), for the profit report and for revert."""
+    for uid, amount in credits or ():
+        cur.execute("INSERT INTO payment_credits (payment_id, user_id, amount) VALUES (%s, %s, %s)", (payment_id, uid, amount))
+
+
 def payer_for(sub):
-    """Who pays the package price when this customer is activated: the reseller / sub-reseller / retailer doing it, or,
-    when admin or staff do it, the seller who owns the customer. None when nobody is charged."""
-    if g.me["role"] in core.SELLER_ROLES:
-        return {"id": g.me["id"], "username": g.me["username"], "mine": True}
+    """Who pays the package price when this customer is activated: the seller who owns the customer (when the office,
+    or a seller above the owner, does it), or the seller doing it for a customer of their own. None when nobody is
+    charged. A seller above the owner then gets their margin (credit_upline)."""
     owner = q("SELECT id, username, role FROM panel_admins WHERE username = %s", (sub.get("created_by"),), one=True)
+    if g.me["role"] in core.SELLER_ROLES:
+        names = core.my_downline() or ()
+        if owner and owner["id"] != g.me["id"] and owner["role"] in core.SELLER_ROLES and owner["username"] in names:
+            return {"id": owner["id"], "username": owner["username"], "mine": False}
+        return {"id": g.me["id"], "username": g.me["username"], "mine": True}
     if owner and owner["role"] in core.SELLER_ROLES:
         return {"id": owner["id"], "username": owner["username"], "mine": False}
     return None
@@ -214,14 +255,15 @@ def charge_me(sub, label, days=None):
         return None
     if not payer["mine"]:
         label = "%s (by %s)" % (label, g.me["username"])
+    credits = []
     with get_db().cursor() as cur:
-        why = charge_seller(cur, payer["id"], sub["plan_id"], label, g.me["username"], days)
+        why = charge_seller(cur, payer["id"], sub["plan_id"], label, g.me["username"], days, credits)
     if why:
         return ("your " if payer["mine"] else "%s's " % payer["username"]) + why
     with get_db().cursor() as cur:
         cost = seller_cost(cur, payer["id"], sub["plan_id"], days) if sub.get("plan_id") else None
     if cost:
-        g.charged = (payer["id"], cost)
+        g.charged = (payer["id"], cost, credits)
     return None
 
 

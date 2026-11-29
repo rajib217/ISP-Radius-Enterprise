@@ -244,10 +244,12 @@ def subscriber_automation(conn, cur):
         if plan.get("fixed_expire_day"):
             new_expiry = mod_subs.fixed_expiry(new_expiry, base, plan["fixed_expire_day"])
         paid_by = cost = None
+        credits = []
         if seller and seller["role"] in mod_subs.core.SELLER_ROLES:
             cost = mod_subs.seller_cost(cur, seller["id"], plan["id"])
             paid_by = seller["id"] if cost else None
-            why = mod_subs.charge_seller(cur, seller["id"], plan["id"], "Auto renew %s" % s["username"], "auto")
+            why = mod_subs.charge_seller(cur, seller["id"], plan["id"], "Auto renew %s" % s["username"], "auto",
+                                         credits=credits)
             if why:
                 cur.execute("SELECT 1 AS x FROM audit_log WHERE action = 'auto_renew_failed' AND target = %s "
                             "AND created_at >= CURDATE() LIMIT 1", (s["username"],))
@@ -266,6 +268,8 @@ def subscriber_automation(conn, cur):
                     "VALUES (%s, %s, %s, %s, 'balance', 'Auto renew', %s, 'auto', %s, %s, %s, %s, %s, %s, %s)",
                     (s["id"], s["username"], amount, (new_expiry - base).days, new_expiry, paid_by, cost if paid_by else None,
                      s["expiry_date"], s.get("expiry_time"), s["status"], amount, s["plan_id"]))
+        if credits:
+            mod_subs.save_credits(cur, cur.lastrowid, credits)
         cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, 'auto')",
                     (s["id"], -amount, left, "Auto renew +%d days" % (new_expiry - base).days))
         import appnotify

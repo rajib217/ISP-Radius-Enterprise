@@ -276,11 +276,11 @@ def check_rules(flask_app, ids):
     check(names[1] in page and names[2] in page and names[3] not in page, "reseller's My Packages shows only the 2 allocated")
     cost1 = float(one("SELECT price FROM user_plans WHERE user_id = %s AND plan_id = 1", (ids["reseller"],))["price"])
     shown = ("BDT %s" % "{:,.0f}".format(cost1)) in page or ("%.2f" % cost1) in page   # money shows 400 or 400.00
-    check("Added by me" not in page and "Purchase Price" in page and shown and "Reseller pays" in page and "pkg_del" not in page
+    check("Added by me" not in page and "Purchase Price" in page and shown and "Sub-reseller pays" in page and "pkg_del" not in page
           and "/plans/1/delete" not in page,
           "reseller's My Packages shows their own cost (%.2f), their own customers only, and no Delete" % cost1)
     _tot_subs = one("SELECT COUNT(*) AS n FROM subscribers")["n"]
-    check("Added by me" in adm_pkgs and "Average subscriber margin" in adm_pkgs and "/plans/1/delete" in adm_pkgs
+    check("Added by me" in adm_pkgs and "Average margin" in adm_pkgs and "/plans/1/delete" in adm_pkgs
           and ">{:,}</b>".format(_tot_subs) in adm_pkgs,
           "admin's My Packages: summary cards count every customer (%d); each package has a Delete" % _tot_subs)
     act = res.get("/subscribers/activation").get_data(as_text=True)
@@ -1147,6 +1147,99 @@ def check_rules(flask_app, ids):
           and 'value="ci_tech_rs"' not in _subs_pg and 'value="karim_sub"' in _subs_pg and _owner == _rs_nm,
           "Retailer permissions: the people-below ticks are greyed (staff ticks stay; a sub-reseller keeps them); a seller's "
           "transfer list offers only sellers, never their own technician, and a transfer to one is refused " + repr(_owner))
+
+    # ---- package prices down the chain: a sub-reseller's price is fixed (reseller price + Sub-reseller profit); when the
+    #      sub-reseller pays for a package the reseller gets their margin, Revert takes it back; a reseller renewing a
+    #      sub-reseller's customer charges the sub-reseller; a package customers below still use cannot be taken away
+    _rid, _sid3 = ids["reseller"], ids["subreseller"]
+    _up0 = run_q("SELECT * FROM user_plans WHERE user_id IN (%s, %s)", (_rid, _sid3))
+    _bal0 = {r["id"]: r["balance"] for r in run_q("SELECT id, balance FROM panel_admins WHERE id IN (%s, %s)", (_rid, _sid3))}
+    _jw = one("SELECT * FROM subscribers WHERE username = 'badda.jewel'")
+    _pl = one("SELECT up.plan_id, up.price, p.validity_days FROM user_plans up JOIN plans p ON p.id = up.plan_id "
+              "WHERE up.user_id = %s AND up.price IS NOT NULL AND p.validity_days > 0 ORDER BY up.plan_id LIMIT 1", (_rid,))
+    _P, _rprice, _vd = _pl["plan_id"], float(_pl["price"]), int(_pl["validity_days"])
+    run("DELETE FROM user_plans WHERE user_id = %s", (_sid3,))
+    run("INSERT INTO user_plans (user_id, plan_id, price) VALUES (%s, %s, %s)", (_sid3, _P, _rprice + 20))  # an old hand-set price
+    # the office sets the reseller's Sub-reseller profit to 50: the sub-reseller's price follows (reseller price + 50)
+    _form = {"_csrf": "ci"}
+    for _r in run_q("SELECT * FROM user_plans WHERE user_id = %s", (_rid,)):
+        _form.update({"price_%d" % _r["plan_id"]: "%.2f" % float(_r["price"] or 0), "sp_%d" % _r["plan_id"]: "%g" % float(_r["sub_profit"] or 0),
+                      "rp_%d" % _r["plan_id"]: "50" if _r["plan_id"] == _P else "0"})
+    _apg = adm.get("/admins/%d/packages" % _rid).get_data(as_text=True)
+    adm.post("/admins/%d/packages" % _rid, data=_form)
+    _p1 = float(one("SELECT price FROM user_plans WHERE user_id = %s AND plan_id = %s", (_sid3, _P))["price"])
+    # the reseller cannot change it: a typed price is ignored, the tick and their own profits are kept
+    _rc3 = client(_rid)
+    _pf0 = run_q("SELECT fkey, allowed FROM role_funcs WHERE role = 'reseller' AND fkey IN ('pkg.profit', 'usr.pkg_assign')")
+    run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller', 'pkg.profit', 1), ('reseller', 'usr.pkg_assign', 1) "
+        "ON DUPLICATE KEY UPDATE allowed = 1")
+    _spg = _rc3.get("/my-users/%d/packages" % _sid3).get_data(as_text=True)
+    _rc3.post("/my-users/%d/packages" % _sid3, data={"_csrf": "ci", "on_%d" % _P: "1", "price_%d" % _P: "1", "sp_%d" % _P: "30"})
+    _p2 = one("SELECT price, sub_profit FROM user_plans WHERE user_id = %s AND plan_id = %s", (_sid3, _P))
+    run("DELETE FROM role_funcs WHERE role = 'reseller' AND fkey IN ('pkg.profit', 'usr.pkg_assign')")
+    for _r in _pf0:
+        run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller', %s, %s)", (_r["fkey"], _r["allowed"]))
+    # the sub-reseller renews their own customer: charged 450-ish, the reseller gets the 50
+    run("UPDATE panel_admins SET balance = 1000 WHERE id IN (%s, %s)", (_rid, _sid3))
+    run("UPDATE subscribers SET plan_id = %s WHERE id = %s", (_P, _jw["id"]))
+    client(_sid3).post("/subscribers/%d/renew" % _jw["id"], data={"_csrf": "ci", "days": str(_vd), "amount": "0"})
+    _b1 = {r["id"]: float(r["balance"]) for r in run_q("SELECT id, balance FROM panel_admins WHERE id IN (%s, %s)", (_rid, _sid3))}
+    _pay1 = one("SELECT id, payer_id, cost FROM payments WHERE subscriber_id = %s ORDER BY id DESC LIMIT 1", (_jw["id"],))
+    _cr1 = run_q("SELECT user_id, amount FROM payment_credits WHERE payment_id = %s", (_pay1["id"],))
+    _prof = adm.get("/reports?tab=profit").get_data(as_text=True)
+    adm.post("/subscribers/%d/revert" % _jw["id"], data={"_csrf": "ci", "payment_id": str(_pay1["id"])})
+    _b2 = {r["id"]: float(r["balance"]) for r in run_q("SELECT id, balance FROM panel_admins WHERE id IN (%s, %s)", (_rid, _sid3))}
+    _cr2 = one("SELECT COUNT(*) AS n FROM payment_credits WHERE payment_id = %s", (_pay1["id"],))["n"]
+    # the reseller renews the sub-reseller's customer: the sub-reseller (the owner) pays, the reseller gets the margin
+    _rc3.post("/subscribers/%d/renew" % _jw["id"], data={"_csrf": "ci", "days": str(_vd), "amount": "0"})
+    _b3 = {r["id"]: float(r["balance"]) for r in run_q("SELECT id, balance FROM panel_admins WHERE id IN (%s, %s)", (_rid, _sid3))}
+    _pay3 = one("SELECT id, payer_id FROM payments WHERE subscriber_id = %s ORDER BY id DESC LIMIT 1", (_jw["id"],))
+    _mp = _rc3.get("/my-packages").get_data(as_text=True)
+    # taking the package from the reseller while the sub-reseller's customer uses it is refused (Submit and Remove)
+    _form2 = {k: v for k, v in _form.items() if not k.endswith("_%d" % _P)}
+    adm.post("/admins/%d/packages" % _rid, data=_form2)
+    adm.post("/admins/%d/packages/%d/remove" % (_rid, _P), data={"_csrf": "ci"})
+    _still = one("SELECT COUNT(*) AS n FROM user_plans WHERE user_id = %s AND plan_id = %s", (_rid, _P))["n"]
+    # with no customer on it below, taking it from the reseller takes it from the sub-reseller too
+    run("UPDATE subscribers SET plan_id = %s WHERE id = %s", (_jw["plan_id"], _jw["id"]))
+    _Q = one("SELECT id FROM plans WHERE id NOT IN (SELECT plan_id FROM subscribers WHERE plan_id IS NOT NULL AND created_by IN "
+             "('karim', 'karim_sub')) ORDER BY id LIMIT 1")["id"]
+    run("DELETE FROM user_plans WHERE user_id IN (%s, %s) AND plan_id = %s", (_rid, _sid3, _Q))
+    run("INSERT INTO user_plans (user_id, plan_id, price) VALUES (%s, %s, 100), (%s, %s, 100)", (_rid, _Q, _sid3, _Q))
+    adm.post("/admins/%d/packages/%d/remove" % (_rid, _Q), data={"_csrf": "ci"})
+    _gone = one("SELECT COUNT(*) AS n FROM user_plans WHERE user_id IN (%s, %s) AND plan_id = %s", (_rid, _sid3, _Q))["n"]
+    # the deploy backfill: a 0 Sub-reseller profit takes the one price everyone below already pays, so nothing changes
+    run("DELETE FROM user_plans WHERE user_id IN (%s, %s)", (_rid, _sid3))
+    run("INSERT INTO user_plans (user_id, plan_id, price, subreseller_profit) VALUES (%s, %s, 400, 0), (%s, %s, 470, 0)",
+        (_rid, _P, _sid3, _P))
+    _sql = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sql", "panel_schema.sql"), encoding="utf-8").read()
+    _bf = _sql[_sql.index("UPDATE user_plans up JOIN panel_admins pa"):]
+    run(_bf[:_bf.index(";")])
+    _rp_bf = float(one("SELECT subreseller_profit FROM user_plans WHERE user_id = %s AND plan_id = %s", (_rid, _P))["subreseller_profit"])
+    # put everything back
+    run("DELETE FROM user_plans WHERE user_id IN (%s, %s)", (_rid, _sid3))
+    for _r in _up0:
+        run("INSERT INTO user_plans (user_id, plan_id, price, sub_profit, subreseller_profit) VALUES (%s, %s, %s, %s, %s)",
+            (_r["user_id"], _r["plan_id"], _r["price"], _r["sub_profit"], _r["subreseller_profit"]))
+    for _k, _v in _bal0.items():
+        run("UPDATE panel_admins SET balance = %s WHERE id = %s", (_v, _k))
+    run("UPDATE subscribers SET plan_id = %s, expiry_date = %s, status = %s WHERE id = %s",
+        (_jw["plan_id"], _jw["expiry_date"], _jw["status"], _jw["id"]))
+    _fx = round(_rprice + 50, 2)
+    check(_p1 == _fx and float(_p2["price"]) == _fx and float(_p2["sub_profit"]) == 30
+          and "Sub-reseller profit" in _apg and ("fixed" in _spg and 'name="on_%d"' % _P in _spg and "Retailer profit" in _spg),
+          "Assign Packages: a sub-reseller's price is fixed at the reseller's price + Sub-reseller profit (%.2f); the "
+          "reseller only ticks it and sets their profits %r" % (_fx, (_p1, _p2)))
+    check(_b1 == {_rid: 1050.0, _sid3: round(1000 - _fx, 2)} and _pay1["payer_id"] == _sid3
+          and [(c["user_id"], float(c["amount"])) for c in _cr1] == [(_rid, 50.0)] and "From users below" in _prof
+          and _b2 == {_rid: 1000.0, _sid3: 1000.0} and _cr2 == 0,
+          "Sub-reseller sale: the sub-reseller pays %.2f, the reseller gets the 50 margin (profit report shows it); Revert "
+          "takes both back %r" % (_fx, (_b1, _cr1, _b2)))
+    check(_b3 == {_rid: 1050.0, _sid3: round(1000 - _fx, 2)} and _pay3["payer_id"] == _sid3 and "Sub-reseller pays" in _mp,
+          "A reseller renewing a sub-reseller's customer: the sub-reseller (owner) pays, the reseller gets the margin %r" % (_b3,))
+    check(_still == 1 and _gone == 0 and _rp_bf == 70.0,
+          "A package customers below still use cannot be taken from the reseller; without them the users below lose it "
+          "too; the deploy backfill keeps existing sub-reseller prices %r" % ((_still, _gone, _rp_bf),))
 
     # ---- dashboard: Expired online / Disabled online open their lists, and each card's number is that list's count
     _eo = one("SELECT id, username, expiry_date, status, grace_until FROM subscribers WHERE status = 'active' ORDER BY id LIMIT 1")

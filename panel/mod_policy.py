@@ -166,6 +166,13 @@ def allocation_save():
     if not u:
         abort(404)
     ids = sorted({int(p) for p in request.form.getlist("plans") if p.isdigit()})
+    import mod_people
+    had = [r["plan_id"] for r in q("SELECT plan_id FROM user_plans WHERE user_id = %s", (u["id"],))]
+    used = mod_people.plans_in_use_below(u["id"], u["username"], [p for p in had if p not in ids])
+    if used:
+        flash("Not saved: customers of %s (or of the users below them) still use %d of the packages you took away. Move "
+              "them to another package first." % (u["username"], len(used)), "error")
+        return redirect(core.safe_next(request.form.get("next")) or url_for("allocation"))
     if ids:
         x("DELETE FROM user_plans WHERE user_id = %s AND plan_id NOT IN (" + ",".join(["%s"] * len(ids)) + ")",
           [u["id"]] + ids)
@@ -175,6 +182,7 @@ def allocation_save():
                             [(u["id"], p) for p in ids])
     else:
         x("DELETE FROM user_plans WHERE user_id = %s", (u["id"],))
+    mod_people.resync_after_change([u["id"]])     # below a seller: their fixed price, and only what the seller has
     audit("allocation_saved", u["username"], "%d plans" % len(ids))
     commit()
     nothing = "no package (resellers sell only what is given to them)" if u["role"] in core.SELLER_ROLES else "every plan"
