@@ -1286,7 +1286,7 @@ def role_permissions(role):
     return render_template("role_permissions.html", role=role, label=labels[role], tabs=tabs, ticked=ticked,
                            tab=request.args.get("tab", ""),
                            locked=(set(permcatalog.KEYS) - mine) | permcatalog.role_locked_keys(role, core.ROLE_LOCKS.get(role, ()), seller),
-                           not_built=permcatalog.NOT_BUILT, seller_never=permcatalog.SELLER_NEVER if seller else frozenset(),
+                           not_built=permcatalog.NOT_BUILT, seller_never=permcatalog.seller_off_reasons(role, labels[role]) if seller else {},
                            can_save=not _staff() or (core.can_fn("usr.role_edit") and not own_role), own_role=own_role)
 
 

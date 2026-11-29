@@ -1034,13 +1034,27 @@ def check_rules(flask_app, ids):
     run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller', 'cf.module', 1) ON DUPLICATE KEY UPDATE allowed = 1")
     _menu_rs = client(ids["reseller"]).get("/").get_data(as_text=True)
     run("DELETE FROM role_funcs WHERE role = 'reseller' AND fkey = 'cf.module'")
-    check(_grey_ok and _staff_ok and "Not available yet" in _rp and "can't open this" in _rp
-          and "can't open this" not in _sp and 'href="/cashflow"' not in _menu_rs
+    check(_grey_ok and _staff_ok and "Not available yet" in _rp and "Not for resellers, sub-resellers or retailers" in _rp
+          and "Not for resellers" not in _sp and 'href="/cashflow"' not in _menu_rs
           and _pc3.module_levels({"sub.module", "sub.attr_add"}).get("subscribers") == "view"
           and "payments_add" not in _pc3.ENDPOINT_FN,
           "Permissions page: seller-blocked ticks (Cashflow, Bill Collection, BTRC) and not-built ticks show greyed "
           "with the reason; staff keep Cashflow; a saved Cashflow tick no longer gives a reseller the menu; "
           "Add Attributes no longer raises the Subscriber level")
+    # sellers: the User ticks of the office's Users / Roles pages and the office package ticks are greyed; what My Users
+    # reads stays open; the retailer limit needs a tier below (reseller only), and a retailer adds nobody
+    _srp = adm.get("/roles/subreseller/permissions").get_data(as_text=True)
+    _rtp = adm.get("/roles/retailer/permissions").get_data(as_text=True)
+    _office_users = ("usr.role_module", "usr.view", "usr.export", "usr.switch", "usr.sublimit", "usr.pkg_delete", "pkg.assign")
+    _my_users = ("usr.module", "usr.add", "usr.edit", "usr.delete", "usr.password", "usr.balance", "usr.tech",
+                 "usr.collector", "usr.pkg_assign", "usr.transfer", "pkg.profit", "pkg.module")
+    check(all("disabled" in _box(_srp, k) and "disabled" in _box(_rp, k) for k in _office_users)
+          and all("disabled" not in _box(_srp, k) for k in _my_users)
+          and "disabled" in _box(_srp, "usr.retlimit") and "disabled" not in _box(_rp, "usr.retlimit")
+          and "no tier below them" in _srp and "disabled" in _box(_rtp, "usr.add") and "disabled" not in _box(_srp, "usr.add")
+          and "disabled" not in _box(_sp, "usr.view"),
+          "Sub-reseller / reseller / retailer permissions: office-only User and package ticks are greyed, My Users ticks "
+          "stay; the retailer limit is the reseller's only, and a retailer cannot add users")
     _avt = open(os.path.join(ROOT, "panel", "templates", "admin_view.html"), encoding="utf-8").read()
     check("{% set iv_edit = can_fn('usr.inv_settings') %}" in _avt and "{{ '' if iv_edit else 'disabled' }}" in _avt
           and "{% if iv_edit %}<button class=\"btn primary\" type=\"submit\">Save</button>{% endif %}" in _avt,

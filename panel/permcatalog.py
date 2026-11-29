@@ -314,7 +314,18 @@ ROLE_NEVER = {
 # Pages a reseller / sub-reseller / retailer never opens, whatever is ticked: the company's own books (Cashflow and its
 # categories), the BTRC report (every customer's details, office staff only) and the Bill Collector's own pages. On
 # their roles' permission page these show greyed instead of looking like they would work.
-SELLER_NEVER = frozenset(k for k in KEYS if k.startswith(("cf.", "cfc.", "col.")) or k == "rep.btrc")
+SELLER_NEVER = frozenset(k for k in KEYS if k.startswith(("cf.", "cfc.", "col.")) or k == "rep.btrc") | frozenset((
+    # User ticks that only work on the office's Users / Roles pages (mod_people._users_gate turns every seller away;
+    # sellers manage their own people under My Users, which reads usr.module / add / edit / delete / password /
+    # balance / tech / collector / pkg_assign / transfer)
+    "usr.role_module", "usr.role_add", "usr.role_edit", "usr.role_delete", "usr.role_copy", "usr.view", "usr.export",
+    "usr.photo", "usr.role", "usr.note", "usr.settings", "usr.inv_module", "usr.inv_settings", "usr.ptype",
+    "usr.sublimit", "usr.subreslimit", "usr.switch", "usr.pkg_module", "usr.pkg_delete",
+    # package ticks for the office's package pages (sellers never open them; My Packages > Delete is the admin's)
+    "pkg.assign", "pkg.delete"))
+# ...and ticks that need a tier below this one: a sub-reseller's retailers create nobody (so no retailer limit), and a
+# retailer creates nobody at all
+TIER_NEVER = {"subreseller": frozenset(("usr.retlimit",)), "retailer": frozenset(("usr.retlimit", "usr.add"))}
 # Ticks for features the panel does not have yet: ticking them would do nothing, so they show greyed for every role
 # ("Not available yet") until the feature is built.
 NOT_BUILT = frozenset((
@@ -328,7 +339,14 @@ def never_for(role, seller):
     """Ticks that never count for this role: ROLE_NEVER, features not built yet, and (for sellers) SELLER_NEVER."""
     out = set(ROLE_NEVER.get(role, ())) | NOT_BUILT
     if seller:
-        out |= SELLER_NEVER
+        out |= SELLER_NEVER | TIER_NEVER.get(role, frozenset())
+    return out
+
+
+def seller_off_reasons(role, label):
+    """For the permission page: why a tick is greyed for this seller role."""
+    out = {k: "Not for resellers, sub-resellers or retailers" for k in SELLER_NEVER}
+    out.update({k: "Not for %s (no tier below them)" % label for k in TIER_NEVER.get(role, ())})
     return out
 
 

@@ -20,7 +20,7 @@
           {% for col in g.cols %}<div class="pfcol">
             {% for it in col %}
             <label class="pfitem"><input type="checkbox" name="{{ it.key }}" value="1" {{ 'checked' if it.key in ticked }} {{ 'disabled' if not can_save or it.key in locked }}><i></i>
-              <span><b>{{ it.label }}</b>{% if 'd' in it.flags %}<em class="pfdanger">&#9888; DANGEROUS PERMISSION</em>{% endif %}{% if it.note %}<small class="{{ 'pfdanger' if 'd' in it.flags }}">{{ it.note }}</small>{% endif %}{% if it.key in not_built %}<small class="pfna">Not available yet</small>{% elif it.key in seller_never %}<small class="pfna">Resellers, sub-resellers and retailers can't open this</small>{% endif %}</span></label>
+              <span><b>{{ it.label }}</b>{% if 'd' in it.flags %}<em class="pfdanger">&#9888; DANGEROUS PERMISSION</em>{% endif %}{% if it.note %}<small class="{{ 'pfdanger' if 'd' in it.flags }}">{{ it.note }}</small>{% endif %}{% if it.key in not_built %}<small class="pfna">Not available yet</small>{% elif it.key in seller_never %}<small class="pfna">{{ seller_never[it.key] }}</small>{% endif %}</span></label>
             {% endfor %}
           </div>{% endfor %}
         </div>
