@@ -1258,6 +1258,19 @@ def check_rules(flask_app, ids):
           "All Subscribers > Payment: a pop-up adds any amount straight to the balance, returns to the list and keeps the "
           "method in the ledger " + repr((_pr.status_code, _pr.headers.get("Location"), _pl)))
 
+    # ---- the Renew drawer on All Subscribers starts with what the customer really pays (a reseller's customer: their
+    #      price + subscriber profit, not the package's list price); Activation never fills in the list price
+    _bc = one("SELECT s.id, p.price AS list_price, " + db.CUSTOMER_PRICE + " AS real_price FROM subscribers s "
+              "JOIN plans p ON p.id = s.plan_id WHERE s.username = 'banani.cafe'")
+    _bc_pg = adm.get("/subscribers?q=banani.cafe").get_data(as_text=True)
+    _bc_at = _bc_pg.find('data-action="/subscribers/%d/renew"' % _bc["id"])
+    _bc_fill = _bc_pg[_bc_at:_bc_at + 400] if _bc_at >= 0 else ""
+    _act_js = open(os.path.join(ROOT, "panel", "static", "js", "activation.js"), encoding="utf-8").read()
+    check(float(_bc["real_price"]) != float(_bc["list_price"]) and ('"amount": "%.2f"' % float(_bc["real_price"])) in _bc_fill
+          and "o.dataset.price" not in _act_js,
+          "Renew drawer: banani.cafe starts at what they pay (%.2f), not the list price (%.2f); Activation waits for the "
+          "customer's own price " % (float(_bc["real_price"]), float(_bc["list_price"])) + repr(_bc_fill[:200]))
+
     # ---- dashboard: Expired online / Disabled online open their lists, and each card's number is that list's count
     _eo = one("SELECT id, username, expiry_date, status, grace_until FROM subscribers WHERE status = 'active' ORDER BY id LIMIT 1")
     run("UPDATE subscribers SET expiry_date = CURDATE() - INTERVAL 2 DAY, grace_until = NULL WHERE id = %s", (_eo["id"],))

@@ -83,7 +83,9 @@
     else dur = plural(days, "Day");
     $("pk-dur").textContent = dur;
     $("pk-time").textContent = plural(days, "Day") + " " + plural(days * 24, "Hour");
-    if (!amt.disabled && !quote) amt.value = o.dataset.price || 0;
+    // the amount waits for this customer's own price (showCharge asks the server): never the package's list price, which
+    // is not what a reseller's customer pays
+    if (!amt.disabled && !quote) amt.value = "";
   }
   function showCharge() {
     var box = $("act-charge");
