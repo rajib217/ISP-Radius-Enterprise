@@ -1337,6 +1337,12 @@ dialog.modal.drawer .modal-foot { border-radius: 0; }
   table.tbl:not([data-cards="off"]) td[data-card="actions"] .btn {
     flex: 1 1 calc(50% - 8px); width: auto; height: 44px; gap: 6px; border: 1px solid var(--border-strong); border-radius: var(--r-md); background: var(--surface);
   }
+  /* solid buttons keep their own colour: their text and icon are white, so on the white card background above they
+     vanished (Receive payment > Receive showed as an empty box) */
+  table.tbl:not([data-cards="off"]) td[data-card="actions"] .btn.primary,
+  table.tbl:not([data-cards="off"]) td[data-card="actions"] .btn.violet { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  table.tbl:not([data-cards="off"]) td[data-card="actions"] .btn.primary.green { background: var(--online-text); border-color: var(--online-text); }
+  table.tbl:not([data-cards="off"]) td[data-card="actions"] .btn.primary.red { background: var(--offline-text); border-color: var(--offline-text); }
   table.tbl:not([data-cards="off"]) td[data-card="actions"] .ic-label { display: inline; font-size: var(--text-sm); font-weight: 500; color: var(--text); }
   .card-toggle { margin-left: auto; flex: none; display: inline-grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--text-muted); cursor: pointer; }
   .card-toggle .i { width: 16px; height: 16px; transition: transform var(--dur-fast); }

@@ -13,7 +13,7 @@
     <div class="tbl-wrap"><table class="tbl">
       <thead><tr><th>Customer</th><th>Package</th><th>Valid until</th><th class="num">Price</th><th></th></tr></thead>
       <tbody>{% for r in rows %}<tr>
-        <td class="who-cell"><b class="mono">{{ r.username }}</b><small>{{ r.full_name or '—' }}{% if r.phone %} · {{ r.phone }}{% endif %}{% if r.area %} · {{ r.area }}{% endif %}</small></td>
+        <td class="who-cell"><b class="mono">{{ r.username }}</b><small>{{ [r.full_name, r.phone, r.area]|select|join(' · ') or '—' }}</small></td>
         <td>{{ r.plan_label or '—' }}</td>
         <td>{% if r.status == 'suspended' %}<span class="badge bad">Suspended</span>{% elif r.expired %}<span class="badge warn">Expired {{ r.expiry_date|d }}</span>{% else %}{{ r.expiry_date|d if r.expiry_date else 'No expiry' }}{% endif %}</td>
         <td class="num">{{ r.price|money }}</td>

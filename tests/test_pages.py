@@ -996,6 +996,19 @@ def check_rules(flask_app, ids):
           "online count: two open sessions of one customer count once; a stale-closed session reopens on its next "
           "interim update; an admin reset and a real Stop stay closed " + repr((_on0, _on1, _had, _back, _reset, _stop)))
 
+    # ---- Receive payment on a phone: the blue Receive button keeps its colour in the card (it was white on white);
+    #      a customer without a name shows the phone, not "— · phone"
+    _rv = one("SELECT id, username, full_name, phone FROM subscribers WHERE phone <> '' ORDER BY id LIMIT 1")
+    run("UPDATE subscribers SET full_name = '' WHERE id = %s", (_rv["id"],))
+    _rv_pg = adm.get("/accounting/receive?q=" + _rv["username"]).get_data(as_text=True)
+    run("UPDATE subscribers SET full_name = %s WHERE id = %s", (_rv["full_name"], _rv["id"]))
+    _rv_row = _rv_pg.split("<b class=\"mono\">%s</b>" % _rv["username"], 1)[-1].split("</td>", 1)[0]
+    _css_now = open(os.path.join(ROOT, "panel", "static", "css", "app.css"), encoding="utf-8").read()
+    check("<small>%s" % _rv["phone"] in _rv_row and "—" not in _rv_row and "Receive</a>" in _rv_pg
+          and 'td[data-card="actions"] .btn.primary,' in _css_now and "color: var(--on-accent); }" in _css_now,
+          "Receive payment: a phone card keeps the blue Receive button (white text no longer on white); a customer "
+          "without a name shows their phone without a leading dash " + repr(_rv_row[:120]))
+
     # ---- dashboard: Expired online / Disabled online open their lists, and each card's number is that list's count
     _eo = one("SELECT id, username, expiry_date, status, grace_until FROM subscribers WHERE status = 'active' ORDER BY id LIMIT 1")
     run("UPDATE subscribers SET expiry_date = CURDATE() - INTERVAL 2 DAY, grace_until = NULL WHERE id = %s", (_eo["id"],))
