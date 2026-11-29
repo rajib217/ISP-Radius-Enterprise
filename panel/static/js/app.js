@@ -578,6 +578,17 @@
     });
   })();
 
+  /* Dropdown menus open toward the side that has room. They hang from the button's right edge, so a button near the
+     left edge (the Actions button on a phone card) pushed the menu off the screen; then it hangs from the left edge. */
+  document.addEventListener("toggle", function (e) {
+    var d = e.target;
+    if (!d.matches || !d.matches("details.dd") || !d.open) return;
+    var m = d.querySelector(".dd-menu");
+    if (!m) return;
+    m.classList.remove("dd-left");
+    if (m.getBoundingClientRect().left < 8) m.classList.add("dd-left");
+  }, true);
+
   /* ONU pages: link dialog, column chooser, signal chart */
   (function () {
     var mf = document.getElementById("map-form");

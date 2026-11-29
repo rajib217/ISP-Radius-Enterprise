@@ -1009,6 +1009,16 @@ def check_rules(flask_app, ids):
           "Receive payment: a phone card keeps the blue Receive button (white text no longer on white); a customer "
           "without a name shows their phone without a leading dash " + repr(_rv_row[:120]))
 
+    # ---- dropdown menus (Actions on the reseller list) open toward the side with room: near the left edge of a phone
+    #      they hang from the left, instead of running off the screen
+    _ajs_dd = open(os.path.join(ROOT, "panel", "static", "js", "app.js"), encoding="utf-8").read()
+    _css_dd = open(os.path.join(ROOT, "panel", "static", "css", "app.css"), encoding="utf-8").read()
+    _adm_pg = adm.get("/admins").get_data(as_text=True)
+    check('d.matches("details.dd")' in _ajs_dd and 'm.classList.add("dd-left")' in _ajs_dd
+          and "details.dd .dd-menu.dd-left { left: 0; right: auto; }" in _css_dd
+          and ".dd-menu { max-width: calc(100vw - 16px); }" in _css_dd and 'class="dd-menu"' in _adm_pg,
+          "dropdown menus near the left edge (phone cards) open to the right and never get wider than the screen")
+
     # ---- dashboard: Expired online / Disabled online open their lists, and each card's number is that list's count
     _eo = one("SELECT id, username, expiry_date, status, grace_until FROM subscribers WHERE status = 'active' ORDER BY id LIMIT 1")
     run("UPDATE subscribers SET expiry_date = CURDATE() - INTERVAL 2 DAY, grace_until = NULL WHERE id = %s", (_eo["id"],))
