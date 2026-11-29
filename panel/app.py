@@ -1051,7 +1051,7 @@ def subscriber_view(sid):
                            pays=pays, plans=plans, tickets=tickets, docs=docs, notes=notes,
                            doc_categories=mod_documents.CATEGORIES, doc_upload_on=cfg().get("doc_upload") == "1",
                            open_renew=bool(request.args.get("renew")),
-                           renew_amount=mod_policy.fee_total(mod_policy.seller_price(sub) or sub["price"], sub["plan_id"]),
+                           renew_amount=mod_policy.fee_total(mod_subs.discounted(mod_policy.seller_price(sub) or sub["price"], sub), sub["plan_id"]),
                            charge=mod_subs.charge_info(sub), calls=mod_field.calls_for(sid),
                            call_outcomes=mod_field.OUTCOMES, today=date.today())
 
@@ -1221,7 +1221,8 @@ def _mass_settings_form(f):
                             ("auto_mac", "svc.maclock", "Auto MAC lock"), ("conn_type", "svc.conn_type", "Connection type"),
                             ("nas_ip", "svc.nas", "NAS"), ("vol_total_gb", "svc.vol_total", "Total volume"),
                             ("vol_used_gb", "svc.vol_used", "Used volume"), ("sess_total_min", "svc.sess_total", "Total session"),
-                            ("sess_used_min", "svc.sess_used", "Used session")):
+                            ("sess_used_min", "svc.sess_used", "Used session"), ("disc_type", "sub.discount", "Discount type"),
+                            ("discount", "sub.discount", "Discount")):
         if col in ex and not core.can_fn(key):
             del ex[col]
             out["dropped"].append(label)

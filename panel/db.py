@@ -226,7 +226,10 @@ def expiring_sql(days):
 _BASE = ("COALESCE(NULLIF((SELECT up.price + COALESCE(up.sub_profit, 0) FROM user_plans up JOIN panel_admins ua ON ua.id = up.user_id "
          "WHERE ua.username = s.created_by AND up.plan_id = s.plan_id LIMIT 1), 0), "
          "(SELECT pz.price FROM plans pz WHERE pz.id = s.plan_id), 0)")
-CUSTOMER_PRICE = ("ROUND(" + _BASE + " + COALESCE((SELECT SUM(CASE WHEN f.mode = 'percent' THEN " + _BASE + " * f.value / 100 "
+# ...less the customer's own discount (a fixed amount, or a percentage), never below 0 (mod_subs.discounted)
+_DBASE = ("GREATEST(CASE WHEN COALESCE(s.discount, 0) <= 0 THEN " + _BASE + " WHEN s.disc_type = 'percent' THEN " + _BASE
+          + " * (1 - LEAST(s.discount, 100) / 100) ELSE " + _BASE + " - s.discount END, 0)")
+CUSTOMER_PRICE = ("ROUND(" + _DBASE + " + COALESCE((SELECT SUM(CASE WHEN f.mode = 'percent' THEN " + _DBASE + " * f.value / 100 "
                   "ELSE f.value END) FROM fees f JOIN plan_fees pf ON pf.fee_id = f.id WHERE f.active = 1 AND pf.plan_id = s.plan_id), 0), 2)")
 _CHARGES = "COALESCE((SELECT SUM(c.amount) FROM sub_charges c WHERE c.subscriber_id = s.id AND c.paid = 0), 0)"
 _BAL = "GREATEST(COALESCE(s.balance, 0), 0)"

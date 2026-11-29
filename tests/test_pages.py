@@ -1019,6 +1019,67 @@ def check_rules(flask_app, ids):
           and ".dd-menu { max-width: calc(100vw - 16px); }" in _css_dd and 'class="dd-menu"' in _adm_pg,
           "dropdown menus near the left edge (phone cards) open to the right and never get wider than the screen")
 
+    # ---- Users > Roles > Permissions: ticks a reseller can never use, and ticks for features not built yet, show greyed
+    #      with the reason; staff roles keep Cashflow; a Cashflow tick saved for a reseller no longer opens its menu
+    import permcatalog as _pc3
+    _rp = adm.get("/roles/reseller/permissions").get_data(as_text=True)
+    _sp = adm.get("/roles/support/permissions").get_data(as_text=True)
+
+    def _box(html, key):
+        m = re.search(r'<input type="checkbox" name="%s" value="1"[^>]*>' % re.escape(key), html)
+        return m.group(0) if m else ""
+    _grey_ok = all("disabled" in _box(_rp, k) for k in ("cf.module", "cfc.add", "col.module", "rep.btrc", "sub.username",
+                                                       "usr.api", "log.nat", "doc.edit"))
+    _staff_ok = "disabled" not in _box(_sp, "cf.module") and "disabled" in _box(_sp, "log.nat")
+    run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller', 'cf.module', 1) ON DUPLICATE KEY UPDATE allowed = 1")
+    _menu_rs = client(ids["reseller"]).get("/").get_data(as_text=True)
+    run("DELETE FROM role_funcs WHERE role = 'reseller' AND fkey = 'cf.module'")
+    check(_grey_ok and _staff_ok and "Not available yet" in _rp and "can't open this" in _rp
+          and "can't open this" not in _sp and 'href="/cashflow"' not in _menu_rs
+          and _pc3.module_levels({"sub.module", "sub.attr_add"}).get("subscribers") == "view"
+          and "payments_add" not in _pc3.ENDPOINT_FN,
+          "Permissions page: seller-blocked ticks (Cashflow, Bill Collection, BTRC) and not-built ticks show greyed "
+          "with the reason; staff keep Cashflow; a saved Cashflow tick no longer gives a reseller the menu; "
+          "Add Attributes no longer raises the Subscriber level")
+    _avt = open(os.path.join(ROOT, "panel", "templates", "admin_view.html"), encoding="utf-8").read()
+    check("{% set iv_edit = can_fn('usr.inv_settings') %}" in _avt and "{{ '' if iv_edit else 'disabled' }}" in _avt
+          and "{% if iv_edit %}<button class=\"btn primary\" type=\"submit\">Save</button>{% endif %}" in _avt,
+          "Invoice Settings: the Template tick alone shows the settings read-only; Save needs the Invoice Settings tick")
+
+    # ---- Discount: lowers what the customer pays (fixed or percent, never below 0) the same in Python (renewal,
+    #      portal, collector) and SQL (dues, auto renew); Mass Settings changes it only with the Discount tick
+    _dsub = one("SELECT s.id, s.username, s.plan_id, s.discount, s.disc_type FROM subscribers s JOIN plans p ON p.id = s.plan_id "
+                "WHERE p.price > 100 AND NOT EXISTS (SELECT 1 FROM plan_fees pf WHERE pf.plan_id = s.plan_id) "
+                "AND s.created_by IN (SELECT username FROM panel_admins WHERE role = 'admin') ORDER BY s.id LIMIT 1")
+    _dprices = []
+    for _dv, _dt in ((0, ""), (50, "fixed"), (10, "percent"), (100, "percent"), (99999, "fixed")):
+        run("UPDATE subscribers SET discount = %s, disc_type = %s WHERE id = %s", (_dv, _dt, _dsub["id"]))
+        _py = adm.get("/subscribers/charge-info?u=%s&plan=%s" % (_dsub["username"], _dsub["plan_id"])).get_json()["price"]
+        _sq = float(one("SELECT " + db.CUSTOMER_PRICE + " AS p FROM subscribers s WHERE s.id = %s", (_dsub["id"],))["p"])
+        _dprices.append((_py, _sq))
+    _b = _dprices[0][0]
+    # Mass Settings as a reseller with Mass Settings but without the Discount tick: the discount stays as it was
+    _rs_name = one("SELECT username FROM panel_admins WHERE id = %s", (ids["reseller"],))["username"]
+    _rsub = one("SELECT id, discount FROM subscribers WHERE created_by = %s ORDER BY id LIMIT 1", (_rs_name,))
+    _rsf = run_q("SELECT fkey, allowed FROM role_funcs WHERE role = 'reseller' AND fkey IN ('sub.mass_settings', 'sub.discount')")
+    run("DELETE FROM role_funcs WHERE role = 'reseller' AND fkey IN ('sub.mass_settings', 'sub.discount')")
+    run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller', 'sub.mass_settings', 1), ('reseller', 'sub.discount', 0)")
+    _rsc = client(ids["reseller"])
+    _rsc.post("/subscribers/bulk", data={"_csrf": "ci", "action": "settings", "ids": str(_rsub["id"]), "disc_type": "fixed",
+                                         "discount": "77"})
+    _d_after = float(one("SELECT discount FROM subscribers WHERE id = %s", (_rsub["id"],))["discount"])
+    _bulk_pg = _rsc.get("/subscribers").get_data(as_text=True)
+    run("DELETE FROM role_funcs WHERE role = 'reseller' AND fkey IN ('sub.mass_settings', 'sub.discount')")
+    for _r in _rsf:
+        run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller', %s, %s)", (_r["fkey"], _r["allowed"]))
+    run("UPDATE subscribers SET discount = %s, disc_type = %s WHERE id = %s", (_dsub["discount"], _dsub["disc_type"], _dsub["id"]))
+    run("UPDATE subscribers SET discount = %s WHERE id = %s", (_rsub["discount"], _rsub["id"]))
+    check(all(abs(a - b) < 0.01 for a, b in _dprices) and abs(_dprices[1][0] - (_b - 50)) < 0.01
+          and abs(_dprices[2][0] - round(_b * 0.9, 2)) < 0.01 and _dprices[3][0] == 0 and _dprices[4][0] == 0
+          and abs(_d_after - float(_rsub["discount"] or 0)) < 0.01 and 'name="discount"' not in _bulk_pg,
+          "Discount lowers the customer's price (50 off, 10% off, 100% = free, never below 0) the same in Python and "
+          "SQL; without the Discount tick Mass Settings neither shows nor changes it " + repr((_dprices, _d_after)))
+
     # ---- dashboard: Expired online / Disabled online open their lists, and each card's number is that list's count
     _eo = one("SELECT id, username, expiry_date, status, grace_until FROM subscribers WHERE status = 'active' ORDER BY id LIMIT 1")
     run("UPDATE subscribers SET expiry_date = CURDATE() - INTERVAL 2 DAY, grace_until = NULL WHERE id = %s", (_eo["id"],))

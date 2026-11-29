@@ -240,11 +240,13 @@
         <div class="field"><label class="lbl" for="m-stt">Total Session (Min)</label><input id="m-stt" name="sess_total" type="number" min="0" placeholder="Total Session (Min)"></div>
         <div class="field"><label class="lbl" for="m-su">Used Session (Min)</label><input id="m-su" name="sess_used" type="number" min="0" placeholder="Used Session (Min)"></div>
       </div>
+      {% if can_fn('sub.discount') %}
       <hr class="mass-hr">
       <div class="grid2">
         <div class="field"><label class="lbl" for="m-dt">Discount Amount Type</label><select id="m-dt" name="disc_type"><option value="">Select A Type</option><option value="fixed">Fixed</option><option value="percent">Percentage</option></select></div>
         <div class="field"><label class="lbl" for="m-dv">Discount</label><input id="m-dv" name="discount" type="number" inputmode="decimal" min="0" step="0.01" placeholder="Billing Discount"></div>
       </div>
+      {% endif %}
       <hr class="mass-hr">
       <div class="grid2">
         <div class="field"><label class="lbl" for="m-b1">Box/POP Number</label><input id="m-b1" name="box_pop_no" maxlength="64" placeholder="Box/POP Number"></div>

@@ -93,7 +93,7 @@ TABS = [
            I("sub.mass_delete", "Mass Delete", "Allow To Delete Multiple Subscribers"),
            I("sub.mass_settings", "Mass Settings", "Allow To Change Multiple Subscribers Service Settings")],
           [I("sub.disconnect", "Disconnect", "Allow To Disconnect Subscriber From Internet"), I("sub.document", "Add Document", "", "n"),
-           I("sub.attr_add", "Add Attributes", "Allow To Add Radius Attributes"),
+           I("sub.attr_add", "Add Attributes", "Allow To Add Radius Attributes", "n"),
            I("sub.attr_view", "Radius Attributes", "Allow To View Radius Attributes List Of Subscriber", "v"),
            I("sub.net_on", "Enable Net"), I("sub.net_off", "Disable Net"), I("sub.profile_on", "Profile Enable"),
            I("sub.profile_off", "Profile Disable"), I("sub.discount", "Discount", "Allow To Set Discount For Subscriber"),
@@ -232,7 +232,7 @@ ENDPOINT_FN = {
     "collect_visit": "col.module",
     "my_user_packages": "usr.pkg_assign", "my_user_delete": "usr.delete",
     "online_disconnect": "onl.disconnect",
-    "payments_add": "inv.add", "payment_delete": "inv.reverse", "payments_export": "inv.export",
+    "payment_delete": "inv.reverse",
     "cashflow": "cf.module", "expenses": "cf.module", "cashflow_save": ("cf.add", "cf.edit"), "cashflow_delete": "cf.delete",
     "cashflow_csv": "cf.export", "cashflow_topup_correct": "cf.edit", "cashflow_xlsx": "cf.export",
     "cashflow_categories": "cfc.module", "cashflow_category_save": ("cfc.add", "cfc.edit"), "cashflow_category_delete": "cfc.delete",
@@ -311,9 +311,30 @@ ROLE_NEVER = {
 }
 
 
-def role_locked_keys(role, locked_modules=()):
-    """Ticks this role can never have (ROLE_NEVER, and every key of a module locked for it): shown greyed out."""
-    out = set(ROLE_NEVER.get(role, ()))
+# Pages a reseller / sub-reseller / retailer never opens, whatever is ticked: the company's own books (Cashflow and its
+# categories), the BTRC report (every customer's details, office staff only) and the Bill Collector's own pages. On
+# their roles' permission page these show greyed instead of looking like they would work.
+SELLER_NEVER = frozenset(k for k in KEYS if k.startswith(("cf.", "cfc.", "col.")) or k == "rep.btrc")
+# Ticks for features the panel does not have yet: ticking them would do nothing, so they show greyed for every role
+# ("Not available yet") until the feature is built.
+NOT_BUILT = frozenset((
+    "prof.note", "prof.settings", "prof.inv_module", "prof.inv_settings",
+    "usr.staff", "usr.limit", "usr.maclock", "usr.iplock", "usr.reslimit", "usr.api",
+    "sub.username", "sub.attr_add", "svc.lock_vol", "svc.lock_sess",
+    "net.iface", "log.coa_x", "log.nat", "log.nat_x", "log.ipdr", "doc.edit"))
+
+
+def never_for(role, seller):
+    """Ticks that never count for this role: ROLE_NEVER, features not built yet, and (for sellers) SELLER_NEVER."""
+    out = set(ROLE_NEVER.get(role, ())) | NOT_BUILT
+    if seller:
+        out |= SELLER_NEVER
+    return out
+
+
+def role_locked_keys(role, locked_modules=(), seller=False):
+    """Ticks this role can never have (never_for, and every key of a module locked for it): shown greyed out."""
+    out = never_for(role, seller)
     for k, (mod, _flags) in KEY_INFO.items():
         if mod and mod in locked_modules:
             out.add(k)

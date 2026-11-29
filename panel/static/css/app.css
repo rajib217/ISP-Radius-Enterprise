@@ -3008,3 +3008,7 @@ span.tt-pg[aria-disabled="true"] { opacity: .4; }
    sets dd-left. Never wider than the screen. */
 details.dd .dd-menu.dd-left { left: 0; right: auto; }
 .dd-menu { max-width: calc(100vw - 16px); }
+
+/* permission page: why a tick is greyed (feature not built yet / sellers can never open it) */
+.pfna { color: var(--text-muted); font-style: italic; }
+fieldset.modal-body { border: 0; margin: 0; min-width: 0; }

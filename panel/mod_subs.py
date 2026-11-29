@@ -311,13 +311,28 @@ def subscriber_lookup():
 PAY_METHODS = ("cash", "bKash", "Nagad", "bank", "other", "balance")
 
 
+def discounted(base, sub):
+    """The package price after this customer's own discount (Subscriber > Discount): a fixed amount off, or a percentage
+    off; never below 0. Taxes / fees are then worked out on this price. db.CUSTOMER_PRICE does the same in SQL.
+    What the seller pays the company does not change: the discount comes out of the seller's profit."""
+    disc, kind = sub.get("discount"), sub.get("disc_type")
+    if disc is None and sub.get("id"):
+        row = q("SELECT discount, disc_type FROM subscribers WHERE id = %s", (sub["id"],), one=True) or {}
+        disc, kind = row.get("discount"), row.get("disc_type")
+    disc = float(disc or 0)
+    if disc <= 0:
+        return float(base)
+    off = float(base) * min(disc, 100) / 100 if kind == "percent" else disc
+    return max(float(base) - off, 0.0)
+
+
 def customer_price(sub, plan, days=None):
     """What the customer pays for this package: their seller's price (with the subscriber profit) for a seller's
-    customer, otherwise the package price; plus the package's taxes / fees. Other than the package's own number of
-    days (custom expiry) is charged pro rata."""
+    customer, otherwise the package price; less the customer's own discount; plus the package's taxes / fees. Other
+    than the package's own number of days (custom expiry) is charged pro rata."""
     import mod_policy
     base = mod_policy.seller_price(dict(sub, plan_id=plan["id"])) or float(plan["price"] or 0)
-    price = mod_policy.fee_total(base, plan["id"])
+    price = mod_policy.fee_total(discounted(base, sub), plan["id"])
     full = int(plan["validity_days"] or 30)
     if days and days != full:
         price = price * days / full

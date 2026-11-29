@@ -521,7 +521,7 @@ def load_funcs(role, perms):
     saved = {r["fkey"]: r["allowed"] for r in q("SELECT fkey, allowed FROM role_funcs WHERE role = %s", (role,))}
     seller = role in SELLER_ROLES
     ticked = {k for k in pc.KEYS if (bool(saved[k]) if k in saved else pc.default_on(k, perms, seller, role))}
-    return pc.effective(ticked, perms) - pc.ROLE_NEVER.get(role, frozenset())
+    return pc.effective(ticked, perms) - pc.never_for(role, seller)
 
 
 _funcs_upgraded = False

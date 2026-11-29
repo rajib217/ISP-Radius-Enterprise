@@ -131,18 +131,18 @@
     <div class="modal-foot">{% if u.photo %}<button class="btn danger" type="submit" name="remove" value="1" formnovalidate>Remove photo</button>{% endif %}<span style="flex:1"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div>
   </form>
 </dialog>
-<dialog class="modal" id="iv-dlg" aria-labelledby="iv-title">
+<dialog class="modal" id="iv-dlg" aria-labelledby="iv-title">{% set iv_edit = can_fn('usr.inv_settings') %}
   <form method="post" action="{{ url_for('admin_invoice_settings', aid=u.id) }}">
     {{ csrf_input() }}
     <div class="modal-head"><h2 id="iv-title">Invoice Settings</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
-    <div class="modal-body stack">
+    <fieldset class="modal-body stack" {{ '' if iv_edit else 'disabled' }}>
       <div class="field"><label class="lbl" for="iv-n">Business name</label><input id="iv-n" name="inv_name" maxlength="100" value="{{ u.inv_name }}" placeholder="{{ isp_name }}"></div>
       <div class="field"><label class="lbl" for="iv-a">Address</label><input id="iv-a" name="inv_address" maxlength="255" value="{{ u.inv_address }}"></div>
       <div class="field"><label class="lbl" for="iv-p">Phone</label><input id="iv-p" name="inv_phone" type="tel" autocomplete="tel" maxlength="40" value="{{ u.inv_phone }}"></div>
       <div class="field"><label class="lbl" for="iv-f">Footer note</label><input id="iv-f" name="inv_footer" maxlength="255" value="{{ u.inv_footer }}" placeholder="Thank you for your payment."></div>
-      <div class="help">Shown at the top and bottom of payment receipts for this user's subscribers. Empty fields use the main ISP name.</div>
-    </div>
-    <div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div>
+      <div class="help">Shown at the top and bottom of payment receipts for this user's subscribers. Empty fields use the main ISP name.{% if not iv_edit %} Changing them needs the Invoice Settings tick.{% endif %}</div>
+    </fieldset>
+    <div class="modal-foot"><button type="button" class="btn" data-close>{{ 'Cancel' if iv_edit else 'Close' }}</button>{% if iv_edit %}<button class="btn primary" type="submit">Save</button>{% endif %}</div>
   </form>
 </dialog>
 <dialog class="modal" id="pw-dlg" aria-labelledby="pw-title">
