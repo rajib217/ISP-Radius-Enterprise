@@ -22,7 +22,7 @@
 <div class="toolbtns">
   {% if can('subscribers', 'edit') %}
   {% if can_fn('sub.add') %}<button class="btn primary" type="button" data-open="add-drawer">{{ icon('plus') }}Add Subscriber</button>{% endif %}
-  {% if can_fn('sub.activation') or can_fn('sub.mass_activation') %}<button class="btn primary" type="button" data-open="activate-dlg">{{ icon('bolt') }}Activation</button>{% endif %}
+  {% if can('subscribers', 'edit') and (can_fn('sub.activation') or can_fn('sub.mass_activation')) %}<a class="btn primary" href="{{ url_for('subscriber_activation', next=request.full_path.rstrip('?')) }}">{{ icon('bolt') }}Activation</a>{% endif %}
   {% if can_fn('sub.mass_activation') %}<button class="btn primary" type="button" data-mass-open="mass-act-dlg">{{ icon('play') }}Mass Activation</button>{% endif %}
   {% if can_fn('sub.import') %}<a class="btn primary" href="{{ url_for('import_csv') }}">{{ icon('upload') }}Import</a>{% endif %}
   {% endif %}
@@ -207,11 +207,6 @@
   </form>
 </dialog>
 
-{% if can('subscribers', 'edit') and (can_fn('sub.activation') or can_fn('sub.mass_activation')) %}
-<dialog class="modal act-modal" id="activate-dlg" aria-labelledby="act-title">
-  {% set act_modal = true %}{% set pre = none %}{% set back = none %}{% include '_activation_form.html' %}
-</dialog>
-{% endif %}
 
 <dialog class="modal wide" id="mass-dlg" aria-labelledby="mass-title">
   <form method="post" action="{{ url_for('subscribers_bulk') }}" id="massForm" autocomplete="off">
@@ -427,4 +422,4 @@
 </dialog>
 {% endif %}
 {% endblock %}
-{% block scripts %}<script src="{{ asset('js/activation.js') }}"></script>{% endblock %}
+

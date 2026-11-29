@@ -1271,6 +1271,13 @@ def check_rules(flask_app, ids):
           "Renew drawer: banani.cafe starts at what they pay (%.2f), not the list price (%.2f); Activation waits for the "
           "customer's own price " % (float(_bc["real_price"]), float(_bc["list_price"])) + repr(_bc_fill[:200]))
 
+    # ---- All Subscribers > Activation opens the Subscriber Activation page (no pop-up), which brings you back after
+    _sa_pg = adm.get("/subscribers").get_data(as_text=True)
+    _sa_act = adm.get("/subscribers/activation?next=/subscribers").get_data(as_text=True)
+    check('href="/subscribers/activation?next=' in _sa_pg and 'id="activate-dlg"' not in _sa_pg and 'id="act-form"' not in _sa_pg
+          and 'id="act-form"' in _sa_act and 'name="next" value="/subscribers"' in _sa_act,
+          "All Subscribers > Activation goes to the Subscriber Activation page instead of a pop-up, and back to the list after")
+
     # ---- dashboard: Expired online / Disabled online open their lists, and each card's number is that list's count
     _eo = one("SELECT id, username, expiry_date, status, grace_until FROM subscribers WHERE status = 'active' ORDER BY id LIMIT 1")
     run("UPDATE subscribers SET expiry_date = CURDATE() - INTERVAL 2 DAY, grace_until = NULL WHERE id = %s", (_eo["id"],))
