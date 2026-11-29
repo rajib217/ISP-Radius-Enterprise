@@ -323,9 +323,13 @@ SELLER_NEVER = frozenset(k for k in KEYS if k.startswith(("cf.", "cfc.", "col.")
     "usr.sublimit", "usr.subreslimit", "usr.switch", "usr.pkg_module", "usr.pkg_delete",
     # package ticks for the office's package pages (sellers never open them; My Packages > Delete is the admin's)
     "pkg.assign", "pkg.delete"))
-# ...and ticks that need a tier below this one: a sub-reseller's retailers create nobody (so no retailer limit), and a
-# retailer creates nobody at all
-TIER_NEVER = {"subreseller": frozenset(("usr.retlimit",)), "retailer": frozenset(("usr.retlimit", "usr.add"))}
+# ...and ticks that need a tier below this one: a sub-reseller's retailers create nobody (so no retailer limit). A
+# retailer has nobody below them but their own technicians / bill collectors (managed with Add Technicians / Add Bill
+# Collectors, and Delete): no one to add, give balance or packages / profit to, edit, set a password for or move
+# customers to
+TIER_NEVER = {"subreseller": frozenset(("usr.retlimit",)),
+              "retailer": frozenset(("usr.retlimit", "usr.add", "usr.balance", "usr.pkg_assign", "pkg.profit",
+                                     "usr.password", "usr.edit", "usr.transfer"))}
 # Ticks for features the panel does not have yet: ticking them would do nothing, so they show greyed for every role
 # ("Not available yet") until the feature is built.
 NOT_BUILT = frozenset((
@@ -335,18 +339,30 @@ NOT_BUILT = frozenset((
     "net.iface", "log.coa_x", "log.nat", "log.nat_x", "log.ipdr", "doc.edit"))
 
 
+# The Bill Collection pages open for the Bill Collector role only (mod_collect.is_collector): for office staff and
+# custom roles these ticks would do nothing
+COLLECTOR_ONLY = frozenset(k for k in KEYS if k.startswith("col."))
+
+
 def never_for(role, seller):
-    """Ticks that never count for this role: ROLE_NEVER, features not built yet, and (for sellers) SELLER_NEVER."""
+    """Ticks that never count for this role: ROLE_NEVER, features not built yet, the Bill Collector's ticks for every
+    other role, and (for sellers) SELLER_NEVER."""
     out = set(ROLE_NEVER.get(role, ())) | NOT_BUILT
+    if role != "collector":
+        out |= COLLECTOR_ONLY
     if seller:
         out |= SELLER_NEVER | TIER_NEVER.get(role, frozenset())
     return out
 
 
-def seller_off_reasons(role, label):
-    """For the permission page: why a tick is greyed for this seller role."""
-    out = {k: "Not for resellers, sub-resellers or retailers" for k in SELLER_NEVER}
-    out.update({k: "Not for %s (no tier below them)" % label for k in TIER_NEVER.get(role, ())})
+def off_reasons(role, label, seller):
+    """For the permission page: why a tick is greyed for this role (NOT_BUILT has its own "Not available yet")."""
+    out = {}
+    if role != "collector":
+        out.update({k: "Bill Collector role only" for k in COLLECTOR_ONLY})
+    if seller:
+        out.update({k: "Not for resellers, sub-resellers or retailers" for k in SELLER_NEVER - COLLECTOR_ONLY})
+        out.update({k: "Not for %s (no tier below them)" % label for k in TIER_NEVER.get(role, ())})
     return out
 
 

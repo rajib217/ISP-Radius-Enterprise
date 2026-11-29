@@ -61,7 +61,9 @@ def transfer_targets():
     if names is None:
         return q("SELECT username, full_name, role FROM panel_admins WHERE is_active = 1 AND role IN "
                  "('admin', 'reseller', 'subreseller', 'retailer') ORDER BY role = 'admin' DESC, role, username")
-    return q("SELECT username, full_name, role FROM panel_admins WHERE is_active = 1 AND username IN (%s) ORDER BY role, username"
+    # the seller and the resellers below them; never their own technicians / bill collectors (they own no customers)
+    return q("SELECT username, full_name, role FROM panel_admins WHERE is_active = 1 AND username IN (%s) "
+             "AND role IN ('reseller', 'subreseller', 'retailer') ORDER BY role, username"
              % ",".join(["%s"] * len(names)), list(names))
 
 
@@ -279,7 +281,7 @@ def cashflow_categories_export():
 
 
 # ===================================================================== PGW Transactions
-@route("/logs/payments", module="logs")
+@route("/logs/payments")      # the PGW Transactions tick alone decides (no Logs module needed)
 def pgw_log():
     """Every call the panel made to the payment gateway (bKash): flow, step, answer and time."""
     if _seller() or not core.can_fn("log.pgw"):

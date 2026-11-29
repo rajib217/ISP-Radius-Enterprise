@@ -1094,6 +1094,60 @@ def check_rules(flask_app, ids):
           "Discount lowers the customer's price (50 off, 10% off, 100% = free, never below 0) the same in Python and "
           "SQL; without the Discount tick Mass Settings neither shows nor changes it " + repr((_dprices, _d_after)))
 
+    # ---- office staff permissions: Bill Collection is the collector's (greyed for other roles, with the reason); the
+    #      PGW Transactions and CoA Requests ticks open their logs by themselves (an Accountant has no Logs / Network)
+    _sup_pg = adm.get("/roles/support/permissions").get_data(as_text=True)
+    _col_pg = adm.get("/roles/collector/permissions").get_data(as_text=True)
+    _sid2 = ids["staff"]
+    _r0 = one("SELECT role FROM panel_admins WHERE id = %s", (_sid2,))["role"]
+    _af = run_q("SELECT fkey, allowed FROM role_funcs WHERE role = 'accountant' AND fkey IN ('log.pgw', 'log.coa')")
+    run("UPDATE panel_admins SET role = 'accountant' WHERE id = %s", (_sid2,))
+    run("DELETE FROM role_funcs WHERE role = 'accountant' AND fkey IN ('log.pgw', 'log.coa')")
+    run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('accountant', 'log.pgw', 0), ('accountant', 'log.coa', 0)")
+    _acc = client(_sid2)
+    _acc_off = [_acc.get(u).status_code for u in ("/logs/payments", "/network/coa")]
+    run("UPDATE role_funcs SET allowed = 1 WHERE role = 'accountant' AND fkey IN ('log.pgw', 'log.coa')")
+    _acc_on = [_acc.get(u).status_code for u in ("/logs/payments", "/network/coa")]
+    run("DELETE FROM role_funcs WHERE role = 'accountant' AND fkey IN ('log.pgw', 'log.coa')")
+    for _r in _af:
+        run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('accountant', %s, %s)", (_r["fkey"], _r["allowed"]))
+    run("UPDATE panel_admins SET role = %s WHERE id = %s", (_r0, _sid2))
+    _rs_coa = client(ids["reseller"]).get("/logs/payments").status_code
+    check("disabled" in _box(_sup_pg, "col.module") and "Bill Collector role only" in _sup_pg
+          and "disabled" not in _box(_col_pg, "col.collect_cash") and "Bill Collector role only" not in _col_pg
+          and _acc_off == [403, 403] and _acc_on == [200, 200] and _rs_coa == 403,
+          "Staff permissions: Bill Collection ticks are the collector's only (greyed for staff, with the reason); "
+          "PGW Transactions and CoA Requests open with their own tick, for an Accountant too; sellers never see PGW "
+          + repr((_acc_off, _acc_on, _rs_coa)))
+
+    # ---- retailer permissions: nobody below but their own technicians / bill collectors, so the "people below" ticks are
+    #      greyed and the staff ticks stay; a seller can never move customers to their own technician / bill collector
+    _rtp2 = adm.get("/roles/retailer/permissions").get_data(as_text=True)
+    _srp2 = adm.get("/roles/subreseller/permissions").get_data(as_text=True)
+    _ret_off = ("usr.add", "usr.balance", "usr.pkg_assign", "pkg.profit", "usr.password", "usr.edit", "usr.transfer", "usr.retlimit")
+    _ret_on = ("usr.module", "usr.delete", "usr.tech", "usr.collector", "pkg.module", "sub.module", "sub.add")
+    _rs_id, _rs_nm = ids["reseller"], one("SELECT username FROM panel_admins WHERE id = %s", (ids["reseller"],))["username"]
+    run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, created_by) "
+        "VALUES ('ci_tech_rs', 'CI Tech', 'x', 'technician', %s, %s)", (_rs_id, _rs_nm))
+    _tf0 = run_q("SELECT fkey, allowed FROM role_funcs WHERE role = 'reseller' AND fkey = 'usr.transfer'")
+    run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller', 'usr.transfer', 1) ON DUPLICATE KEY UPDATE allowed = 1")
+    _rsc2 = client(_rs_id)
+    _subs_pg = _rsc2.get("/subscribers").get_data(as_text=True)
+    _subs_pg = _subs_pg.split('name="to_user"', 1)[-1].split("</select>", 1)[0] if 'name="to_user"' in _subs_pg else ""
+    _mv = one("SELECT id FROM subscribers WHERE created_by = %s ORDER BY id LIMIT 1", (_rs_nm,))
+    _rsc2.post("/subscribers/bulk", data={"_csrf": "ci", "action": "transfer", "ids": str(_mv["id"]), "to_user": "ci_tech_rs"})
+    _owner = one("SELECT created_by FROM subscribers WHERE id = %s", (_mv["id"],))["created_by"]
+    run("UPDATE subscribers SET created_by = %s WHERE id = %s", (_rs_nm, _mv["id"]))
+    run("DELETE FROM role_funcs WHERE role = 'reseller' AND fkey = 'usr.transfer'")
+    for _r in _tf0:
+        run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller', %s, %s)", (_r["fkey"], _r["allowed"]))
+    run("DELETE FROM panel_admins WHERE username = 'ci_tech_rs'")
+    check(all("disabled" in _box(_rtp2, k) for k in _ret_off) and all("disabled" not in _box(_rtp2, k) for k in _ret_on)
+          and all("disabled" not in _box(_srp2, k) for k in ("usr.balance", "usr.pkg_assign", "pkg.profit", "usr.edit", "usr.transfer"))
+          and 'value="ci_tech_rs"' not in _subs_pg and 'value="karim_sub"' in _subs_pg and _owner == _rs_nm,
+          "Retailer permissions: the people-below ticks are greyed (staff ticks stay; a sub-reseller keeps them); a seller's "
+          "transfer list offers only sellers, never their own technician, and a transfer to one is refused " + repr(_owner))
+
     # ---- dashboard: Expired online / Disabled online open their lists, and each card's number is that list's count
     _eo = one("SELECT id, username, expiry_date, status, grace_until FROM subscribers WHERE status = 'active' ORDER BY id LIMIT 1")
     run("UPDATE subscribers SET expiry_date = CURDATE() - INTERVAL 2 DAY, grace_until = NULL WHERE id = %s", (_eo["id"],))

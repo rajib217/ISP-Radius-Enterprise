@@ -24,10 +24,10 @@ UNKNOWN = ("p.reply = 'Access-Reject' AND p.username <> '' "
 
 
 def allowed():
-    """Staff: the Network module and the CoA Requests permission. Sellers: whenever they may add customers."""
+    """Staff: the CoA Requests tick (Logs tab). Sellers: whenever they may add customers, or with Network and the tick."""
     if core.my_downline() is not None:
         return core.can("subscribers", "edit") or (core.can("network") and core.can_fn("log.coa"))
-    return core.can("network") and core.can_fn("log.coa")
+    return core.can_fn("log.coa")
 
 
 def sees_new():
@@ -60,7 +60,7 @@ def request_row(rid):
         return None
 
 
-@route("/network/coa", module=("network", "subscribers"))   # mod_coa.allowed() decides; sellers may lack Network
+@route("/network/coa")        # mod_coa.allowed() decides
 def coa_log():
     if not allowed():
         abort(403)
