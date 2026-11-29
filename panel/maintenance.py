@@ -246,26 +246,45 @@ def subscriber_automation(conn, cur):
         paid_by = cost = None
         credits = []
         if seller and seller["role"] in mod_subs.core.SELLER_ROLES:
-            cost = mod_subs.seller_cost(cur, seller["id"], plan["id"])
+            # only the customer's own balance pays an auto renew: the reseller is not charged their package price (the
+            # money in the customer's balance usually came from them already). The reseller gets their profit instead
+            # (what the customer paid minus their own price), and the sellers above them their margin (credit_upline)
+            cost = mod_subs.seller_cost(cur, seller["id"], plan["id"]) or 0
             paid_by = seller["id"] if cost else None
-            why = mod_subs.charge_seller(cur, seller["id"], plan["id"], "Auto renew %s" % s["username"], "auto",
-                                         credits=credits)
-            if why:
-                cur.execute("SELECT 1 AS x FROM audit_log WHERE action = 'auto_renew_failed' AND target = %s "
-                            "AND created_at >= CURDATE() LIMIT 1", (s["username"],))
-                if not cur.fetchone():
-                    cur.execute("INSERT INTO audit_log (admin, action, target, detail) VALUES ('auto', 'auto_renew_failed', %s, %s)",
-                                (s["username"], "Reseller %s: %s" % (seller["username"], why)))
-                continue
+            gain = round(amount - cost, 2)
+            if gain < 0:
+                # a discount below the reseller's own price: the reseller covers that gap, as with a renewal by hand
+                cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s AND balance + %s >= 0",
+                            (gain, seller["id"], gain))
+                if cur.rowcount != 1:
+                    cur.execute("SELECT 1 AS x FROM audit_log WHERE action = 'auto_renew_failed' AND target = %s "
+                                "AND created_at >= CURDATE() LIMIT 1", (s["username"],))
+                    if not cur.fetchone():
+                        cur.execute("INSERT INTO audit_log (admin, action, target, detail) VALUES ('auto', 'auto_renew_failed', %s, %s)",
+                                    (s["username"], "Reseller %s: their balance does not cover the %.2f the customer's discount "
+                                                    "leaves below their package price" % (seller["username"], -gain)))
+                    continue
+            elif gain > 0:
+                cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s", (gain, seller["id"]))
+            if gain:
+                cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (seller["id"],))
+                cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) "
+                            "VALUES (%s, %s, %s, 'profit', %s, 'auto')",
+                            (seller["id"], gain, float(cur.fetchone()["balance"]),
+                             ("Auto renew %s: %s" % (s["username"], "profit" if gain > 0 else "discount below your price"))[:255]))
+                credits.append((seller["id"], gain))
+            if cost:
+                credits.extend(mod_subs.credit_upline(cur, seller["id"], plan["id"], cost, "Auto renew %s" % s["username"], "auto"))
         left = round(have - amount, 2)
         # with a package Fixed Expire Time the renewal ends at that time (as an activation by hand), not the old own time
         new_time = None if plan.get("fixed_expire_time") else s.get("expiry_time")
         cur.execute("UPDATE subscribers SET balance = %s, expiry_date = %s, expiry_time = %s WHERE id = %s",
                     (left, new_expiry, new_time, s["id"]))
         # prev_* and from_balance: what this renewal changed, so Revert Last Invoice can undo it (as for one made by hand)
+        # cost_paid = 0: the reseller's package price was not taken from them (Revert does not refund it)
         cur.execute("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, period_to, received_by, "
-                    "payer_id, cost, prev_expiry, prev_expiry_time, prev_status, from_balance, prev_plan_id) "
-                    "VALUES (%s, %s, %s, %s, 'balance', 'Auto renew', %s, 'auto', %s, %s, %s, %s, %s, %s, %s)",
+                    "payer_id, cost, prev_expiry, prev_expiry_time, prev_status, from_balance, prev_plan_id, cost_paid) "
+                    "VALUES (%s, %s, %s, %s, 'balance', 'Auto renew', %s, 'auto', %s, %s, %s, %s, %s, %s, %s, 0)",
                     (s["id"], s["username"], amount, (new_expiry - base).days, new_expiry, paid_by, cost if paid_by else None,
                      s["expiry_date"], s.get("expiry_time"), s["status"], amount, s["plan_id"]))
         if credits:

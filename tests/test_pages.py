@@ -4169,6 +4169,48 @@ def check_rules(flask_app, ids):
           and (not _poor or _poor_row["expiry_date"] < _dt.date.today()),
           "Auto renew: the package's Auto Renew switch renews a customer with a balance even when their own switch is "
           "off; a customer with no balance is not renewed " + repr((_pk_n0, _pk_n1, _pk_row, _poor)))
+    # auto renew takes only the customer's own balance: with the sub-reseller and reseller at 0 it still renews; the
+    # sub-reseller gets their profit (customer price - 450), the reseller their 50 margin; Revert takes it all back
+    _rid4, _sid4 = ids["reseller"], ids["subreseller"]
+    _jw4 = one("SELECT * FROM subscribers WHERE username = 'badda.jewel'")
+    _up4 = run_q("SELECT * FROM user_plans WHERE user_id IN (%s, %s)", (_rid4, _sid4))
+    _bal4 = {r["id"]: r["balance"] for r in run_q("SELECT id, balance FROM panel_admins WHERE id IN (%s, %s)", (_rid4, _sid4))}
+    _P4 = one("SELECT id FROM plans WHERE validity_days > 0 ORDER BY id LIMIT 1")["id"]
+    run("DELETE FROM user_plans WHERE user_id IN (%s, %s) AND plan_id = %s", (_rid4, _sid4, _P4))
+    run("INSERT INTO user_plans (user_id, plan_id, price, sub_profit, subreseller_profit) VALUES (%s, %s, 400, 0, 50), "
+        "(%s, %s, 450, 100, 0)", (_rid4, _P4, _sid4, _P4))
+    run("UPDATE panel_admins SET balance = 0 WHERE id IN (%s, %s)", (_rid4, _sid4))
+    run("UPDATE subscribers SET plan_id = %s, auto_renew = 1, status = 'active', net_disabled = 0, grace_until = NULL, "
+        "discount = 0, balance = 0, expiry_date = CURDATE() - INTERVAL 1 DAY, expiry_time = NULL WHERE id = %s", (_P4, _jw4["id"]))
+    _price4 = float(one("SELECT " + db.CUSTOMER_PRICE + " AS price FROM subscribers s WHERE s.id = %s", (_jw4["id"],))["price"])
+    run("UPDATE subscribers SET balance = %s WHERE id = %s", (_price4, _jw4["id"]))
+    _c10 = db.connect()
+    with _c10.cursor() as _cur:
+        _mt2.subscriber_automation(_c10, _cur)
+    _c10.close()
+    _jw4b = one("SELECT expiry_date, balance FROM subscribers WHERE id = %s", (_jw4["id"],))
+    _b4 = {r["id"]: float(r["balance"]) for r in run_q("SELECT id, balance FROM panel_admins WHERE id IN (%s, %s)", (_rid4, _sid4))}
+    _ren4 = one("SELECT * FROM payments WHERE subscriber_id = %s ORDER BY id DESC LIMIT 1", (_jw4["id"],))
+    _prof4 = adm.get("/reports?tab=profit").get_data(as_text=True)
+    adm.post("/subscribers/%d/revert" % _jw4["id"], data={"_csrf": "ci", "payment_id": str(_ren4["id"])})
+    _b4r = {r["id"]: float(r["balance"]) for r in run_q("SELECT id, balance FROM panel_admins WHERE id IN (%s, %s)", (_rid4, _sid4))}
+    _jw4r = one("SELECT expiry_date, balance FROM subscribers WHERE id = %s", (_jw4["id"],))
+    run("DELETE FROM user_plans WHERE user_id IN (%s, %s)", (_rid4, _sid4))
+    for _r in _up4:
+        run("INSERT INTO user_plans (user_id, plan_id, price, sub_profit, subreseller_profit) VALUES (%s, %s, %s, %s, %s)",
+            (_r["user_id"], _r["plan_id"], _r["price"], _r["sub_profit"], _r["subreseller_profit"]))
+    for _k, _v in _bal4.items():
+        run("UPDATE panel_admins SET balance = %s WHERE id = %s", (_v, _k))
+    run("UPDATE subscribers SET plan_id = %s, auto_renew = %s, status = %s, balance = %s, expiry_date = %s, expiry_time = %s, "
+        "discount = %s WHERE id = %s", (_jw4["plan_id"], _jw4["auto_renew"], _jw4["status"], _jw4["balance"], _jw4["expiry_date"],
+                                        _jw4["expiry_time"], _jw4["discount"], _jw4["id"]))
+    check(_jw4b["expiry_date"] > _dt.date.today() and float(_jw4b["balance"]) == 0.0
+          and _b4 == {_rid4: 50.0, _sid4: round(_price4 - 450, 2)} and _ren4["payer_id"] == _sid4
+          and float(_ren4["cost"]) == 450.0 and _ren4["cost_paid"] == 0
+          and _b4r == {_rid4: 0.0, _sid4: 0.0} and float(_jw4r["balance"]) == _price4 and _jw4r["expiry_date"] < _dt.date.today(),
+          "Auto renew takes only the customer's own balance (sub-reseller and reseller at 0 still renew): the sub-reseller "
+          "gets their profit, the reseller the 50 margin; Revert takes both back and refunds nothing extra "
+          + repr((_price4, _jw4b, _b4, _b4r)))
     # Fixed Expire Time: a new package time replaces the customers' own saved end times; auto renew keeps the package time
     _fx_plan = one("SELECT * FROM plans WHERE id = %s", (_pk,))
     _fx_fees = [r["fee_id"] for r in run_q("SELECT fee_id FROM plan_fees WHERE plan_id = %s", (_pk,))]

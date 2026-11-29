@@ -1117,3 +1117,7 @@ UPDATE user_plans up JOIN panel_admins pa ON pa.id = up.user_id
    SET up.subreseller_profit = k.lo - up.price
  WHERE pa.role IN ('reseller', 'subreseller') AND up.price IS NOT NULL AND up.subreseller_profit = 0
    AND k.lo = k.hi AND k.lo > up.price;
+
+-- Auto renew takes only the customer's balance: the reseller's package price is not charged then (cost_paid = 0), so
+-- Revert Last Invoice does not refund it; their profit and the margins above are in payment_credits
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS cost_paid TINYINT(1) NOT NULL DEFAULT 1;

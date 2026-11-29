@@ -170,7 +170,8 @@ def _credit_rows(span, ids=None, daily=False):
         where, extra = (" AND a.username IN (" + ",".join(["%s"] * len(names)) + ")", list(names)) if names is not None else ("", [])
     head = "DATE(p.paid_at) AS d" if daily else "a.id, a.username, a.full_name, a.role, a.parent_id"
     return q("SELECT " + head + ", SUM(c.amount) AS below FROM payment_credits c JOIN payments p ON p.id = c.payment_id "
-             "JOIN panel_admins a ON a.id = c.user_id WHERE p.paid_at >= %s AND p.paid_at < %s + INTERVAL 1 DAY" + where +
+             "JOIN panel_admins a ON a.id = c.user_id WHERE c.user_id <> COALESCE(p.payer_id, 0) "
+             "AND p.paid_at >= %s AND p.paid_at < %s + INTERVAL 1 DAY" + where +
              " GROUP BY " + ("DATE(p.paid_at)" if daily else "a.id, a.username, a.full_name, a.role, a.parent_id"), list(span) + extra)
 
 

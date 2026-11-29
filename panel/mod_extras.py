@@ -170,7 +170,7 @@ def undo_renewal(sub, p):
         insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
                (sub["id"], fb, new_bal, "Reverted renewal #%d" % p["id"], g.me["username"]))
     refunded = 0.0
-    if p["payer_id"] and p["cost"]:
+    if p["payer_id"] and p["cost"] and p.get("cost_paid", 1):     # auto renew does not take it (cost_paid = 0)
         refunded = float(p["cost"])
         with get_db().cursor() as cur:
             cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s", (refunded, p["payer_id"]))
