@@ -43,6 +43,9 @@ def _resync(sub, **over):
                                row["static_ip"])
 
 
+PAY_METHODS = (("cash", "Cash"), ("bkash", "bKash"), ("nagad", "Nagad"), ("rocket", "Rocket"), ("bank", "Bank"))
+
+
 def _back(sid, tab=""):
     return redirect(url_for("subscriber_view", sid=sid) + (("#" + tab) if tab else ""))
 
@@ -258,23 +261,27 @@ def subscriber_migrate(sid):
 
 @route("/subscribers/<int:sid>/balance", module="subscribers", methods=["POST"])
 def subscriber_balance(sid):
+    """Add Balance (the customer's page) and Take payment (All Subscribers): the amount goes straight into the
+    customer's balance. From the list it comes back to the list (next) with the method in the ledger note."""
     sub = _sub(sid)
+    nxt = core.safe_next(request.form.get("next"))
+    back = (lambda *_a: redirect(nxt)) if nxt else _back      # every answer returns to where the form was
     try:
         amount = round(float(request.form.get("amount", "0")), 2)
         assert 0 < abs(amount) < 10 ** 7
     except (ValueError, AssertionError):
         flash("Enter an amount (use a minus sign to take money off the balance).", "error")
-        return _back(sid)
+        return back(sid)
     new = round(float(sub["balance"] or 0) + amount, 2)
     if new < 0:                       # nobody takes more than the customer has (office staff included)
         flash("The customer's balance cannot go below zero (it is %.2f)." % float(sub["balance"] or 0), "error")
-        return _back(sid)
+        return back(sid)
     if g.me["role"] in core.SELLER_ROLES:
         # a seller's money comes out of their own balance (taking it back returns it to them)
         ok, have = core.seller_pays(amount, "Balance %s %s" % ("to" if amount > 0 else "back from", sub["username"]))
         if not ok:
             flash("Your balance (%.2f) is lower than %.2f. Add balance to yourself first. Nothing was changed." % (have, amount), "error")
-            return _back(sid)
+            return back(sid)
     # added in the database (not the balance read above written back): a renewal taking from it at the same moment is
     # never lost, and it never goes below zero
     with get_db().cursor() as cur:
@@ -282,11 +289,15 @@ def subscriber_balance(sid):
         if cur.rowcount != 1:
             get_db().rollback()
             flash("The customer's balance changed meanwhile. Nothing was changed; try again.", "error")
-            return _back(sid)
+            return back(sid)
         cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sid,))
         new = float(cur.fetchone()["balance"])
+    note = request.form.get("note", "").strip()
+    method = dict(PAY_METHODS).get(request.form.get("method", ""))
+    if method:
+        note = "Payment (%s)%s" % (method, (" · " + note) if note else "")
     insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind) VALUES (%s, %s, %s, %s, %s, %s)",
-           (sid, amount, new, request.form.get("note", "").strip()[:255], g.me["username"], "topup" if amount > 0 else ""))
+           (sid, amount, new, note[:255], g.me["username"], "topup" if amount > 0 else ""))
     audit("balance_changed", sub["username"], "%+.2f -> %.2f" % (amount, new))
     if amount > 0:
         import appnotify
@@ -294,8 +305,8 @@ def subscriber_balance(sid):
             appnotify.balance(cur, sid, amount, new, core.cfg().get("currency"), "%s:%s" % (sid, q(
                 "SELECT MAX(id) AS m FROM sub_ledger WHERE subscriber_id = %s", (sid,), one=True)["m"]), g.me["username"])
     commit()
-    flash("Balance is now %.2f." % new, "success")
-    return _back(sid, "ledgers")
+    flash("%s: balance is now %.2f." % (sub["username"], new) if nxt else "Balance is now %.2f." % new, "success")
+    return back(sid, "ledgers")
 
 
 @route("/subscribers/<int:sid>/ledger/<int:lid>/reverse", module="subscribers", methods=["POST"])

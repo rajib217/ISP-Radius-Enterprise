@@ -138,7 +138,9 @@
               data-fill='{{ {"days": s.plan_days or 30, "amount": "%.2f"|format(s.plan_price|float), "next": request.full_path.rstrip("?")}|tojson }}' title="Renew package" aria-label="Renew {{ s.username }}">{{ icon('bolt') }}<span class="ic-label">Renew</span></button>{% endif %}
             {% if s.online and can_fn('sub.disconnect') %}<form method="post" action="{{ url_for('subscriber_kick', sid=s.id) }}" class="inline" data-confirm="Disconnect {{ s.username }} now? The router lets them reconnect right away.">{{ csrf_input() }}<input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}"><button class="ic amber" type="submit" title="Disconnect session" aria-label="Disconnect {{ s.username }}">{{ icon('unplug') }}<span class="ic-label">Disconnect</span></button></form>{% endif %}
             {% if can_fn('sub.edit') %}<a class="ic gray" href="{{ url_for('subscriber_edit', sid=s.id) }}" title="Edit" aria-label="Edit {{ s.username }}">{{ icon('edit') }}<span class="ic-label">Edit</span></a>{% endif %}
-            <a class="ic green" href="{{ url_for('receive', q=s.username) }}" title="Take payment" aria-label="Payment for {{ s.username }}">{{ icon('wallet') }}<span class="ic-label">Payment</span></a>
+            {% if can_fn('sub.balance') %}<button type="button" class="ic green" data-open="pay-dlg" data-action="{{ url_for('subscriber_balance', sid=s.id) }}" data-label="{{ s.username }}"
+              data-fill='{{ {"amount": "", "note": "", "cur_balance": "%.2f"|format(s.balance|float), "next": request.full_path.rstrip("?")}|tojson }}' title="Take payment (added to the balance)" aria-label="Payment for {{ s.username }}">{{ icon('wallet') }}<span class="ic-label">Payment</span></button>
+            {% else %}<a class="ic green" href="{{ url_for('receive', q=s.username) }}" title="Take payment" aria-label="Payment for {{ s.username }}">{{ icon('wallet') }}<span class="ic-label">Payment</span></a>{% endif %}
             <form method="post" action="{{ url_for('subscriber_toggle', sid=s.id) }}" class="inline" {% if s.status == 'active' %}data-confirm="Suspend {{ s.username }}?"{% endif %}>{{ csrf_input() }}<input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}"><button class="ic {{ 'red' if s.status == 'active' else 'gray' }}" type="submit" title="{{ 'Suspend' if s.status == 'active' else 'Activate' }}" aria-label="{{ 'Suspend' if s.status == 'active' else 'Activate' }} {{ s.username }}">{{ icon('power') }}<span class="ic-label">{{ 'Suspend' if s.status == 'active' else 'Activate' }}</span></button></form>
             {% endif %}
           </td>
@@ -388,6 +390,25 @@
 {% endif %}
 
 {% if can('subscribers', 'edit') and can_fn('sub.activation') %}
+{% if can_fn('sub.balance') %}
+<dialog class="modal" id="pay-dlg" aria-labelledby="pay-title">
+  <form method="post" action="" autocomplete="off">
+    {{ csrf_input() }}<input type="hidden" name="next" value="">
+    <div class="modal-head"><h2 id="pay-title">Take payment <span class="mono" data-label-slot></span></h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
+    <div class="modal-body stack">
+      <div class="grid2">
+        <div class="field"><label class="lbl" for="pay-cur">Current balance ({{ currency }})</label><input id="pay-cur" name="cur_balance" class="mono" readonly></div>
+        <div class="field"><label class="lbl" for="pay-amt">Amount ({{ currency }}) <b class="req">*</b></label><input id="pay-amt" name="amount" class="mono" type="number" inputmode="decimal" min="0.01" step="0.01" required placeholder="Enter amount"></div>
+      </div>
+      <div class="field"><label class="lbl">Paid by</label>
+        <div class="seg-choice" role="radiogroup">{% for v, l in (('cash', 'Cash'), ('bkash', 'bKash'), ('nagad', 'Nagad'), ('rocket', 'Rocket'), ('bank', 'Bank')) %}<label><input type="radio" name="method" value="{{ v }}" {{ 'checked' if v == 'cash' }}><span>{{ l }}</span></label>{% endfor %}</div></div>
+      <div class="field"><label class="lbl" for="pay-note">Note</label><input id="pay-note" name="note" maxlength="200" placeholder="Receipt number, who paid…"></div>
+      <p class="help" style="margin:0">The amount goes straight into the customer's balance. Activation or Auto renew then takes the package price from it.{% if me.role in ('reseller', 'subreseller', 'retailer') %} It is taken from your own balance ({{ currency }} {{ '%.2f' % me.balance|float }}).{% endif %}</p>
+    </div>
+    <div class="modal-foot"><span class="grow"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Add to balance</button></div>
+  </form>
+</dialog>
+{% endif %}
 <dialog class="modal drawer" id="renew-drawer" aria-labelledby="renew-title">
   <form method="post" action="" autocomplete="off">
     {{ csrf_input() }}<input type="hidden" name="next" value="">

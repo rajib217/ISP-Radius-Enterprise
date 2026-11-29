@@ -1241,6 +1241,24 @@ def check_rules(flask_app, ids):
           "A package customers below still use cannot be taken from the reseller; without them the users below lose it "
           "too; the deploy backfill keeps existing sub-reseller prices %r" % ((_still, _gone, _rp_bf),))
 
+    # ---- All Subscribers > Payment: a pop-up on the list (any amount) that adds straight to the customer's balance and
+    #      comes back to the list; the method goes into the ledger note; a top-up stays reversible (kind = topup)
+    _pl_pg = adm.get("/subscribers").get_data(as_text=True)
+    _ps = one("SELECT id, username, balance FROM subscribers ORDER BY id LIMIT 1")
+    _pr = adm.post("/subscribers/%d/balance" % _ps["id"], data={"_csrf": "ci", "amount": "123.45", "method": "bkash",
+                                                                 "note": "r1", "next": "/subscribers?page=2"})
+    _ps2 = one("SELECT balance FROM subscribers WHERE id = %s", (_ps["id"],))
+    _pl = one("SELECT amount, note, kind FROM sub_ledger WHERE subscriber_id = %s ORDER BY id DESC LIMIT 1", (_ps["id"],))
+    _pv = adm.post("/subscribers/%d/balance" % _ps["id"], data={"_csrf": "ci", "amount": "5"})   # the customer's page: as before
+    run("UPDATE subscribers SET balance = %s WHERE id = %s", (_ps["balance"], _ps["id"]))
+    check('id="pay-dlg"' in _pl_pg and 'data-open="pay-dlg"' in _pl_pg and 'name="amount"' in _pl_pg
+          and _pr.status_code == 302 and _pr.headers["Location"].endswith("/subscribers?page=2")
+          and round(float(_ps2["balance"]) - float(_ps["balance"]), 2) == 123.45
+          and float(_pl["amount"]) == 123.45 and _pl["note"] == "Payment (bKash) · r1" and _pl["kind"] == "topup"
+          and _pv.headers["Location"].endswith("/subscribers/%d#ledgers" % _ps["id"]),
+          "All Subscribers > Payment: a pop-up adds any amount straight to the balance, returns to the list and keeps the "
+          "method in the ledger " + repr((_pr.status_code, _pr.headers.get("Location"), _pl)))
+
     # ---- dashboard: Expired online / Disabled online open their lists, and each card's number is that list's count
     _eo = one("SELECT id, username, expiry_date, status, grace_until FROM subscribers WHERE status = 'active' ORDER BY id LIMIT 1")
     run("UPDATE subscribers SET expiry_date = CURDATE() - INTERVAL 2 DAY, grace_until = NULL WHERE id = %s", (_eo["id"],))
