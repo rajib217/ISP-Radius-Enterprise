@@ -75,6 +75,7 @@ jobs:
           --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval=5s --health-timeout=5s --health-retries=20
     env:
+      TZ: Asia/Dhaka
       DB_HOST: 127.0.0.1
       DB_PORT: "3306"
       DB_USER: radius_panel
@@ -98,6 +99,12 @@ jobs:
           $m < "$schema"
           $m < "$GITHUB_WORKSPACE/sql/panel_schema.sql"
           $m -N -e "SELECT CONCAT(COUNT(*), ' tables') FROM information_schema.tables WHERE table_schema = 'radius'"
+
+      - name: Use Dhaka time, like the production server
+        run: |
+          mariadb -h 127.0.0.1 -P 3306 -uroot -pci-root -N -e "SET GLOBAL time_zone = '+06:00'; SELECT @@global.time_zone;"
+          # the panel's page test compares the test process clock with the database clock:
+          # both must be Dhaka time, or the expiry / ticket / location rules fail
 
       - name: Open every page as admin, reseller, staff and customer
         run: /usr/bin/python3 tests/test_pages.py
