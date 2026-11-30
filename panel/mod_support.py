@@ -24,7 +24,7 @@ def _need():
     sub = mod_portal._need()
     if not sub:
         return None
-    if core.cfg().get("ticket_portal_on") != "1":
+    if core.cfg().get("ticket_portal_on") != "1" or "tickets" in core.modules_off():   # Settings > Software Modules
         abort(404)
     return sub
 

@@ -299,7 +299,7 @@ def inject():
         "asset": asset_url,
         "pwa_name": _pwa_name(),
         "portal_unread": _portal_unread(),
-        "portal_support_on": "cid" in session and cfg().get("ticket_portal_on") == "1",
+        "portal_support_on": "cid" in session and cfg().get("ticket_portal_on") == "1" and "tickets" not in core.modules_off(),
         "pwa_icon_key": _pwa_icon_key(),
         "can": core.can,
         "can_fn": core.can_fn,

@@ -99,7 +99,7 @@ LIVE_MINUTES = 10           # a position newer than this shows the technician as
 
 
 def _can_see_techs():
-    return g.me["role"] in ("admin", "manager")
+    return g.me["role"] in ("admin", "manager") and "tickets" not in core.modules_off()   # part of the Tickets module
 
 
 @route("/map/technicians")

@@ -138,6 +138,8 @@ def sla_run(conn, cur, s):
     its time limit. Returns how many tickets were alerted."""
     if s.get("tg_on") != "1" or not (s.get("tg_token") and s.get("tg_chat")):
         return 0
+    if "tickets" in (s.get("modules_off") or "").split(","):     # Tickets switched off in Settings > Software Modules
+        return 0
     import alertlib
     lines, marks = [], []
     mins = int(num(s, "sla_unassigned_min", 60))

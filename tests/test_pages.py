@@ -1290,6 +1290,43 @@ def check_rules(flask_app, ids):
           and 'id="act-form"' in _sa_act and 'name="next" value="/subscribers"' in _sa_act,
           "All Subscribers > Activation goes to the Subscriber Activation page instead of a pop-up, and back to the list after")
 
+    # ---- Settings > Software Modules: a switched-off module leaves the menu (its extra links too), its pages close for
+    #      everyone, and Tickets off also closes the customers' portal Support, the technician map and the ticket alerts
+    import ticketlib as _tkl
+    _mo0 = one("SELECT svalue FROM settings WHERE skey = 'modules_off'")
+    _tp0 = one("SELECT svalue FROM settings WHERE skey = 'ticket_portal_on'")
+    _mod_pages = {"inventory": "/inventory", "tickets": "/tickets", "notices": "/notices", "zones": "/org"}
+    _mod_ok = []
+    for _m, _u in _mod_pages.items():
+        adm.post("/settings/modules", data={"_csrf": "ci", "on": [k for k in _mod_pages if k != _m]})
+        _saved_off = one("SELECT svalue FROM settings WHERE skey = 'modules_off'")["svalue"].split(",")
+        _home = adm.get("/").get_data(as_text=True)
+        _mod_ok.append((_m, _saved_off == [_m], adm.get(_u).status_code in (403, 404), 'href="%s"' % _u not in _home))
+    run("REPLACE INTO settings (skey, svalue) VALUES ('modules_off', 'tickets')")
+    run("REPLACE INTO settings (skey, svalue) VALUES ('ticket_portal_on', '1')")
+    _tk_n0 = one("SELECT COUNT(*) n FROM tickets")["n"]
+    _sup_get = pc.get("/portal/support").status_code
+    _sup_post = pc.post("/portal/support", data={"_csrf": "ci", "category": "connection", "subject": "CI off probe",
+                                                 "body": "no internet since morning"}).status_code
+    _tk_n1 = one("SELECT COUNT(*) n FROM tickets")["n"]
+    _p_home = pc.get("/portal").get_data(as_text=True)
+    _a_home = adm.get("/").get_data(as_text=True)
+    _tmap = adm.get("/map/technicians").status_code
+    _alerts = _tkl.sla_run(None, None, {"tg_on": "1", "tg_token": "x", "tg_chat": "1", "modules_off": "tickets"})
+    run("REPLACE INTO settings (skey, svalue) VALUES ('modules_off', '')")
+    _sup_on = pc.get("/portal/support").status_code
+    _tmap_on = adm.get("/map/technicians").status_code
+    run("DELETE FROM tickets WHERE subject = 'CI off probe'")
+    run("REPLACE INTO settings (skey, svalue) VALUES ('modules_off', %s)", (_mo0["svalue"] if _mo0 else "",))
+    run("REPLACE INTO settings (skey, svalue) VALUES ('ticket_portal_on', %s)", (_tp0["svalue"] if _tp0 else "1",))
+    check(all(all(r[1:]) for r in _mod_ok) and _sup_get == 404 and _sup_post == 404 and _tk_n1 == _tk_n0
+          and 'href="/portal/support"' not in _p_home and 'href="/tickets/settings"' not in _a_home
+          and 'href="/map/technicians"' not in _a_home and _tmap == 403 and _alerts == 0
+          and _sup_on == 200 and _tmap_on == 200,
+          "Software Modules: each switch saves, closes its page and leaves the menu; Tickets off closes the portal "
+          "Support (no ticket made), the technician map, the menu's extra ticket links and the ticket alerts "
+          + repr((_mod_ok, _sup_get, _sup_post, _tk_n0, _tk_n1, _tmap, _alerts, _sup_on, _tmap_on)))
+
     # ---- dashboard: Expired online / Disabled online open their lists, and each card's number is that list's count
     _eo = one("SELECT id, username, expiry_date, status, grace_until FROM subscribers WHERE status = 'active' ORDER BY id LIMIT 1")
     run("UPDATE subscribers SET expiry_date = CURDATE() - INTERVAL 2 DAY, grace_until = NULL WHERE id = %s", (_eo["id"],))

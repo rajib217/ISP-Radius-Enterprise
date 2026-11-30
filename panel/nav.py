@@ -191,7 +191,10 @@ def build():
     # office-only menu items are hidden from resellers and from a reseller's own technician
     seller = g.me["role"] in core.SELLER_ROLES or core.seller_boss() is not None
     out = []
+    switched_off = core.modules_off()     # Settings > Software Modules: the whole group goes, its extra links too
     for grp in STRUCTURE:
+        if grp["module"] in switched_off:
+            continue
         if grp["admin"] and not is_admin:
             continue
         if grp.get("office") and seller:
