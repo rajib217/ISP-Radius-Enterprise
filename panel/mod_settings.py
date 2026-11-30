@@ -299,10 +299,12 @@ def settings():
     s = cfg()
     if request.method == "POST":
         f = request.form
-        need = {"isp_name": 64, "company_slogan": 120, "support_phone": 32, "support_email": 120, "address": 200,
-                "city": 80, "country": 80, "zip_code": 16}
+        need = {"isp_name": 64, "support_phone": 32, "support_email": 120}      # shown to customers / used by the panel
         new = {k: f.get(k, "").strip()[:n] for k, n in need.items()}
         missing = [k for k, v in new.items() if not v]
+        # kept for your records only: nothing shows them yet, so they may stay empty
+        new.update({k: f.get(k, "").strip()[:n] for k, n in (("company_slogan", 120), ("address", 200), ("city", 80),
+                                                              ("country", 80), ("zip_code", 16))})
         if missing:
             flash("Please fill in all the fields marked with a star.", "error")
             return redirect(url_for("settings"))
@@ -315,8 +317,7 @@ def settings():
             return redirect(url_for("settings"))
         new["timezone"] = zone
         new["currency"] = f.get("currency", "").strip().upper()[:8] or "BDT"
-        for k, n in (("meta_description", 200), ("meta_keyword", 200), ("meta_author", 80), ("copyright_text", 120)):
-            new[k] = f.get(k, "").strip()[:n]
+        new["copyright_text"] = f.get("copyright_text", "").strip()[:120]
         for k, lo, hi in (("latitude", -90, 90), ("longitude", -180, 180)):
             v = f.get(k, "").strip()
             try:

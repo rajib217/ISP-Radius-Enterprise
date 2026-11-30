@@ -1347,6 +1347,35 @@ def check_rules(flask_app, ids):
           "position it writes is saved " + repr((_lm_row, _lm_js.status_code)))
     _lm_js.close()
 
+    # ---- Settings tidy: General saves with only the fields something uses (slogan / address / zip may stay empty, the
+    #      unused meta fields are gone); Log Engine and the bKash webhook fields say they are not built
+    _gs0 = run_q("SELECT skey, svalue FROM settings WHERE skey IN ('isp_name', 'support_phone', 'support_email', 'timezone', "
+                 "'currency', 'company_slogan', 'address', 'city', 'country', 'zip_code', 'copyright_text', 'show_credit', "
+                 "'meta_description')")
+    run("REPLACE INTO settings (skey, svalue) VALUES ('meta_description', 'KEEP-ME')")
+    _gr = adm.post("/settings", data={"_csrf": "ci", "isp_name": "CI Tidy Net", "support_phone": "01711000000",
+                                      "support_email": "help@example.com", "timezone": "Asia/Dhaka", "currency": "BDT",
+                                      "copyright_text": "CI copyright"})
+    _gname = one("SELECT svalue FROM settings WHERE skey = 'isp_name'")["svalue"]
+    _gmeta = one("SELECT svalue FROM settings WHERE skey = 'meta_description'")["svalue"]
+    _gmiss = adm.post("/settings", data={"_csrf": "ci", "isp_name": "", "support_phone": "1", "support_email": "a@b.co",
+                                         "timezone": "Asia/Dhaka", "currency": "BDT"})
+    _gname2 = one("SELECT svalue FROM settings WHERE skey = 'isp_name'")["svalue"]
+    _gpg = adm.get("/settings").get_data(as_text=True)
+    _lpg = adm.get("/settings/log-engine").get_data(as_text=True)
+    _bpg = adm.get("/settings/gateway/bkash").get_data(as_text=True)
+    run("DELETE FROM settings WHERE skey IN ('isp_name', 'support_phone', 'support_email', 'timezone', 'currency', "
+        "'company_slogan', 'address', 'city', 'country', 'zip_code', 'copyright_text', 'show_credit', 'meta_description')")
+    for _r in _gs0:
+        run("INSERT INTO settings (skey, svalue) VALUES (%s, %s)", (_r["skey"], _r["svalue"]))
+    check(_gr.status_code == 302 and _gname == "CI Tidy Net" and _gmeta == "KEEP-ME" and _gname2 == "CI Tidy Net"
+          and 'name="meta_description"' not in _gpg and 'id="g-zip" name="zip_code" value="" maxlength="16">' in _gpg
+          and "not built yet" in _lpg and 'name="nat_on"' in _lpg
+          and _bpg.count("(not used yet)") == 3 and "Webhook payments are matched" not in _bpg,
+          "Settings tidy: General saves without the record-only fields (a blank company name is still refused), the "
+          "meta fields are gone, and Log Engine / bKash webhook fields say they are not built "
+          + repr((_gr.status_code, _gname, _gmeta, _gname2, _bpg.count("(not used yet)"))))
+
     # ---- dashboard: Expired online / Disabled online open their lists, and each card's number is that list's count
     _eo = one("SELECT id, username, expiry_date, status, grace_until FROM subscribers WHERE status = 'active' ORDER BY id LIMIT 1")
     run("UPDATE subscribers SET expiry_date = CURDATE() - INTERVAL 2 DAY, grace_until = NULL WHERE id = %s", (_eo["id"],))

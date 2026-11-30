@@ -6,9 +6,10 @@
 <form method="post" class="panel set-card" id="log-form">
   {{ csrf_input() }}
   <div class="panel-head"><h2>Log Engine Settings</h2><a class="aside" href="{{ url_for('logs') }}">Open logs &rarr;</a></div>
+  <div class="notice warn" role="note" style="margin:12px 16px 0">{{ icon('alert') }}<div><strong>The NAT log engine link is not built yet.</strong><p>Only <b>Test</b> works (it checks the Engine URL answers). The NAT Logs and Push switches, the export limits and the view type are saved for later; nothing is sent to or read from the engine, so the "Last ... pushed" lines stay at Never. The two settings at the bottom (login attempts, usage history) do work.</p></div></div>
   <div class="set-form">
-    <div class="field"><label class="lbl" for="s-nat">NAT Logs Module</label><span class="switch"><input id="s-nat" type="checkbox" name="nat_on" {{ 'checked' if s.nat_on == '1' }}><i></i></span></div>
-    <div class="field"><label class="lbl" for="s-push">Push Sessions And Subscribers To The Engine</label><span class="switch"><input id="s-push" type="checkbox" name="nat_push_on" {{ 'checked' if s.nat_push_on == '1' }}><i></i></span></div>
+    <div class="field"><label class="lbl" for="s-nat">NAT Logs Module <small class="muted">(not built yet)</small></label><span class="switch"><input id="s-nat" type="checkbox" name="nat_on" {{ 'checked' if s.nat_on == '1' }}><i></i></span></div>
+    <div class="field"><label class="lbl" for="s-push">Push Sessions And Subscribers To The Engine <small class="muted">(not built yet)</small></label><span class="switch"><input id="s-push" type="checkbox" name="nat_push_on" {{ 'checked' if s.nat_push_on == '1' }}><i></i></span></div>
     <p class="help" style="grid-column:1/-1;margin:0">When on, the scheduler pushes RADIUS session starts and stops every minute, changed subscribers and NAS routers every 5 minutes, and re-sends every subscriber at 02:15 and the whole NAS list at 02:20 each night. Before turning it on, every router must exist on the NAS page with the IP it sends syslog from: the NAS push replaces the engine's router list, and the first push refuses to drop a router the engine is still receiving logs from.</p>
     <div style="grid-column:1/-1">
       <div class="lbl" style="margin-bottom:6px">Push Status</div>
