@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% from "_macros.html" import icon %}
-{% block title %}Reports{% endblock %}
+{% block title %}{{ {"traffic": "Traffic", "collection": "Collection", "customers": "Customers", "profit": "Seller profit", "server": "Server"}.get(tab, "Reports") }} report{% endblock %}
 {% block content %}
 <div class="page-head">
-  <div><h1>Reports</h1><p class="sub">{{ start|d }} to {{ end|d }}</p></div>
+  <div><h1>{{ {"traffic": "Traffic", "collection": "Collection", "customers": "Customers", "profit": "Seller profit", "server": "Server"}.get(tab, "Reports") }} report</h1><p class="sub">{{ start|d }} to {{ end|d }}</p></div>
   <form class="actions" method="get">
     <input type="hidden" name="tab" value="{{ tab }}">
     <input type="date" name="from" value="{{ start.isoformat() }}" aria-label="From" style="width:auto">
@@ -13,26 +13,9 @@
     {% if tab == 'collection' %}<a class="btn" href="{{ url_for('collection_csv', **{'from': start.isoformat(), 'to': end.isoformat()}) }}">{{ icon('download') }}CSV</a>{% endif %}{% if tab == 'profit' %}<a class="btn" href="{{ url_for('profit_csv', **{'from': start.isoformat(), 'to': end.isoformat(), 'seller': chosen.id if chosen else '', 'below': 1 if below else ''}) }}">{{ icon('download') }}CSV</a>{% endif %}
   </form>
 </div>
-<div class="tabs">
-  {% if can_fn('rep.bandwidth') %}<a class="{{ 'on' if tab == 'traffic' }}" href="{{ url_for('reports', tab='traffic', **{'from': start.isoformat(), 'to': end.isoformat()}) }}">Traffic</a>{% endif %}
-  {% if can_fn('rep.payment') %}<a class="{{ 'on' if tab == 'collection' }}" href="{{ url_for('reports', tab='collection', **{'from': start.isoformat(), 'to': end.isoformat()}) }}">Collection</a>{% endif %}
-  {% if can_fn('rep.sales') %}<a class="{{ 'on' if tab == 'customers' }}" href="{{ url_for('reports', tab='customers', **{'from': start.isoformat(), 'to': end.isoformat()}) }}">Customers</a>{% endif %}
-  {% if can_fn('rep.sales') %}<a class="{{ 'on' if tab == 'profit' }}" href="{{ url_for('reports', tab='profit', **{'from': start.isoformat(), 'to': end.isoformat()}) }}">Seller profit</a>{% endif %}
-  {% if me.role == 'admin' %}<a class="{{ 'on' if tab == 'server' }}" href="{{ url_for('reports', tab='server', **{'from': start.isoformat(), 'to': end.isoformat()}) }}">Server</a>{% endif %}
-  {% if can_fn('rep.btrc') and me.role not in ('reseller', 'subreseller', 'retailer') %}<a href="{{ url_for('btrc_report') }}">BTRC Report</a>{% endif %}
-</div>
 
 {% if tab == 'traffic' %}
-<section class="kpis" style="margin-top:0">
-  <div class="kpi"><span class="k">Downloaded</span><span class="v">{{ tot.down|bytes }}</span></div>
-  <div class="kpi"><span class="k">Uploaded</span><span class="v">{{ tot.up|bytes }}</span></div>
-  <div class="kpi"><span class="k">Sessions</span><span class="v">{{ '{:,}'.format(tot.sessions) }}</span><span class="s">{{ '{:,}'.format(tot.users) }} customers</span></div>
-</section>
 <section class="panel">
-  <div class="panel-head"><h2>Traffic per day</h2><span class="aside">Each session is counted on the day it started</span></div>
-  <div class="panel-body"><div class="chart" data-kind="bars" data-src="traffic"></div><script type="application/json" id="traffic">{{ chart|tojson }}</script></div>
-</section>
-<section class="panel" style="margin-top:16px">
   <div class="panel-head"><h2>Top 20 customers by traffic</h2></div>
   {% if top %}
   <div class="tbl-wrap"><table class="tbl">

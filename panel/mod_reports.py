@@ -27,15 +27,6 @@ def reports():
     labels = [d.strftime("%d %b") for d in days]
     ctx = {"tab": tab, "start": start, "end": end}
     if tab == "traffic":
-        ctx["tot"] = q("SELECT COUNT(*) AS sessions, COUNT(DISTINCT username) AS users, "
-                       "COALESCE(SUM(acctinputoctets), 0) AS up, COALESCE(SUM(acctoutputoctets), 0) AS down "
-                       "FROM radacct WHERE " + SPAN_SQL, span, one=True)
-        daily = {r["d"]: r for r in q(
-            "SELECT DATE(acctstarttime) AS d, SUM(acctinputoctets) AS up, SUM(acctoutputoctets) AS down FROM radacct "
-            "WHERE " + SPAN_SQL + " GROUP BY DATE(acctstarttime)", span)}
-        ctx["chart"] = {"labels": labels,
-                        "series": [{"name": "Download", "values": [n(daily.get(d, {}).get("down")) for d in days]},
-                                   {"name": "Upload", "values": [n(daily.get(d, {}).get("up")) for d in days]}]}
         ctx["top"] = q("SELECT ra.username, SUM(ra.acctinputoctets) AS up, SUM(ra.acctoutputoctets) AS down, "
                        "COUNT(*) AS sessions, s.id AS sid, s.full_name FROM radacct ra "
                        "LEFT JOIN subscribers s ON s.username = ra.username WHERE ra.acctstarttime >= %s "

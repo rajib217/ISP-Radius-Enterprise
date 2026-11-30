@@ -3,20 +3,12 @@
 {% block title %}BTRC Report{% endblock %}
 {% block content %}
 <div class="page-head">
-  <div><h1>Reports</h1><p class="sub">BTRC downstream subscriber report · {{ start.strftime('%B %Y') }}</p></div>
+  <div><h1>BTRC Report</h1><p class="sub">BTRC downstream subscriber report · {{ start.strftime('%B %Y') }}</p></div>
   <form class="actions" method="get" action="{{ url_for('btrc_report') }}">
     <input type="month" name="month" value="{{ month }}" aria-label="Month" style="width:auto">
     <button class="btn primary" type="submit">Show</button>
     <a class="btn" href="{{ url_for('btrc_xlsx', month=month) }}">{{ icon('download') }}Download Excel</a>
   </form>
-</div>
-<div class="tabs">
-  <a href="{{ url_for('reports', tab='traffic') }}">Traffic</a>
-  <a href="{{ url_for('reports', tab='collection') }}">Collection</a>
-  <a href="{{ url_for('reports', tab='customers') }}">Customers</a>
-  <a href="{{ url_for('reports', tab='profit') }}">Seller profit</a>
-  <a href="{{ url_for('reports', tab='server') }}">Server</a>
-  <a class="on" href="{{ url_for('btrc_report') }}">BTRC Report</a>
 </div>
 
 {% if missing %}

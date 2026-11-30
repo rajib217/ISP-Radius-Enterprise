@@ -1386,10 +1386,12 @@ def check_rules(flask_app, ids):
     _rp_links = ["/reports?tab=traffic", "/reports?tab=collection", "/reports?tab=customers", "/reports?tab=profit",
                  "/reports?tab=server", "/reports/btrc"]
     _rs_home = client(ids["reseller"]).get("/").get_data(as_text=True)
+    _bt_pg = adm.get("/reports/btrc").get_data(as_text=True)
     check(all('href="%s"' % u in _rp_home for u in _rp_links) and 'href="/reports/btrc"' not in _rs_home
-          and 'href="/reports?tab=server"' not in _rs_home,
-          "Side menu: Reports is a drop-down (Traffic, Collection, Customers, Seller profit, Server, BTRC Report); "
-          "sellers never get Server or BTRC")
+          and 'href="/reports?tab=server"' not in _rs_home and 'class="tabs"' not in _rp_home
+          and 'class="tabs"' not in _bt_pg and "<h1>Collection report</h1>" in _rp_home,
+          "Side menu: Reports is a drop-down (Traffic, Collection, Customers, Seller profit, Server, BTRC Report), so the "
+          "pages carry no tab bar and are named by their report; sellers never get Server or BTRC")
 
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
