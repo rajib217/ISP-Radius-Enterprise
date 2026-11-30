@@ -3831,6 +3831,31 @@ def check_rules(flask_app, ids):
           "P1 fix: a package that ended earlier today shows as due and can be collected (due_of uses the end time)")
     # ===== Backup & Restore: one .tar holds the database and the photos / documents / ticket photos / logo
     import backuplib as _bl
+    # Google Drive connect: Google's "not approved yet" (HTTP 428, authorization_pending / Precondition Required) means
+    # keep waiting, not an error; a decline is still reported
+    import urllib.request as _ur
+    import urllib.error as _ue
+    _keep_open = _ur.urlopen
+
+    def _g_reply(code, body):
+        def _f(req, timeout=None):
+            raise _ue.HTTPError(req.full_url, code, "x", {}, _io_mod.BytesIO(body))
+        return _f
+    import io as _io_mod
+    _poll = []
+    try:
+        for _code, _body in ((428, b'{"error": "authorization_pending", "error_description": "Precondition Required"}'),
+                             (428, b'{}'), (403, b'{"error": "access_denied", "error_description": "Forbidden"}')):
+            _ur.urlopen = _g_reply(_code, _body)
+            try:
+                _poll.append(_bl.drive_poll("cid", "sec", "dev"))
+            except _bl.BackupError as _e:
+                _poll.append(str(_e))
+    finally:
+        _ur.urlopen = _keep_open
+    check(_poll[:2] == [None, None] and "declined" in str(_poll[2]),
+          "Google Drive connect: HTTP 428 (approval not given yet) keeps waiting instead of failing; a decline is reported "
+          + repr(_poll))
     import gzip as _gz
     import tarfile as _tf
     import io as _io

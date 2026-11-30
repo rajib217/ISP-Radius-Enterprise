@@ -513,7 +513,10 @@ def _http(url, data=None, headers=None, method=None, timeout=60, raw=False):
         err = info.get("error")
         msg = (err.get("message") if isinstance(err, dict) else err) or ""
         desc = info.get("error_description") or ""
-        raise BackupError("Google answered HTTP %s%s." % (e.code, (": " + (desc or msg)) if (desc or msg) else ""))
+        text = desc or msg
+        if isinstance(err, str) and err and err not in text:   # keep Google's code (authorization_pending, access_denied...)
+            text = "%s (%s)" % (text, err) if text else err
+        raise BackupError("Google answered HTTP %s%s." % (e.code, (": " + text) if text else ""))
     except (urllib.error.URLError, OSError):
         raise BackupError("Could not reach Google. Check this server's internet connection.")
 
@@ -534,7 +537,7 @@ def drive_poll(client_id, secret, device_code):
                   {"client_id": client_id, "client_secret": secret, "device_code": device_code,
                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code"}, method="POST")
     except BackupError as e:
-        if "authorization_pending" in str(e) or "slow_down" in str(e):
+        if "authorization_pending" in str(e) or "slow_down" in str(e) or "HTTP 428" in str(e):
             return None
         if "access_denied" in str(e):
             raise BackupError("Access was declined on the Google page.")
