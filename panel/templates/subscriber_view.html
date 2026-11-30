@@ -160,8 +160,10 @@
           {{ csrf_input() }}
           <input name="where" data-loc-input placeholder="Paste a Google Maps link or 23.8103, 90.4125" aria-label="Location" value="">
           <button type="button" class="btn sm" data-loc-here title="Use this phone's GPS, standing at the connection">{{ icon('pin') }}Use my location</button>
+          <button type="button" class="btn sm" data-loc-map title="Free map (OpenStreetMap)">{{ icon('globe') }}Pick on map</button>
           <button class="btn sm primary" type="submit">Save</button>
           {% if sub.lat is not none %}<button class="btn sm" type="submit" name="remove" value="1" formnovalidate>Remove</button>{% endif %}
+          <div class="cmap lmap" data-loc-picker data-centre="{% if app_cfg.latitude and app_cfg.longitude %}[{{ app_cfg.latitude|float }}, {{ app_cfg.longitude|float }}]{% else %}null{% endif %}" data-pin="{% if sub.lat is not none and sub.lng is not none %}[{{ sub.lat|float }}, {{ sub.lng|float }}]{% else %}null{% endif %}" tabindex="0" aria-label="Map: tap the customer's house to set the location" hidden><div class="cmap-zoom"><button type="button" class="btn icon" data-lmap-zoom="1" aria-label="Zoom in" title="Zoom in">+</button><button type="button" class="btn icon" data-lmap-zoom="-1" aria-label="Zoom out" title="Zoom out">−</button></div><div class="lmap-hint">Tap the house to put the pin there, then Save</div><div class="cmap-attr">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</div></div>
         </form>{% endif %}
       </div></div></section>
 </div>
@@ -407,6 +409,7 @@
 {% endblock %}
 {% block scripts %}
 <script src="{{ asset('js/live-rate.js') }}"></script>
+<script src="{{ asset('js/loc-picker.js') }}"></script>
 <script>
 (function () {
   var tabs = document.querySelectorAll("[data-tab]"), panes = document.querySelectorAll(".sv-pane");

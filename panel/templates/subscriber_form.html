@@ -79,9 +79,11 @@
         <div class="loc-row">
           <input id="f-where" name="where" data-loc-input value="{{ form.where or '' }}" placeholder="Paste a Google Maps link or 23.8103, 90.4125" spellcheck="false" autocomplete="off">
           <button type="button" class="btn" data-loc-here title="Use this phone's GPS, standing at the connection">{{ icon('pin') }}Use my location</button>
+          <button type="button" class="btn" data-loc-map title="Free map (OpenStreetMap)">{{ icon('globe') }}Pick on map</button>
         </div>
+        <div class="cmap lmap" data-loc-picker data-centre="{% if app_cfg.latitude and app_cfg.longitude %}[{{ app_cfg.latitude|float }}, {{ app_cfg.longitude|float }}]{% else %}null{% endif %}" tabindex="0" aria-label="Map: tap the customer's house to set the location" hidden><div class="cmap-zoom"><button type="button" class="btn icon" data-lmap-zoom="1" aria-label="Zoom in" title="Zoom in">+</button><button type="button" class="btn icon" data-lmap-zoom="-1" aria-label="Zoom out" title="Zoom out">−</button></div><div class="lmap-hint">Tap the house to put the pin there, then Save</div><div class="cmap-attr">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</div></div>
         {% if errors.where %}<div class="err">{{ errors.where }}</div>{% endif %}
-        <div class="help">Standing at the customer's connection, press <b>Use my location</b>. Or, in Google Maps, touch and hold the house to drop a pin, then <b>Share</b> &gt; Copy link (or copy the numbers shown) and paste it here. Optional; it puts the customer on Subscribers &gt; Map.</div>
+        <div class="help">Standing at the customer's connection, press <b>Use my location</b>. Or press <b>Pick on map</b> and tap the house. Or, in Google Maps, touch and hold the house to drop a pin, then <b>Share</b> &gt; Copy link (or copy the numbers shown) and paste it here. Optional; it puts the customer on Subscribers &gt; Map.</div>
       </div>
       <div class="field span-2">
         <label class="lbl" for="f-notes">Notes</label>
@@ -96,3 +98,4 @@
   </div>
 </form>
 {% endblock %}
+{% block scripts %}<script src="{{ asset('js/loc-picker.js') }}"></script>{% endblock %}

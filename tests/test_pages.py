@@ -1327,6 +1327,26 @@ def check_rules(flask_app, ids):
           "Support (no ticket made), the technician map, the menu's extra ticket links and the ticket alerts "
           + repr((_mod_ok, _sup_get, _sup_post, _tk_n0, _tk_n1, _tmap, _alerts, _sup_on, _tmap_on)))
 
+    # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
+    #      "lat, lng" it writes is what the location box saves
+    _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]
+    _lm_old = one("SELECT lat, lng FROM subscribers WHERE id = %s", (_lm_sid,))
+    adm.post("/subscribers/%d/location" % _lm_sid, data={"_csrf": "ci", "where": "23.780573, 90.279239"})
+    _lm_row = one("SELECT lat, lng FROM subscribers WHERE id = %s", (_lm_sid,))
+    _lm_view = adm.get("/subscribers/%d" % _lm_sid).get_data(as_text=True)
+    _lm_new = adm.get("/subscribers/new").get_data(as_text=True)
+    _lm_edit = adm.get("/subscribers/%d/edit" % _lm_sid).get_data(as_text=True)
+    _lm_js = flask_app.test_client().get("/static/js/loc-picker.js")
+    run("UPDATE subscribers SET lat = %s, lng = %s WHERE id = %s", (_lm_old["lat"], _lm_old["lng"], _lm_sid))
+    check(all("data-loc-picker" in h and "data-loc-map" in h and "js/loc-picker.js" in h and "openstreetmap.org/copyright" in h
+              for h in (_lm_view, _lm_new, _lm_edit))
+          and 'data-pin="[23.780573, 90.279239]"' in _lm_view and "23.780573, 90.279239" in _lm_edit
+          and abs(float(_lm_row["lat"]) - 23.780573) < 1e-6 and abs(float(_lm_row["lng"]) - 90.279239) < 1e-6
+          and _lm_js.status_code == 200 and b"tile.openstreetmap.org" in _lm_js.data,
+          "Pick on map: the customer form and profile carry the free OpenStreetMap picker with the saved pin, and the "
+          "position it writes is saved " + repr((_lm_row, _lm_js.status_code)))
+    _lm_js.close()
+
     # ---- dashboard: Expired online / Disabled online open their lists, and each card's number is that list's count
     _eo = one("SELECT id, username, expiry_date, status, grace_until FROM subscribers WHERE status = 'active' ORDER BY id LIMIT 1")
     run("UPDATE subscribers SET expiry_date = CURDATE() - INTERVAL 2 DAY, grace_until = NULL WHERE id = %s", (_eo["id"],))
