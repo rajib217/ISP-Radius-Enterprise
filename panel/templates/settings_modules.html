@@ -11,7 +11,7 @@
     <div class="field">
       <label class="lbl" for="m-{{ key }}">{{ label }}</label>
       <span class="switch"><input id="m-{{ key }}" type="checkbox" name="on" value="{{ key }}" {{ 'checked' if avail and key not in off }} {{ '' if avail else 'disabled' }}><i></i></span>
-      {% if not avail %}<small class="muted">Not available in this version yet.</small>{% endif %}
+      {% if not avail %}<small class="muted">Not available in this version yet.</small>{% elif helps.get(key) %}<small class="muted">{{ helps[key] }}</small>{% endif %}
     </div>
     {% endfor %}
     <p class="help" style="grid-column:1/-1;margin:0">A module that is off disappears from the menu and its pages are closed to every user, administrators included. Your data is kept.</p>

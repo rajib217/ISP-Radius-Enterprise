@@ -493,7 +493,8 @@ ROLE_LOCKS = {"technician": ("network", "accounting", "plans", "inventory", "zon
 def load_perms(role):
     perms = _load_perms(role)
     for m in modules_off():
-        perms[m] = "none"
+        if m in perms:                    # Job alerts / App Notification are switches, not permission modules
+            perms[m] = "none"
     return perms
 
 
@@ -609,9 +610,27 @@ def same_timezone(a, b):
     return all(_dt(2026, m, 15, 12, tzinfo=za).utcoffset() == _dt(2026, m, 15, 12, tzinfo=zb).utcoffset() for m in (1, 7))
 
 
+# Settings > Software Modules switches that are not a permission module: the pages they close (any role, the customer
+# portal too). Their background work checks db.module_off (staffpush.queue, appnotify.add, sender).
+SWITCH_ENDPOINTS = {
+    "alerts": ("staff_alerts", "staff_push_key", "staff_push_subscribe", "staff_push_test"),
+    "appnotify": ("notify_send", "notify_recipients", "notify_batch_delete", "subscriber_notify",
+                  "portal_notifications", "portal_notifications_check", "portal_push_key", "portal_push_subscribe"),
+    "collect": ("collect", "collect_suggest", "collect_map", "collect_map_data", "collect_near", "collect_visit",
+                "collect_one", "collect_receipt", "collect_remind", "collect_report", "collect_deposit",
+                "collect_deposit_confirm", "collections", "collection_void"),
+}
+
+
 def modules_off():
     row = q("SELECT svalue FROM settings WHERE skey = 'modules_off'", one=True)
-    return {m for m in (row["svalue"] if row else "").split(",") if m in dict(MODULES)}
+    return {m for m in (row["svalue"] if row else "").split(",") if m in dict(MODULES) or m in SWITCH_ENDPOINTS}
+
+
+def switch_closes(endpoint):
+    """True when Settings > Software Modules has switched off the feature this page belongs to."""
+    names = [k for k, eps in SWITCH_ENDPOINTS.items() if endpoint in eps]
+    return bool(names) and any(n in modules_off() for n in names)
 
 
 def can(module, level="view"):

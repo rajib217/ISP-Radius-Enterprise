@@ -9,6 +9,9 @@ def queue(cur, admin_id, title, body="", link="", key=None, urgent=False):
     """Queue one notification for a staff member. Returns 1 when queued (0: duplicate key or table missing)."""
     if not admin_id:
         return 0
+    import db
+    if db.module_off(cur, "alerts"):     # Settings > Software Modules: Job alerts off
+        return 0
     try:
         cur.execute("INSERT IGNORE INTO staff_notifications (admin_id, title, body, link, dedupe, urgent) VALUES (%s, %s, %s, %s, %s, %s)",
                     (admin_id, (title or "")[:120], (body or "")[:600], (link or "")[:255],

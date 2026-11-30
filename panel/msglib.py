@@ -109,12 +109,19 @@ def get_template(cur, kind, name):
     return DEFAULT_TEMPLATES.get((kind, name), {"subject": "", "body": ""})
 
 
+def _email_off(cur):
+    import db
+    return db.module_off(cur, "email")      # Settings > Software Modules: Email off, so no email is queued
+
+
 INSERT_SQL = ("INSERT IGNORE INTO outbox (channel, to_addr, subject, body, subscriber_id, dedupe, batch, created_by) "
               "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)")
 
 
 def enqueue(cur, channel, to_addr, body, subject="", subscriber_id=None, dedupe=None, batch=None, by=""):
-    """Queue one message. Returns 1 if queued, 0 if it was a duplicate."""
+    """Queue one message. Returns 1 if queued, 0 if it was a duplicate (or emails are switched off)."""
+    if channel == "email" and _email_off(cur):
+        return 0
     cur.execute(INSERT_SQL, (channel, to_addr[:160], (subject or "")[:200], body, subscriber_id,
                              dedupe[:100] if dedupe else None, batch, (by or "")[:64]))
     return cur.rowcount
@@ -122,6 +129,8 @@ def enqueue(cur, channel, to_addr, body, subject="", subscriber_id=None, dedupe=
 
 def enqueue_many(cur, rows, chunk=500):
     """rows: tuples of (channel, to_addr, subject, body, subscriber_id, dedupe, batch, by)."""
+    if any(r[0] == "email" for r in rows) and _email_off(cur):
+        rows = [r for r in rows if r[0] != "email"]
     done = 0
     for i in range(0, len(rows), chunk):
         part = [(c, a[:160], (s or "")[:200], b, sid, (d[:100] if d else None), bt, (by or "")[:64])

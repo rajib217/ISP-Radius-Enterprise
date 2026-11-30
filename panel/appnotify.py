@@ -13,6 +13,9 @@ KEEP_DAYS = 120
 
 def add(cur, sid, kind, title, body, link="", key=None, by=""):
     """Create one notification. Returns 1 when created, 0 when it already existed (same key) or failed."""
+    import db
+    if db.module_off(cur, "appnotify"):   # Settings > Software Modules: App Notification off
+        return 0
     try:
         cur.execute("INSERT IGNORE INTO sub_notifications (subscriber_id, kind, title, body, link, dedupe, created_by) "
                     "VALUES (%s, %s, %s, %s, %s, %s, %s)",
@@ -70,6 +73,9 @@ def expired(cur, sid, expiry):
 
 def run_expiry(conn, cur, days_list=(3, 1, 0)):
     """Maintenance: "expires in N days" and "expired" notifications. Safe to run every few minutes (unique keys)."""
+    import db
+    if db.module_off(cur, "appnotify"):
+        return 0
     made = 0
     for d in days_list:
         cur.execute("SELECT id, expiry_date FROM subscribers WHERE status = 'active' AND expiry_date = CURDATE() + INTERVAL %s DAY "

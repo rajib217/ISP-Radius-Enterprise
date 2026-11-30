@@ -39,8 +39,9 @@ def mark(conn, cur, row, error):
 def work(conn, cur, s):
     sent = 0
     # SMS through the USB GSM modem are sent by isp-panel-gsm (gsmd.py), the only process that may open its port
+    email_off = "email" in (s.get("modules_off") or "").split(",")     # Settings > Software Modules: Email off
     for channel, ready, rate in (("sms", bool(s["sms_url"]) and s.get("sms_via") != "modem", s["sms_rate"]),
-                                 ("email", bool(s["smtp_host"]), s["email_rate"])):
+                                 ("email", bool(s["smtp_host"]) and not email_off, s["email_rate"])):
         if not ready:
             continue
         cur.execute("SELECT id, to_addr, subject, body, tries FROM outbox WHERE channel = %s AND status = 'pending' "
@@ -75,7 +76,7 @@ def push_round(conn, cur, s, send=None):
     """Send Web Push for new in-app notifications (made in the last day) to every browser the customer allowed.
     A subscription the push service reports gone (404 / 410) is deleted; one that keeps failing is dropped after 20."""
     import webpush
-    if s.get("portal_on") != "1" or not webpush.available():
+    if s.get("portal_on") != "1" or not webpush.available() or "appnotify" in (s.get("modules_off") or "").split(","):
         return 0
     send = send or webpush.send
     cur.execute("SELECT n.id, n.subscriber_id, n.title, n.body, n.link FROM sub_notifications n WHERE n.pushed_at IS NULL "
@@ -126,7 +127,7 @@ def staff_push_round(conn, cur, s, send=None):
     """Push the queued staff notifications (staffpush.queue, e.g. a job given to a technician) to every phone that
     person switched on. Works without the customer portal. Gone subscriptions are deleted as for customers."""
     import webpush
-    if not webpush.available():
+    if not webpush.available() or "alerts" in (s.get("modules_off") or "").split(","):     # Job alerts off
         return 0
     send = send or webpush.send
     cur.execute("SELECT id, admin_id, title, body, link, urgent FROM staff_notifications WHERE pushed_at IS NULL "

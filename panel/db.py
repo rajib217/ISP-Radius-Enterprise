@@ -186,6 +186,16 @@ def load_settings(cur):
     return out
 
 
+def module_off(cur, name):
+    """Settings > Software Modules has switched this feature off (for code without Flask: sender, maintenance, ...)."""
+    try:
+        cur.execute("SELECT svalue FROM settings WHERE skey = 'modules_off'")
+        row = cur.fetchone()
+    except Exception:
+        return False
+    return name in ((row["svalue"] if row else "") or "").split(",")
+
+
 def save_setting(cur, key, value):
     value = str(value)
     if key in SECRET_KEYS:

@@ -300,6 +300,7 @@ def inject():
         "pwa_name": _pwa_name(),
         "portal_unread": _portal_unread(),
         "portal_support_on": "cid" in session and cfg().get("ticket_portal_on") == "1" and "tickets" not in core.modules_off(),
+        "switched_off": core.modules_off() if ("uid" in session or "cid" in session) else set(),
         "pwa_icon_key": _pwa_icon_key(),
         "can": core.can,
         "can_fn": core.can_fn,
@@ -319,6 +320,8 @@ def inject():
 def gate():
     if request.endpoint == "static":
         return None
+    if core.switch_closes(request.endpoint):      # Settings > Software Modules: Job alerts / App Notification off
+        abort(404)
     if (request.content_length or 0) > 20 * 1024 * 1024 and request.endpoint != "backup_upload":
         abort(413)
     if request.method == "POST" and request.endpoint != "sms_in":     # the bKash SMS phone signs with its own token
@@ -593,7 +596,7 @@ def offline_onus():
 
 @app.route("/")
 def dashboard():
-    if g.me["role"] == "collector":              # a bill collector's day starts at the due list
+    if g.me["role"] == "collector" and "collect" not in core.modules_off():   # a bill collector's day starts at the due list
         return redirect(url_for("collect"))
     if g.me["role"] == "technician":             # their own day: jobs, calls, quick tools; no ISP numbers or graphs
         import mod_field

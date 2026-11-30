@@ -1295,7 +1295,9 @@ def check_rules(flask_app, ids):
     import ticketlib as _tkl
     _mo0 = one("SELECT svalue FROM settings WHERE skey = 'modules_off'")
     _tp0 = one("SELECT svalue FROM settings WHERE skey = 'ticket_portal_on'")
-    _mod_pages = {"inventory": "/inventory", "tickets": "/tickets", "notices": "/notices", "zones": "/org"}
+    _mod_pages = {"inventory": "/inventory", "tickets": "/tickets", "notices": "/notices", "zones": "/org",
+                  "alerts": "/me/alerts", "email": "/email/compose", "appnotify": "/notifications/send",
+                  "collect": "/collections"}
     _mod_ok = []
     for _m, _u in _mod_pages.items():
         adm.post("/settings/modules", data={"_csrf": "ci", "on": [k for k in _mod_pages if k != _m]})
@@ -1326,6 +1328,58 @@ def check_rules(flask_app, ids):
           "Software Modules: each switch saves, closes its page and leaves the menu; Tickets off closes the portal "
           "Support (no ticket made), the technician map, the menu's extra ticket links and the ticket alerts "
           + repr((_mod_ok, _sup_get, _sup_post, _tk_n0, _tk_n1, _tmap, _alerts, _sup_on, _tmap_on)))
+
+    # ---- Software Modules: Job alerts / App Notification / Email off also stop the work behind them (nothing queued
+    #      or made), the portal bell, the "Send Notification" button and the staff alerts script go; on again, they work
+    import appnotify as _apn, staffpush as _spu, msglib as _mgl
+    _mo1 = one("SELECT svalue FROM settings WHERE skey = 'modules_off'")
+    _pc_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]
+    run("REPLACE INTO settings (skey, svalue) VALUES ('modules_off', 'alerts,appnotify,email')")
+    _cn = db.connect()
+    _cu = _cn.cursor()
+    _off_made = (_apn.add(_cu, _pc_sid, "custom", "CI off note", "x"), _spu.queue(_cu, ids["staff"], "CI off job"),
+                 _mgl.enqueue(_cu, "email", "ci-off@example.com", "x", "CI off mail"),
+                 _mgl.enqueue_many(_cu, [("email", "ci-off2@example.com", "CI off mail", "x", None, None, None, "ci")]))
+    _cn.commit()
+    _sv_off = adm.get("/subscribers/%d" % _pc_sid).get_data(as_text=True)
+    _home_off = adm.get("/").get_data(as_text=True)
+    _pp_off = pc.get("/portal").get_data(as_text=True)
+    _pages_off = (adm.get("/me/alerts").status_code, adm.get("/me/push/key").status_code,
+                  adm.post("/subscribers/%d/notify" % _pc_sid, data={"_csrf": "ci", "title": "CI off", "body": "x"}).status_code,
+                  pc.get("/portal/notifications").status_code, adm.get("/email/compose").status_code)
+    run("REPLACE INTO settings (skey, svalue) VALUES ('modules_off', '')")
+    _on_made = (_apn.add(_cu, _pc_sid, "custom", "CI on note", "x"), _mgl.enqueue(_cu, "email", "ci-on@example.com", "x", "CI on mail"))
+    _cn.commit()
+    _pp_on = pc.get("/portal").get_data(as_text=True)
+    _home_on = adm.get("/").get_data(as_text=True)
+    _cn.close()
+    run("DELETE FROM sub_notifications WHERE title IN ('CI off note', 'CI on note', 'CI off')")
+    run("DELETE FROM staff_notifications WHERE title = 'CI off job'")
+    run("DELETE FROM outbox WHERE subject IN ('CI off mail', 'CI on mail')")
+    run("REPLACE INTO settings (skey, svalue) VALUES ('modules_off', %s)", (_mo1["svalue"] if _mo1 else "",))
+    check(_off_made == (0, 0, 0, 0) and _on_made == (1, 1) and _pages_off == (404, 404, 404, 404, 403)
+          and 'data-open="notify-dlg"' not in _sv_off and "staff-push.js" not in _home_off
+          and 'href="/portal/notifications"' not in _pp_off and "portal-notify.js" not in _pp_off
+          and 'href="/portal/notifications"' in _pp_on and "staff-push.js" in _home_on,
+          "Software Modules: Job alerts / App Notification / Email off make and queue nothing, close their pages and "
+          "hide the portal bell, Send Notification and the job alerts script; on again they work "
+          + repr((_off_made, _on_made, _pages_off)))
+
+    # ---- Software Modules: Bill Collectors off closes every collection page; a bill collector still signs in and gets
+    #      a home page instead of being sent to the closed due list
+    _mo2 = one("SELECT svalue FROM settings WHERE skey = 'modules_off'")
+    run("INSERT INTO panel_admins (username, full_name, password_hash, role) VALUES ('ci_col_sw', 'CI Col', 'x', 'collector')")
+    _colc = client(one("SELECT id FROM panel_admins WHERE username = 'ci_col_sw'")["id"])
+    run("REPLACE INTO settings (skey, svalue) VALUES ('modules_off', 'collect')")
+    _col_off = (_colc.get("/").status_code, _colc.get("/collect").status_code, _colc.get("/collect/map").status_code,
+                _colc.get("/collect/report").status_code, adm.get("/collections").status_code)
+    run("REPLACE INTO settings (skey, svalue) VALUES ('modules_off', '')")
+    _col_on = (_colc.get("/").status_code, _colc.get("/collect").status_code)
+    run("DELETE FROM panel_admins WHERE username = 'ci_col_sw'")
+    run("REPLACE INTO settings (skey, svalue) VALUES ('modules_off', %s)", (_mo2["svalue"] if _mo2 else "",))
+    check(_col_off == (200, 404, 404, 404, 404) and _col_on == (302, 200),
+          "Software Modules: Bill Collectors off closes the collection pages (a collector still gets a home page); "
+          "on again the collector starts at the due list " + repr((_col_off, _col_on)))
 
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves

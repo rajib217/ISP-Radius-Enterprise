@@ -193,7 +193,7 @@ def build():
     out = []
     switched_off = core.modules_off()     # Settings > Software Modules: the whole group goes, its extra links too
     for grp in STRUCTURE:
-        if grp["module"] in switched_off:
+        if grp["module"] in switched_off or grp["key"] in switched_off:     # key: Job alerts, App Notification
             continue
         if grp["admin"] and not is_admin:
             continue

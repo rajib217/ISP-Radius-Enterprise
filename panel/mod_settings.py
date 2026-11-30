@@ -554,9 +554,25 @@ MODULE_SWITCHES = [   # key, label, module it controls (None = not built yet)
     ("prepaid", "Prepaid Card Module Status", None),
     ("inventory", "Inventory Module Status", "inventory"),
     ("tickets", "Tickets Module Status", "tickets"),
+    ("collect", "Bill Collectors Module Status", "collect"),
+    ("alerts", "Job Alerts Module Status", "alerts"),
+    ("email", "Email Module Status", "email"),
+    ("appnotify", "App Notification Module Status", "appnotify"),
     ("notices", "Notices Module Status", "notices"),
     ("zones", "Department/Zone/POP Module Status", "zones"),
 ]
+MODULE_HELP = {   # what switching it off does, shown under the switch
+    "inventory": "Items, low stock and the stock log.",
+    "tickets": "Every ticket page, My jobs, the technician map, the overdue (SLA) check and the portal's Support page.",
+    "collect": "The Bill Collection menu: due list, collection map, My collections, deposits, receipts and the "
+               "Collectors page. Bill collector accounts can still sign in, but without collection pages.",
+    "alerts": "Staff phone notifications (new job, ticket news). Technician location sharing keeps working.",
+    "email": "The Email menu, and no email is queued or sent (automatic emails too). Settings > Email stays.",
+    "appnotify": "Customer app notifications: the Send pages stop, none are made (payment, expiry, ticket) and the "
+                 "portal's bell goes.",
+    "notices": "The Notices page and the notices on the home page.",
+    "zones": "The Department/Zone page.",
+}
 
 
 @route("/settings/modules", methods=["GET", "POST"])
@@ -576,7 +592,7 @@ def settings_modules():
         return redirect(url_for("settings_modules"))
     off = core.modules_off()
     items = [(k, label, bool(m)) for k, label, m in MODULE_SWITCHES]
-    return render_template("settings_modules.html", items=items,
+    return render_template("settings_modules.html", items=items, helps=MODULE_HELP,
                            off={k for k, _, m in MODULE_SWITCHES if m and m in off}, tab="modules")
 
 
