@@ -1825,6 +1825,8 @@ import mod_support  # noqa: E402,F401
 import mod_staffpush  # noqa: E402,F401
 import mod_extras  # noqa: E402,F401
 import mod_collect  # noqa: E402,F401
+import mod_pontraffic  # noqa: E402,F401
+import mod_alarms  # noqa: E402,F401
 
 core.attach(app)
 

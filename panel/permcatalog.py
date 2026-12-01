@@ -259,6 +259,9 @@ ENDPOINT_FN = {
     "tools_reload": "nas.edit", "device_save": "nas.edit", "device_delete": "nas.edit", "device_ping": "nas.edit",
     "device_ping_all": "nas.edit",
     "olts": "olt.module", "onus": "onu.view", "onu_view": "onu.view",
+    "olt_view": "olt.module", "pon_traffic": "olt.module", "pon_traffic_port": "olt.module",
+    "api_pon_traffic": "olt.module", "api_pon_traffic_port": "olt.module", "api_onus": "onu.view", "api_onu": "onu.view",
+    "alarms": "olt.module", "api_alarms": "olt.module", "alarm_ack": "olt.edit",
     # Home, My Profile, Payments / receipts, reports, extra service fees, live graph (pages that were open to everyone
     # with the module until these ticks were checked)
     "payment_add": "inv.add", "payments": ("pay.module", "inv.view"),

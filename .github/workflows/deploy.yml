@@ -58,6 +58,17 @@ jobs:
           cd panel
           PANEL_SECRET_KEY=ci PANEL_DATA_DIR="$RUNNER_TEMP/panel-data" PYTHONDONTWRITEBYTECODE=1 python3 -c 'import app; print("routes:", len(list(app.app.url_map.iter_rules())))'
 
+      - name: SNMPv3 (RFC test vectors, our client and net-snmp against a test agent)
+        run: |
+          sudo apt-get install -y -qq snmp >/dev/null
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_snmpv3.py
+
+      - name: OLT collector (Huawei / BDCOM / VSOL OID maps against test agents)
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_oltcollect.py
+
+      - name: PON traffic (counter wraps, resets, restarts; SNMP counter reading)
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_pontraffic.py
+
   pages:
     name: Open every page (real MariaDB)
     runs-on: ubuntu-24.04

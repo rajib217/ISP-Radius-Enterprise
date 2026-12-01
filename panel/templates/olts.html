@@ -22,7 +22,7 @@
   <div class="tbl-wrap"><table class="tbl">
     <thead><tr><th>OLT</th><th>Vendor / PON</th><th>IP</th><th>Router</th><th class="num">ONUs</th><th>SNMP</th><th></th></tr></thead>
     <tbody>{% for r in rows %}<tr>
-      <td class="who-cell"><b>{{ r.name }}</b>{% if r.location %}<small>{{ r.location }}</small>{% endif %}</td>
+      <td class="who-cell"><a href="{{ url_for('olt_view', did=r.id) }}"><b>{{ r.name }}</b></a>{% if r.down_since %}<span class="pill bad" title="Not answering SNMP since {{ r.down_since }}">Down</span>{% endif %}{% if r.location %}<small>{{ r.location }}</small>{% endif %}</td>
       <td>{{ vendors.get(r.vendor, '—') if r.vendor else '—' }}{% if r.model %} {{ r.model }}{% endif %}<small class="muted" style="display:block">{{ r.pon_type or '' }}</small></td>
       <td class="mono">{{ r.ip }}</td>
       <td>{{ r.router or '—' }}</td>
@@ -31,6 +31,7 @@
         {% elif r.last_poll %}<span class="pill {{ 'ok' if r.last_ok else 'bad' }}" title="{{ r.last_msg }}">{{ 'Synced' if r.last_ok else 'Failed' }}</span><small class="muted" style="display:block" title="{{ r.last_msg }}">{{ r.last_poll|ago }}{% if not r.auto_poll %} · manual{% endif %}</small>
         {% else %}<span class="pill gray">Not synced</span>{% endif %}</td>
       <td class="act"><details class="dd"><summary class="btn sm">Actions &#9662;</summary><div class="dd-menu">
+        <a href="{{ url_for('olt_view', did=r.id) }}">OLT details</a>
         <a href="{{ url_for('onus', olt=r.id) }}">View ONUs</a>
         {% if can('network', 'edit') %}
         <form method="post" action="{{ url_for('olt_sync', did=r.id) }}">{{ csrf_input() }}<button type="submit">Sync ONUs now</button></form>

@@ -99,7 +99,7 @@
   function line(host, d) {
     var vals = d.values || [];
     if (vals.length < 2) {
-      host.innerHTML = '<div class="chart-empty"><div>Collecting data.<br>The curve appears after the first few 5-minute samples.</div></div>';
+      host.innerHTML = '<div class="chart-empty"><div>' + esc(d.empty || 'Collecting data.\nThe curve appears after the first few 5-minute samples.').replace(/\n/g, '<br>') + '</div></div>';
       host.setAttribute("tabindex", "0");
       host.setAttribute("aria-label", "Line chart: collecting data, nothing to show yet.");
       return;
@@ -158,12 +158,12 @@
   function area(host, d) {
     var series = d.series || [], labels = d.labels || [], n = labels.length;
     if (n < 2) {
-      host.innerHTML = '<div class="chart-empty"><div>Collecting data.<br>Throughput is sampled every 5 minutes; the chart fills in as samples arrive.</div></div>';
+      host.innerHTML = '<div class="chart-empty"><div>' + esc(d.empty || 'Collecting data.\nThroughput is sampled every 5 minutes; the chart fills in as samples arrive.').replace(/\n/g, '<br>') + '</div></div>';
       host.setAttribute("tabindex", "0");
       host.setAttribute("aria-label", "Area chart: collecting data, nothing to show yet.");
       return;
     }
-    var fmt = d.unit === "bps" ? fmtBps : fmtNum;
+    var fmt = d.unit === "bps" ? fmtBps : d.unit === "percent" ? function (v) { return (Math.round(v * 10) / 10) + "%"; } : fmtNum;
     var f = frame(host, d.height || 240), pad = { l: 70, r: 12, t: 12, b: 24 };
     var peak = 0;
     series.forEach(function (s) { s.values.forEach(function (v) { if (v > peak) peak = v; }); });

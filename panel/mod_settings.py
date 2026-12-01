@@ -195,8 +195,10 @@ def settings_alerts():
             flash("The chat ID is a number such as 123456789 (or -100... for a group). Nothing was saved.", "error")
             return redirect(url_for("settings_alerts"))
         try:
-            new = {k: "1" if f.get(k) == "1" else "0" for k in ("tg_on", "al_nas", "al_drop", "al_server", "al_radius", "al_daily")}
+            new = {k: "1" if f.get(k) == "1" else "0" for k in ("tg_on", "al_nas", "al_olt", "al_pon", "al_drop", "al_server", "al_radius", "al_daily")}
             new["al_drop_pct"] = _int(f, "al_drop_pct", 5, 90)
+            if f.get("pon_util_pct"):
+                new["pon_util_pct"] = _int(f, "pon_util_pct", 10, 100)
             new["al_cpu"] = _int(f, "al_cpu", 50, 100)
             new["al_ram"] = _int(f, "al_ram", 50, 100)
             new["al_disk"] = _int(f, "al_disk", 50, 99)

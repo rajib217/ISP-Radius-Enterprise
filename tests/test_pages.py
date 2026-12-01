@@ -1393,6 +1393,358 @@ def check_rules(flask_app, ids):
           "Side menu: Reports is a drop-down (Traffic, Collection, Customers, Seller profit, Server, BTRC Report), so the "
           "pages carry no tab bar and are named by their report; sellers never get Server or BTRC")
 
+    # ---- OLT SNMPv3: the form saves user + keys (keys never sent back to the page, empty keeps them), bad v3 settings
+    # are refused, and the background poll reads the same settings as Sync ONUs (every OID, not just the first few)
+    import oltsync
+    _v3form = {"_csrf": "ci", "name": "CI-OLT-V3", "ip": "10.9.3.1", "vendor": "huawei", "pon_type": "GPON",
+               "version": "v3", "community": "", "port": "161", "timeout": "2", "retries": "0",
+               "v3_user": "ci-noc", "v3_level": "authPriv", "v3_auth": "SHA256", "v3_auth_key": "Ci-Auth-Key-1",
+               "v3_priv": "AES", "v3_priv_key": "Ci-Priv-Key-1", "oid_tx": "1.3.6.1.4.1.9.9.1", "oid_dist": "1.3.6.1.4.1.9.9.2"}
+    adm.post("/olts/save", data=_v3form)
+    _v3 = one("SELECT d.*, s.* FROM net_devices d JOIN olt_snmp s ON s.device_id = d.id WHERE d.name = 'CI-OLT-V3'")
+    _v3c = oltsync.cfg_of(_v3) if _v3 else {}
+    check(_v3 and _v3c["version"] == "v3" and _v3c["v3_user"] == "ci-noc" and _v3c["v3_auth"] == "SHA256"
+          and _v3c["v3_auth_key"] == "Ci-Auth-Key-1" and _v3c["v3_priv_key"] == "Ci-Priv-Key-1",
+          "OLT form saves the SNMPv3 user, protocols and keys")
+    check(_v3 and (not os.environ.get("PANEL_SETTINGS_KEY") or _v3["v3_auth_key"].startswith("enc:v1:")),
+          "SNMPv3 keys are stored encrypted when the panel has a settings key")
+    if _v3:
+        _ed = adm.get("/olts/%d/edit" % _v3["id"]).get_data(as_text=True)
+        check("Ci-Auth-Key-1" not in _ed and "Ci-Priv-Key-1" not in _ed and "Saved: leave empty to keep it" in _ed
+              and 'value="v3" selected' in _ed, "OLT edit page never shows the saved SNMPv3 keys")
+        adm.post("/olts/save", data=dict(_v3form, id=str(_v3["id"]), v3_auth_key="", v3_priv_key="", v3_user="ci-noc2"))
+        _k = oltsync.cfg_of(one("SELECT * FROM olt_snmp WHERE device_id = %s", (_v3["id"],)))
+        check(_k["v3_user"] == "ci-noc2" and _k["v3_auth_key"] == "Ci-Auth-Key-1" and _k["v3_priv_key"] == "Ci-Priv-Key-1",
+              "saving with the key fields empty keeps the saved SNMPv3 keys")
+        adm.post("/olts/save", data=dict(_v3form, id=str(_v3["id"]), v3_auth_key="short", v3_user="ci-bad"))
+        check(one("SELECT v3_user FROM olt_snmp WHERE device_id = %s", (_v3["id"],))["v3_user"] == "ci-noc2",
+              "an SNMPv3 key under 8 characters is refused")
+        adm.post("/olts/save", data=dict(_v3form, id=str(_v3["id"]), version="v2c", community="", v3_user="ci-bad"))
+        check(one("SELECT version FROM olt_snmp WHERE device_id = %s", (_v3["id"],))["version"] == "v3",
+              "v1 / v2c still need a community")
+        check(_k["oid_tx"] == "1.3.6.1.4.1.9.9.1" and _k["oid_dist"] == "1.3.6.1.4.1.9.9.2",
+              "the background OLT poll reads the TX and distance OIDs saved on the OLT")
+        _cl = oltsync.client({"ip": "127.0.0.1"}, _k)
+        check(_cl.version == "v3" and _cl.auth == "SHA256" and _cl.priv == "AES", "OLT client is built for SNMPv3")
+        _cl.close()
+        run("DELETE FROM olt_snmp WHERE device_id = %s", (_v3["id"],))
+        run("DELETE FROM net_devices WHERE id = %s", (_v3["id"],))
+
+    # ---- OLT collector: the community is a saved secret like the v3 keys; loopback is refused; two failed checks mark
+    # the OLT down (one event), a good read brings it back (one event) and stores system info, health and PON ports;
+    # the OLT page shows them; Read now on an OLT that does not answer counts one failure
+    import oltcollect
+    from datetime import datetime as _dt, timedelta as _td
+    _cf = {"_csrf": "ci", "name": "CI-OLT-COL", "ip": "10.9.4.1", "vendor": "bdcom", "pon_type": "EPON", "version": "v2c",
+           "community": "ci-secret-comm", "port": "161", "timeout": "1", "retries": "0", "oid_mem": "1.3.6.1.4.1.9.9.3"}
+    adm.post("/olts/save", data=dict(_cf, name="CI-OLT-LOOP", ip="127.0.0.1"))
+    check(not one("SELECT id FROM net_devices WHERE name = 'CI-OLT-LOOP'"), "an OLT on a loopback address is refused")
+    adm.post("/olts/save", data=_cf)
+    _co = one("SELECT d.*, s.* FROM net_devices d JOIN olt_snmp s ON s.device_id = d.id WHERE d.name = 'CI-OLT-COL'")
+    check(_co and oltsync.cfg_of(_co)["community"] == "ci-secret-comm" and _co["oid_mem"] == "1.3.6.1.4.1.9.9.3"
+          and (not os.environ.get("PANEL_SETTINGS_KEY") or _co["community"].startswith("enc:v1:")),
+          "OLT community and health OIDs are saved (community encrypted with a settings key)")
+    if _co:
+        _cid = _co["id"]
+        check("ci-secret-comm" not in adm.get("/olts/%d/edit" % _cid).get_data(as_text=True),
+              "OLT edit page never shows the saved community")
+        adm.post("/olts/save", data=dict(_cf, id=str(_cid), community="", name="CI-OLT-COL"))
+        check(oltsync.cfg_of(one("SELECT * FROM olt_snmp WHERE device_id = %s", (_cid,)))["community"] == "ci-secret-comm",
+              "saving with the community empty keeps it")
+        _t0 = _dt(2026, 12, 1, 10, 0, 0)
+        _bad = {"ok": False, "error": "No answer from 10.9.4.1:161.", "system": {}, "health": {}, "pons": None,
+                "warnings": [], "at": _t0}
+        with db.connect() as _c2:
+            with _c2.cursor() as _cur:
+                _ch1 = oltcollect.save(_cur, _cid, _bad)
+                _ch2 = oltcollect.save(_cur, _cid, dict(_bad, at=_t0 + _td(minutes=5)))
+                _ch3 = oltcollect.save(_cur, _cid, dict(_bad, at=_t0 + _td(minutes=10)))
+                _good = {"ok": True, "error": "", "warnings": [], "at": _t0 + _td(minutes=40),
+                         "system": {"name": "bd-olt", "descr": "BDCOM(tm) P3310D", "object_id": "1.3.6.1.4.1.3320.1.111",
+                                    "location": "POP-1", "uptime_s": 7200},
+                         "health": {"cpu": 17, "mem": 63, "temp": 52},
+                         "pons": [{"key": "11", "if_index": 11, "name": "EPON0/1", "status": "up", "onu_total": 34,
+                                   "onu_online": 30, "tx": 3.18, "temp": 40},
+                                  {"key": "12", "if_index": 12, "name": "EPON0/2", "status": "down", "onu_total": None,
+                                   "onu_online": None, "tx": None, "temp": None}]}
+                _ch4 = oltcollect.save(_cur, _cid, _good)
+                _ch5 = oltcollect.save(_cur, _cid, dict(_good, at=_t0 + _td(minutes=45), pons=_good["pons"][:1]))
+            _c2.commit()
+        _ev = run_q("SELECT kind, ts FROM olt_events WHERE olt_id = %s ORDER BY id", (_cid,))
+        _st = one("SELECT * FROM olt_snmp WHERE device_id = %s", (_cid,))
+        check(_ch1 == (None, None) and _ch2 == ("down", _t0) and _ch3 == (None, None) and _ch4 == ("up", _t0)
+              and _ch5 == (None, None) and [e["kind"] for e in _ev] == ["down", "up"] and _ev[0]["ts"] == _t0,
+              "OLT down after 2 failed checks (dated from the first), one event each way %r" % ((_ch1, _ch2, _ch3, _ch4, _ch5, _ev),))
+        check(_st["down_since"] is None and _st["fail_count"] == 0 and _st["sys_name"] == "bd-olt" and _st["uptime_s"] == 7200
+              and float(_st["cpu_pct"]) == 17 and float(_st["olt_temp_c"]) == 52,
+              "a good read stores system info and health and clears the down state")
+        _pp = run_q("SELECT name, onu_online, onu_total, tx_dbm FROM olt_pon_ports WHERE olt_id = %s", (_cid,))
+        check(len(_pp) == 1 and _pp[0]["name"] == "EPON0/1" and _pp[0]["onu_total"] == 34 and float(_pp[0]["tx_dbm"]) == 3.18,
+              "PON ports are kept in step with the OLT (a port that disappeared is removed) %r" % (_pp,))
+        _vw = adm.get("/olts/%d" % _cid)
+        _vt = _vw.get_data(as_text=True)
+        check(_vw.status_code == 200 and "EPON0/1" in _vt and "BDCOM(tm) P3310D" in _vt and "30 / 34" in _vt
+              and "Went down" in _vt and "Back up" in _vt and "Not supported" not in _vt.split("Memory")[0],
+              "OLT page shows system info, health, PON ports and the connection history")
+        check('href="/olts/%d"' % _cid in adm.get("/olts").get_data(as_text=True), "OLT list links to the OLT page")
+        run("UPDATE net_devices SET ip = '127.0.0.1' WHERE id = %s", (_cid,))
+        run("UPDATE olt_snmp SET port = 9, timeout = 1, retries = 0 WHERE device_id = %s", (_cid,))
+        adm.post("/olts/%d/collect" % _cid, data={"_csrf": "ci"})
+        _st = one("SELECT fail_count, down_since FROM olt_snmp WHERE device_id = %s", (_cid,))
+        check(_st["fail_count"] == 1 and _st["down_since"] is None, "Read now on a silent OLT counts one failed check %r" % (_st,))
+        adm.post("/olts/%d/delete" % _cid, data={"_csrf": "ci"})
+        check(not run_q("SELECT 1 FROM olt_pon_ports WHERE olt_id = %s UNION ALL SELECT 1 FROM olt_events WHERE olt_id = %s",
+                        (_cid, _cid)), "deleting an OLT removes its PON ports and events")
+
+    # ---- ONU monitoring: each poll records online / offline changes with the reason (LOS, Dying Gasp) and times; the
+    # list counts total / online / offline / alarms, searches serial, MAC (any notation) and customer name, filters by
+    # OLT, PON and alarm; the details page and the JSON endpoints show the history; sellers only reach their own ONUs
+    run("INSERT INTO net_devices (name, kind, ip, created_by) VALUES ('CI-OLT-MON', 'olt', '10.9.5.1', 'admin')")
+    _mo = one("SELECT id FROM net_devices WHERE name = 'CI-OLT-MON'")["id"]
+    _msub = one("SELECT username, full_name FROM subscribers WHERE full_name <> '' AND created_by = 'admin' LIMIT 1")
+    _feed = {}
+
+    def _fake_read(device, cfg):
+        return [dict(o) for o in _feed["rows"]]
+    _real_read = oltsync.read_onus
+    oltsync.read_onus = _fake_read
+
+    def _onu(key, serial, status, cause="", pon="0/3/1", ont=1, up=None, down=None, mac=""):
+        return {"key": key, "name": "", "serial": serial, "mac": mac, "pon": "%s:%d" % (pon, ont), "rx": -19.5,
+                "tx": 2.1, "temp": None, "volt": None, "curr": None, "dist": None, "status": status, "cause": cause,
+                "up_at": up, "down_at": down, "slot": "0/3", "pon_no": pon.split("/")[-1], "onu_no": ont}
+    try:
+        with db.connect() as _c3:
+            with _c3.cursor() as _cur:
+                _feed["rows"] = [_onu("9.1", "CIMON001", "online", mac="AA:BB:CC:00:11:22"),
+                                 _onu("9.2", "CIMON002", "online", ont=2), _onu("9.3", "CIMON003", "online", ont=3, pon="0/3/2")]
+                oltsync.poll(_cur, {"id": _mo, "ip": "10.9.5.1"}, oltsync.cfg_of({"vendor": "huawei", "pon_type": "GPON"}))
+                _feed["rows"] = [_onu("9.1", "CIMON001", "online", mac="AA:BB:CC:00:11:22"),
+                                 _onu("9.2", "CIMON002", "offline", "dying_gasp", ont=2,
+                                      down=_dt(2026, 12, 1, 9, 15, 0)),
+                                 _onu("9.3", "CIMON003", "los", "los", ont=3, pon="0/3/2")]
+                oltsync.poll(_cur, {"id": _mo, "ip": "10.9.5.1"}, oltsync.cfg_of({"vendor": "huawei", "pon_type": "GPON"}))
+                oltsync.poll(_cur, {"id": _mo, "ip": "10.9.5.1"}, oltsync.cfg_of({"vendor": "huawei", "pon_type": "GPON"}))      # no change: no new events
+            _c3.commit()
+    finally:
+        oltsync.read_onus = _real_read
+    _m = {r["serial"]: r for r in run_q("SELECT * FROM onus WHERE olt_id = %s", (_mo,))}
+    _mev = run_q("SELECT e.kind, e.cause, e.ts, o.serial FROM onu_events e JOIN onus o ON o.id = e.onu_id "
+                 "WHERE e.olt_id = %s ORDER BY e.id", (_mo,))
+    check(len(_m) == 3 and _m["CIMON001"]["last_up_at"] is not None and _m["CIMON001"]["onu_no"] == 1
+          and _m["CIMON001"]["slot_no"] == "0/3" and _m["CIMON001"]["pon_no"] == "1",
+          "a new ONU gets its slot, PON, ONU id and the time it was first seen online")
+    check([(e["serial"], e["kind"], e["cause"]) for e in _mev] == [("CIMON002", "down", "dying_gasp"), ("CIMON003", "down", "los")]
+          and _mev[0]["ts"] == _dt(2026, 12, 1, 9, 15, 0) and _m["CIMON002"]["down_cause"] == "dying_gasp"
+          and _m["CIMON002"]["last_down_at"] == _dt(2026, 12, 1, 9, 15, 0) and _m["CIMON003"]["status"] == "los",
+          "going offline is recorded once, with the reason and the OLT's own down time %r" % (_mev,))
+    run("UPDATE onus SET username = %s WHERE id = %s", (_msub["username"], _m["CIMON001"]["id"]))
+    _pg = adm.get("/onus?olt=%d" % _mo).get_data(as_text=True)
+    _kp = re.findall(r'<span class="k">([^<]+)</span><span class="v"[^>]*>([\d,]+)<', _pg)
+    check(dict(_kp).get("Total ONUs") == "3" and dict(_kp).get("Online") == "1" and dict(_kp).get("Offline") == "2"
+          and dict(_kp).get("LOS alarm") == "1" and dict(_kp).get("Dying Gasp alarm") == "1",
+          "ONU list counts total / online / offline / LOS / Dying Gasp for the filters %r" % (_kp,))
+    check("Dying Gasp</span>" in _pg and "PON 1 : ONU 1" in _pg and _msub["full_name"] in _pg and "up " in _pg,
+          "ONU list shows the alarm, PON : ONU id, customer name and uptime")
+    _ser = lambda url: set(re.findall(r"CIMON00\d", adm.get(url).get_data(as_text=True)))
+    check(_ser("/onus?olt=%d&q=CIMON002" % _mo) == {"CIMON002"}, "search by ONU serial")
+    check(_ser("/onus?olt=%d&q=aa-bb-cc-00-11" % _mo) == {"CIMON001"} and _ser("/onus?olt=%d&q=aabb.cc00" % _mo) == {"CIMON001"},
+          "search by MAC in any notation")
+    check(_ser("/onus?olt=%d&q=%s" % (_mo, urllib.parse.quote(_msub["full_name"]))) == {"CIMON001"}, "search by customer name")
+    check(_ser("/onus?olt=%d&pon=0/3/2:3" % _mo) == {"CIMON003"} and _ser("/onus?olt=%d&alarm=dying_gasp" % _mo) == {"CIMON002"}
+          and _ser("/onus?olt=%d&alarm=los" % _mo) == {"CIMON003"}, "filter by PON port and by alarm")
+    _dv = adm.get("/onus/%d" % _m["CIMON002"]["id"]).get_data(as_text=True)
+    check("Dying Gasp: the ONU lost power" in _dv and "Went offline" in _dv and "2026-12-01 09:15:00" in _dv and "ONU ID" in _dv,
+          "ONU details show the alarm, last offline time and the offline history")
+    _js = adm.get("/api/onus?olt=%d&alarm=los" % _mo).get_json()
+    _j1 = adm.get("/api/onus/%d?hours=2" % _m["CIMON002"]["id"]).get_json()
+    check(_js["counts"]["total"] == 3 and [o["serial"] for o in _js["onus"]] == ["CIMON003"] and _js["onus"][0]["alarm"] == "los"
+          and _j1["onu"]["down_cause"] == "dying_gasp" and _j1["events"][0]["kind"] == "down" and "history" in _j1,
+          "JSON endpoints: ONU list with counts and filters, one ONU with events and history")
+    _rs = client(ids["reseller"])
+    _r1, _r2 = _rs.get("/api/onus/%d" % _m["CIMON001"]["id"]), _rs.get("/api/onus?q=CIMON")
+    check(_r1.status_code in (403, 404) and "CIMON" not in _r2.get_data(as_text=True),
+          "a seller cannot read ONUs of an OLT that is not theirs through the JSON endpoints %r" % ((_r1.status_code, _r2.status_code),))
+    adm.post("/olts/%d/delete" % _mo, data={"_csrf": "ci"})
+    check(not run_q("SELECT 1 FROM onu_events WHERE olt_id = %s", (_mo,)), "deleting the OLT removes its ONU events")
+
+    # ---- PON traffic: counter readings become rates (an OLT restart gives none), samples are stored, the 5-minute
+    # rollup and graph series work, a port busy for 5 minutes alerts once and clears once; the pages and JSON show it
+    import pontraffic
+    run("INSERT INTO net_devices (name, kind, ip, created_by) VALUES ('CI-OLT-PT', 'olt', '10.9.6.1', 'admin')")
+    _pto = one("SELECT id FROM net_devices WHERE name = 'CI-OLT-PT'")["id"]
+    run("INSERT INTO olt_snmp (device_id, vendor, pon_type) VALUES (%s, 'huawei', 'GPON')", (_pto,))
+    run("INSERT INTO olt_pon_ports (olt_id, pon_key, if_index, name, status) VALUES (%s, '1', 4194312192, 'GPON 0/1/0', 'up')",
+        (_pto,))
+    _ptp = one("SELECT id FROM olt_pon_ports WHERE olt_id = %s", (_pto,))["id"]
+    _olt = {"id": _pto, "name": "CI-OLT-PT", "ip": "10.9.6.1", "pon_type": "GPON"}
+    _t0 = time.time() - 900
+    _gb = 2488320000 // 8                     # bytes per second at the GPON downstream line rate
+
+    def _round(k, out_bytes, in_bytes, up=500000):
+        with db.connect() as _c4:
+            with _c4.cursor() as _cur:
+                _cur.execute("SELECT * FROM olt_pon_ports WHERE id = %s", (_ptp,))
+                _ports = _cur.fetchall()
+                _res = {"ok": True, "error": "", "t": _t0 + 30 * k, "up": up + 3000 * k, "bits": 64,
+                        "ports": {_ptp: {"in": in_bytes, "out": out_bytes, "oper": "up", "disc": 0, "speed": 0}}}
+                _al = pontraffic.record(_cur, _olt, _ports, _res, 80)
+            _c4.commit()
+        return _al
+    _a = [_round(0, 10 ** 12, 10 ** 11)]
+    _a.append(_round(1, 10 ** 12 + 30 * _gb // 2, 10 ** 11 + 30 * 1000000))            # 50% down, 8 Mbit/s up
+    _st = one("SELECT * FROM olt_pon_ports WHERE id = %s", (_ptp,))
+    check(_st["out_bps"] == 2488320000 // 2 and float(_st["util_out"]) == 50.0 and _st["in_bps"] == 8000000
+          and _st["c_bits"] == 64 and one("SELECT COUNT(*) AS n FROM pon_traffic WHERE pon_id = %s", (_ptp,))["n"] == 1,
+          "the second reading gives download / upload and utilization, stored as one sample")
+    _a.append(_round(2, 10 ** 12 + 31 * _gb // 2, 10 ** 11 + 31 * 1000000, up=10))     # the OLT restarted
+    check(one("SELECT COUNT(*) AS n FROM pon_traffic WHERE pon_id = %s", (_ptp,))["n"] == 1
+          and one("SELECT traffic_msg FROM olt_pon_ports WHERE id = %s", (_ptp,))["traffic_msg"] == "OLT restarted",
+          "no rate across an OLT restart (the reading becomes the new start)")
+    _c = 10 ** 12 + 31 * _gb // 2
+    for _k in range(3, 15):                     # 90% download for 6 minutes
+        _c += int(30 * _gb * 0.9)
+        _a.append(_round(_k, _c, 10 ** 11 + 31 * 1000000, up=10))
+    _busy = [m for x in _a for m in x if "busy" in m]
+    for _k in range(15, 17):
+        _c += int(30 * _gb * 0.2)
+        _a.append(_round(_k, _c, 10 ** 11 + 31 * 1000000, up=10))
+    _norm = [m for x in _a for m in x if "back to normal" in m]
+    check(len(_busy) == 1 and "GPON 0/1/0 download 90%" in _busy[0] and len(_norm) == 1,
+          "a PON port busy for 5 minutes alerts once, and once more when it is back to normal %r" % ([_busy, _norm],))
+    check([e["kind"] for e in run_q("SELECT kind FROM olt_events WHERE olt_id = %s ORDER BY id", (_pto,))] == ["busy", "normal"],
+          "busy / normal are kept in the OLT's history")
+    with db.connect() as _c5:
+        with _c5.cursor() as _cur:
+            pontraffic.rollup(_cur)
+            _c5.commit()
+            _s10 = pontraffic.series(_cur, _ptp, "10m", 2488320000, 1244160000)
+            _s6 = pontraffic.series(_cur, _ptp, "6h", 2488320000, 1244160000)
+    check(len(_s10["down"]) >= 5 and max(_s10["util_down"]) == 90.0 and _s6["down"] and _s6["labels"],
+          "10-minute graph from the samples, 6-hour graph from the 5-minute rollup")
+    _pg = adm.get("/pon-traffic?olt=%d" % _pto)
+    _pv = adm.get("/pon-traffic/%d?range=10m" % _ptp)
+    _js = adm.get("/api/pon-traffic?olt=%d" % _pto).get_json()
+    _jp = adm.get("/api/pon-traffic/%d?range=1h" % _ptp).get_json()
+    check(_pg.status_code == 200 and "GPON 0/1/0" in _pg.get_data(as_text=True) and _pv.status_code == 200
+          and 'data-kind="area"' in _pv.get_data(as_text=True) and _js["ports"][0]["id"] == _ptp
+          and _js["summary"]["ports"] == 1 and _jp["traffic"]["unit"] == "bps" and _jp["util"]["unit"] == "percent",
+          "PON Traffic pages and JSON")
+    check('href="/pon-traffic"' in adm.get("/olts").get_data(as_text=True), "PON Traffic is in the Network menu")
+    check(client(ids["reseller"]).get("/api/pon-traffic/%d" % _ptp).status_code in (403, 404),
+          "a seller cannot read another OLT's PON traffic")
+    adm.post("/olts/%d/delete" % _pto, data={"_csrf": "ci"})
+    check(not run_q("SELECT 1 FROM pon_traffic WHERE pon_id = %s UNION ALL SELECT 1 FROM pon_traffic_5m WHERE pon_id = %s",
+                    (_ptp, _ptp)), "deleting the OLT removes its PON traffic history")
+
+    # ---- OLT alarms: every rule opens its alarm once, root causes hide the ONU alarms under them, recovery closes
+    # alarms (with hysteresis), notifications go once (grouped Telegram, capped SMS, cool-down), ack and pages work
+    import oltalarms
+    import alertlib
+
+    def db_settings():
+        with db.connect() as _cs:
+            with _cs.cursor() as _cur:
+                return db.load_settings(_cur)
+    run("INSERT INTO net_devices (name, kind, ip, created_by) VALUES ('CI-AL-A', 'olt', '10.9.7.1', 'admin'), "
+        "('CI-AL-B', 'olt', '10.9.7.2', 'admin')")
+    _aa = one("SELECT id FROM net_devices WHERE name = 'CI-AL-A'")["id"]
+    _ab = one("SELECT id FROM net_devices WHERE name = 'CI-AL-B'")["id"]
+    run("INSERT INTO olt_snmp (device_id, vendor, pon_type, cpu_pct, olt_temp_c) VALUES (%s, 'huawei', 'GPON', 91, 70)", (_aa,))
+    run("INSERT INTO olt_snmp (device_id, vendor, pon_type, down_since) VALUES (%s, 'bdcom', 'EPON', NOW() - INTERVAL 20 MINUTE)", (_ab,))
+    run("INSERT INTO olt_pon_ports (olt_id, pon_key, if_index, name, status, onu_total, busy_since, util_out) VALUES "
+        "(%s, 'a', 1, 'GPON 0/1/3', 'down', 5, NULL, NULL), (%s, 'b', 2, 'GPON 0/1/4', 'up', 9, NOW() - INTERVAL 10 MINUTE, 92), "
+        "(%s, 'c', 3, 'GPON 0/1/5', 'down', 0, NULL, NULL)", (_aa, _aa, _aa))
+    _onu_rows = [("0/1/1:%d" % n, "los" if n <= 4 else "online", "los" if n <= 4 else "", -20) for n in range(1, 6)]
+    _onu_rows += [("0/1/2:1", "los", "los", None), ("0/1/2:2", "offline", "dying_gasp", None), ("0/1/2:3", "online", "", -29.5),
+                  ("0/1/2:4", "online", "", -20), ("0/1/2:5", "online", "", -20), ("0/1/2:6", "online", "", -20),
+                  ("0/1/2:7", "online", "", -20)]
+    for _pp, _stt, _cs, _rx in _onu_rows:
+        run("INSERT INTO onus (olt_id, onu_key, name, serial, pon_port, status, down_cause, rx_dbm, source) "
+            "VALUES (%s, %s, '', %s, %s, %s, %s, %s, 'snmp')", (_aa, _pp, "CIAL-" + _pp, _pp, _stt, _cs, _rx))
+    run("INSERT INTO onus (olt_id, onu_key, name, serial, pon_port, status, down_cause, source) "
+        "VALUES (%s, '9', '', 'CIAL-B1', '0/1:1', 'los', 'los', 'snmp')", (_ab,))
+    _sent = []
+    _real_send = alertlib.send
+    alertlib.send = lambda s, text: (_sent.append(text), (True, ""))[1]
+    _s = {"tg_on": "1", "tg_token": "x", "tg_chat": "1", "alarm_sms_to": "01711000001, 01711000002", "alarm_sms_hour": "3",
+          "alarm_cooldown_min": "30", "sms_url": "http://sms.invalid/"}
+
+    def _eval(now=None):
+        with db.connect() as _c6:
+            with _c6.cursor() as _cur:
+                _o, _cl = oltalarms.evaluate(_cur, _s, now)
+                _c6.commit()
+                oltalarms.notify(_cur, _s, _o, _cl, now)
+                _c6.commit()
+        return _o, _cl
+    try:
+        _o1, _ = _eval()
+        _open = {(a["rule"], a.get("pon", "")) for a in _o1 if a["olt_id"] in (_aa, _ab)}
+        _rules = sorted(a["rule"] for a in _o1 if a["olt_id"] in (_aa, _ab))
+        check(_rules == sorted(["olt_down", "olt_cpu", "olt_temp", "pon_down", "pon_util", "pon_mass", "los", "dying_gasp", "onu_rx"]),
+              "each rule opens its alarm: OLT down / CPU / temperature, PON down / busy / many offline, LOS, Dying Gasp, low RX %r" % (_rules,))
+        check(("pon_mass", "0/1/1") in _open and not any(a["rule"] == "los" and a["pon"] == "0/1/1" for a in _o1)
+              and not any(a["olt_id"] == _ab and a["rule"] != "olt_down" for a in _o1)
+              and not any(a["rule"] == "pon_down" and a["pon"] == "GPON 0/1/5" for a in _o1),
+              "root cause: no ONU alarms under a many-offline PON or a down OLT, no alarm for an empty PON port")
+        _o2, _c2 = _eval()
+        check(not [a for a in _o2 if a["olt_id"] in (_aa, _ab)] and not _c2
+              and one("SELECT COUNT(*) AS n FROM olt_alarms WHERE olt_id = %s AND open_key IS NOT NULL", (_aa,))["n"] == 8,
+              "the next round opens nothing twice")
+        check(len(_sent) == 1 and "OLT unreachable" in _sent[0] and "OLT high CPU" in _sent[0] and "ONU LOS" not in _sent[0],
+              "one grouped Telegram message for the alarms that notify (LOS not ticked by default)")
+        check(one("SELECT COUNT(*) AS n FROM outbox WHERE dedupe LIKE %s", ("oltalarm:%",))["n"] == 3,
+              "SMS to the alarm numbers, capped per hour")
+        run("UPDATE olt_snmp SET cpu_pct = 80 WHERE device_id = %s", (_aa,))
+        _o3, _c3 = _eval()
+        check(not any(a["rule"] == "olt_cpu" for a in _c3), "CPU 80% keeps the 85% alarm open (clears 10 points lower)")
+        run("UPDATE olt_snmp SET cpu_pct = 50, down_since = NULL WHERE device_id IN (%s, %s)", (_aa, _ab))
+        run("UPDATE onus SET status = 'online', down_cause = '' WHERE olt_id = %s AND pon_port LIKE '0/1/1:%%'", (_aa,))
+        _sent.clear()
+        _o4, _c4 = _eval()
+        _cl4 = sorted(a["rule"] for a in _c4 if a["olt_id"] in (_aa, _ab))
+        check("olt_cpu" in _cl4 and "olt_down" in _cl4 and "pon_mass" in _cl4
+              and one("SELECT cleared_at FROM olt_alarms WHERE akey = %s", ("olt_cpu:%d" % _aa,))["cleared_at"] is not None,
+              "recovery closes the alarms automatically %r" % (_cl4,))
+        check(any("Recovered: OLT high CPU" in m for m in _sent) and any(a["rule"] == "los" and a["olt_id"] == _ab for a in _o4),
+              "a recovery message for alarms that were sent; the OLT back up shows its own ONU alarms again")
+        run("UPDATE olt_snmp SET cpu_pct = 95 WHERE device_id = %s", (_aa,))
+        _sent.clear()
+        _o5, _ = _eval()
+        check(any(a["rule"] == "olt_cpu" for a in _o5) and not _sent,
+              "the same alarm back within the cool-down is shown again but not sent again")
+    finally:
+        alertlib.send = _real_send
+    _ap = adm.get("/alarms").get_data(as_text=True)
+    _aj = adm.get("/api/alarms?olt=%d" % _aa).get_json()
+    check("OLT high CPU" in _ap and _aj["counts"]["critical"] >= 1 and any(a["rule"] == "olt_cpu" for a in _aj["alarms"])
+          and _aj["alarms"][0]["severity"] == "critical", "alarm dashboard and JSON (critical first)")
+    _cpu_id = one("SELECT id FROM olt_alarms WHERE akey = %s AND open_key IS NOT NULL", ("olt_cpu:%d" % _aa,))["id"]
+    adm.post("/alarms/ack", data={"_csrf": "ci", "id": [str(_cpu_id)], "note": "on it"})
+    _ak = one("SELECT ack_by, ack_note, open_key FROM olt_alarms WHERE id = %s", (_cpu_id,))
+    check(_ak["ack_by"] == "admin" and _ak["ack_note"] == "on it" and _ak["open_key"], "acknowledging keeps the alarm open, with who and a note")
+    check("OLT unreachable" in adm.get("/alarms?view=history&olt=%d" % _ab).get_data(as_text=True), "alarm history lists cleared alarms")
+    _rs = client(ids["reseller"])
+    _rj = _rs.get("/api/alarms")
+    check(_rj.status_code == 403 or not [a for a in _rj.get_json()["alarms"] if a["olt_id"] in (_aa, _ab)],
+          "a seller does not see alarms of OLTs that are not theirs")
+    _form = {"_csrf": "ci", "alarm_sms_to": "01711000009", "alarm_sms_hour": "5", "alarm_cooldown_min": "10", "alarm_tg": "1"}
+    for _k in oltalarms.ORDER:
+        _form[_k + "_on"] = "1"
+        _form[_k + "_sev"] = oltalarms.RULES[_k][1]
+    _form.update({"olt_cpu_pct": "70", "onu_rx_dbm": "-25", "pon_util_pct": "60", "los_tg": "1"})
+    adm.post("/alarms/settings", data=_form)
+    _rr = oltalarms.rules(db_settings())
+    check(_rr["olt_cpu"]["params"]["pct"] == 70 and _rr["onu_rx"]["params"]["dbm"] == -25 and _rr["los"]["telegram"]
+          and not _rr["olt_down"]["telegram"] and db_settings().get("pon_util_pct") == "60",
+          "alarm settings save thresholds and notification ticks (PON busy mark follows)")
+    adm.post("/alarms/settings", data=dict(_form, alarm_sms_to="call me"))
+    check(db_settings().get("alarm_sms_to") == "01711000009", "bad SMS numbers are refused")
+    for _d in (_aa, _ab):
+        adm.post("/olts/%d/delete" % _d, data={"_csrf": "ci"})
+    check(not run_q("SELECT 1 FROM olt_alarms WHERE olt_id IN (%s, %s)", (_aa, _ab)), "deleting an OLT removes its alarms")
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]

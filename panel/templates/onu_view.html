@@ -21,10 +21,16 @@
       <dt>Name</dt><dd>{{ o.name or '—' }}</dd>
       <dt>OLT Device</dt><dd>{% if o.olt_name %}<a href="{{ url_for('onus', olt=o.olt_id) }}">{{ o.olt_name }}</a>{% else %}—{% endif %}</dd>
       <dt>Slot/Card</dt><dd>{% if o.slot %}<span class="chip blue">Slot {{ o.slot }}</span>{% else %}—{% endif %}</dd>
-      <dt>PON Port : ONT ID</dt><dd>{% if o.ont %}<span class="chip violet">PON {{ o.pon }} : ONT {{ o.ont }}</span>{% else %}{{ o.pon or '—' }}{% endif %}</dd>
+      <dt>PON Port</dt><dd>{% if o.pon %}<span class="chip violet">PON {{ o.pon }}</span>{% else %}{{ o.pon_port or '—' }}{% endif %}</dd>
+      <dt>ONU ID</dt><dd>{{ o.ont or '—' }}</dd>
       <dt>Full Interface</dt><dd>{% if full %}<span class="chip violet mono">{{ full }}</span>{% else %}—{% endif %}</dd>
-      <dt>Status</dt><dd><span class="pill {{ 'ok' if o.status == 'online' else ('bad' if o.status == 'los' else 'gray') }}">{{ o.status|capitalize }}</span></dd>
+      <dt>Status</dt><dd><span class="pill {{ 'ok' if o.status == 'online' else ('bad' if o.status == 'los' else 'gray') }}">{{ o.status|upper if o.status == 'los' else o.status|capitalize }}</span></dd>
+      <dt>Alarm</dt><dd>{% if o.alarm == 'los' %}<span class="pill bad">LOS: no light from the ONU</span>{% elif o.alarm == 'dying_gasp' %}<span class="pill warn">Dying Gasp: the ONU lost power</span>{% else %}<span class="muted">None</span>{% endif %}</dd>
+      <dt>Uptime</dt><dd>{{ duration(o.uptime_s) if o.uptime_s is not none else '—' }}</dd>
+      <dt>Last online</dt><dd>{{ o.last_up_at or '—' }}</dd>
+      <dt>Last offline</dt><dd>{{ o.last_down_at or '—' }}{% if o.last_down_at and o.cause_label %} <small class="muted">({{ o.cause_label }})</small>{% endif %}</dd>
       <dt>Signal Status</dt><dd>{% if o.sig %}<span class="pill {{ o.sig[2] }}">{{ o.sig[1] }}</span>{% else %}—{% endif %}</dd>
+      <dt>Customer</dt><dd>{{ o.cust_name or '—' }}</dd>
       <dt>Subscriber</dt><dd>{% if o.username %}{% if o.sid %}<a class="pill ok" href="{{ url_for('subscriber_view', sid=o.sid) }}">{{ o.username }}</a>{% else %}<span class="pill ok">{{ o.username }}</span>{% endif %}{% else %}<span class="pill warn">Unmapped</span>{% endif %}</dd>
       <dt>Last Seen</dt><dd>{{ (o.last_seen|ago) if o.last_seen else ('Added by hand' if o.source != 'snmp' else '—') }}</dd>
       {% if o.note %}<dt>Note</dt><dd>{{ o.note }}</dd>{% endif %}
@@ -49,6 +55,13 @@
   <div class="panel-head"><h2>Signal History</h2>
     <form method="get" class="head-tools"><select name="range" onchange="this.form.submit()" aria-label="Range">{% for v, l in [('1h','Last Hour'),('6h','Last 6 Hours'),('24h','Last 24 Hours'),('7d','Last 7 Days')] %}<option value="{{ v }}" {{ 'selected' if span == v }}>{{ l }}</option>{% endfor %}</select></form></div>
   <div class="panel-body"><div id="onu-legend" class="onu-legend"></div><div id="onu-chart" class="chart"></div><script type="application/json" id="onu-chart-data">{{ chart|tojson }}</script></div>
+</section>
+<section class="panel" style="margin-top:20px">
+  <div class="panel-head"><h2>Online / offline history</h2></div>
+  {% if events %}<div class="tbl-wrap"><table class="tbl"><thead><tr><th>When</th><th>Event</th><th>Reason</th></tr></thead><tbody>
+    {% for e in events %}<tr><td>{{ e.ts }}</td><td><span class="pill {{ 'ok' if e.kind == 'up' else ('warn' if e.cause == 'dying_gasp' else 'bad') }}">{{ 'Came online' if e.kind == 'up' else 'Went offline' }}</span></td><td>{{ causes.get(e.cause, e.cause) or '—' }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% else %}<p class="muted" style="padding:0 18px 16px">No changes recorded yet. Every time the OLT is read (every 5 minutes) a change between online and offline is saved here with its reason where the OLT reports one (Huawei: last down cause; VSOL GPON: phase state).</p>{% endif %}
 </section>
 {% include "_onu_map.html" %}
 {% include "_onu_edit.html" %}

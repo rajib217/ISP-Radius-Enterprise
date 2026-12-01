@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, pager %}
+{% block title %}Alarms{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Alarms</h1><p class="sub">OLT, PON and ONU problems found by the background checks. {% if not history %}<span data-al-clock>Updates every 30 seconds.</span>{% endif %}</p></div>
+  <div class="actions">
+    <a class="btn {{ '' if history else 'primary' }}" href="{{ url_for('alarms') }}">{{ icon('alert') }}Open</a>
+    <a class="btn {{ 'primary' if history else '' }}" href="{{ url_for('alarms', view='history') }}">{{ icon('clock') }}History</a>
+    {% if g.me.role == 'admin' %}<a class="btn" href="{{ url_for('alarm_settings') }}">{{ icon('sliders') }}Settings</a>{% endif %}
+  </div>
+</div>
+
+<section class="kpis" style="margin-top:0">
+  <a class="kpi" href="{{ url_for('alarms') }}"><span class="k">Open alarms</span><span class="v" data-al-count="total">{{ counts.total }}</span></a>
+  <a class="kpi" href="{{ url_for('alarms', severity='critical') }}"><span class="k">Critical</span><span class="v" data-al-count="critical" style="color:var(--bad)">{{ counts.critical }}</span></a>
+  <a class="kpi" href="{{ url_for('alarms', severity='warning') }}"><span class="k">Warning</span><span class="v" data-al-count="warning" style="color:var(--warn)">{{ counts.warning }}</span></a>
+  <a class="kpi" href="{{ url_for('alarms', severity='info') }}"><span class="k">Information</span><span class="v" data-al-count="info">{{ counts.info }}</span></a>
+  <a class="kpi" href="{{ url_for('alarms', ack='no') }}"><span class="k">Not acknowledged</span><span class="v" data-al-count="unacked">{{ counts.unacked }}</span></a>
+</section>
+
+<section class="panel">
+  <form class="onu-filters" method="get" action="{{ url_for('alarms') }}">
+    {% if history %}<input type="hidden" name="view" value="history">{% endif %}
+    <div class="field"><label class="lbl" for="a-sev">Severity</label><select id="a-sev" name="severity"><option value="">All</option>{% for v, l in severities %}<option value="{{ v }}" {{ 'selected' if request.args.get('severity') == v }}>{{ l }}</option>{% endfor %}</select></div>
+    <div class="field"><label class="lbl" for="a-rule">Type</label><select id="a-rule" name="rule"><option value="">All</option>{% for v, l in rules %}<option value="{{ v }}" {{ 'selected' if request.args.get('rule') == v }}>{{ l }}</option>{% endfor %}</select></div>
+    <div class="field"><label class="lbl" for="a-olt">OLT</label><select id="a-olt" name="olt"><option value="">All OLTs</option>{% for o in olts %}<option value="{{ o.id }}" {{ 'selected' if request.args.get('olt') == o.id|string }}>{{ o.name }}</option>{% endfor %}</select></div>
+    {% if not history %}<div class="field"><label class="lbl" for="a-ack">Acknowledged</label><select id="a-ack" name="ack"><option value="">Any</option><option value="no" {{ 'selected' if request.args.get('ack') == 'no' }}>Not yet</option><option value="yes" {{ 'selected' if request.args.get('ack') == 'yes' }}>Yes</option></select></div>{% endif %}
+    <div class="field"><label class="lbl" for="a-q">Search</label><input id="a-q" type="search" name="q" value="{{ request.args.get('q', '') }}" placeholder="OLT, PON, ONU, customer"></div>
+    <div class="btns"><button class="btn primary" type="submit">{{ icon('filter') }}Apply</button><a class="btn" href="{{ url_for('alarms', view='history') if history else url_for('alarms') }}">Reset</a></div>
+  </form>
+  <form method="post" action="{{ url_for('alarm_ack') }}" id="al-form">
+    {{ csrf_input() }}<input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
+    {% if not history and can('network', 'edit') %}
+    <div class="listbar"><label class="check"><input type="checkbox" data-al-all> Select all</label>
+      <input name="note" maxlength="255" placeholder="Note (optional): who is on it" aria-label="Acknowledgement note" style="max-width:280px">
+      <button class="btn sm primary" type="submit">{{ icon('check') }}Acknowledge selected</button></div>
+    {% endif %}
+    <p class="muted" style="margin:0 18px 8px">{{ '{:,}'.format(pg.total) }} {{ 'cleared' if history else 'open' }} alarm{{ '' if pg.total == 1 else 's' }}</p>
+    <div class="tbl-wrap"><table class="tbl">
+      <thead><tr>{% if not history %}<th class="no-x"></th>{% endif %}<th>Severity</th><th>Alarm</th><th>Details</th><th>OLT</th><th>{{ 'Raised' if not history else 'Raised / cleared' }}</th><th>{{ 'Open for' if not history else 'Lasted' }}</th><th>Acknowledged</th></tr></thead>
+      <tbody data-al-body data-al-src="{{ url_for('api_alarms', **keep) }}" data-al-edit="{{ '1' if can('network', 'edit') and not history else '' }}" {{ 'data-al-live' if not history }}>
+      {% for a in rows %}<tr>
+        {% if not history %}<td class="no-x">{% if not a.ack_at and can('network', 'edit') %}<input type="checkbox" name="id" value="{{ a.id }}" aria-label="Select alarm {{ a.id }}">{% endif %}</td>{% endif %}
+        <td><span class="pill {{ {'critical': 'bad', 'warning': 'warn'}.get(a.severity, 'info') }}">{{ {'critical': 'Critical', 'warning': 'Warning'}.get(a.severity, 'Information') }}</span></td>
+        <td><b>{{ a.rule_label }}</b></td>
+        <td>{{ a.message }}{% if a.onu_id %} <a href="{{ url_for('onu_view', oid=a.onu_id) }}" class="muted">ONU</a>{% endif %}{% if a.pon_id %} <a href="{{ url_for('pon_traffic_port', pid=a.pon_id) }}" class="muted">PON</a>{% endif %}</td>
+        <td>{% if a.olt_id %}<a href="{{ url_for('olt_view', did=a.olt_id) }}">{{ a.olt }}</a>{% else %}—{% endif %}</td>
+        <td><small>{{ a.raised }}{% if a.cleared %}<br>{{ a.cleared }}{% endif %}</small></td>
+        <td>{{ a.for }}</td>
+        <td>{% if a.ack_at %}<small>{{ a.ack_by }} · {{ a.ack_at }}{% if a.ack_note %}<br><span class="muted">{{ a.ack_note }}</span>{% endif %}</small>{% else %}<span class="muted">—</span>{% endif %}</td>
+      </tr>{% else %}<tr><td colspan="8"><div class="empty"><h3>{{ 'No cleared alarms yet' if history else 'No open alarms' }}</h3><p>{{ 'Cleared alarms are kept for 180 days.' if history else 'Everything the checks watch is fine right now.' }}</p></div></td></tr>{% endfor %}
+      </tbody>
+    </table></div>
+  </form>
+  {{ pager(pg, keep, 'alarms') }}
+</section>
+{% endblock %}

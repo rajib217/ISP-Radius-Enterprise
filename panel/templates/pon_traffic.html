@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}PON Traffic{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>PON Traffic</h1><p class="sub">Download and upload of every PON port from the OLTs' interface counters. <span data-pt-clock>{{ 'Live: updates every 30 seconds' if interval == 30 else 'Updated every 5 minutes (the NOC service is not running, so the panel samples with the 5-minute job)' }}</span></p></div>
+  <div class="actions"><a class="btn" href="{{ url_for('olts') }}">{{ icon('layers') }}OLTs</a></div>
+</div>
+
+<section class="kpis" style="margin-top:0">
+  <div class="kpi"><span class="k">Download now</span><span class="v" data-pt-sum="total_down">{{ fmt(sum.total_down) }}</span></div>
+  <div class="kpi"><span class="k">Upload now</span><span class="v" data-pt-sum="total_up">{{ fmt(sum.total_up) }}</span></div>
+  <div class="kpi"><span class="k">PON ports up</span><span class="v"><span data-pt-sum="up">{{ sum.up }}</span> / {{ sum.ports }}</span></div>
+  <div class="kpi"><span class="k">Ports down</span><span class="v" data-pt-sum="down" style="color:var(--{{ 'bad' if sum.down else 'ink' }})">{{ sum.down }}</span></div>
+  <div class="kpi"><span class="k">Busy (&ge; {{ threshold }}%)</span><span class="v" data-pt-sum="busy" style="color:var(--{{ 'warn' if sum.busy else 'ink' }})">{{ sum.busy }}</span></div>
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>PON ports</h2>
+    <form method="get" class="head-tools"><select name="olt" onchange="this.form.submit()" aria-label="OLT"><option value="">All OLTs</option>{% for o in olts %}<option value="{{ o.id }}" {{ 'selected' if olt == o.id }}>{{ o.name }}</option>{% endfor %}</select></form></div>
+  {% if rows %}
+  <div class="tbl-wrap"><table class="tbl" data-pt-table data-pt-src="{{ url_for('api_pon_traffic', olt=olt) if olt else url_for('api_pon_traffic') }}" data-pt-every="{{ interval }}">
+    <thead><tr><th>OLT</th><th>PON port</th><th>Status</th><th class="num">Download</th><th class="num">Upload</th><th class="num">Download use</th><th class="num">Upload use</th><th class="num">ONUs</th><th>Updated</th><th></th></tr></thead>
+    <tbody>{% for r in rows %}{% set l = live[r.id] %}<tr data-pt-row="{{ r.id }}">
+      <td><a href="{{ url_for('olt_view', did=r.olt_id) }}">{{ r.olt_name }}</a>{% if r.down_since %} <span class="pill bad">OLT down</span>{% endif %}</td>
+      <td class="mono"><a href="{{ url_for('pon_traffic_port', pid=r.id) }}">{{ r.name }}</a></td>
+      <td><span class="pill {{ {'up': 'ok', 'down': 'bad'}.get(r.status, 'gray') }}" data-pt="status">{{ r.status|capitalize }}</span></td>
+      <td class="num" data-pt="down">{{ fmt(l.down) if l.down is not none else '—' }}</td>
+      <td class="num" data-pt="up">{{ fmt(l.up) if l.up is not none else '—' }}</td>
+      <td class="num"><span class="util{{ ' busy' if l.busy }}" data-pt="util_down">{{ ('%g%%' % l.util_down) if l.util_down is not none else '—' }}</span></td>
+      <td class="num"><span class="util" data-pt="util_up">{{ ('%g%%' % l.util_up) if l.util_up is not none else '—' }}</span></td>
+      <td class="num">{{ r.onu_online if r.onu_online is not none else '—' }}{% if r.onu_total is not none %} / {{ r.onu_total }}{% endif %}</td>
+      <td><small class="muted" data-pt="at" title="{{ l.note }}">{{ l.at or (r.if_index and 'waiting for 2 samples' or 'no interface on the OLT') }}</small>{% if l.bits == 32 %} <span class="pill warn" title="This OLT gives only 32-bit counters (SNMP v1 or no ifXTable). Above about 1.1 Gbit/s a counter can wrap twice in 30 seconds, which cannot be detected: use SNMP v2c or v3.">32-bit</span>{% endif %}</td>
+      <td class="act"><a class="btn sm icon" href="{{ url_for('pon_traffic_port', pid=r.id) }}" title="Graphs" aria-label="Traffic graphs for {{ r.name }}">{{ icon('chart') }}</a></td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<div class="empty"><h3>No PON ports yet</h3><p>Open an OLT and press Read now: its PON ports are found over SNMP, then their traffic is sampled automatically.</p></div>{% endif %}
+</section>
+{% endblock %}

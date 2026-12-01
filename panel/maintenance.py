@@ -17,6 +17,7 @@ import db
 import msglib
 import alertlib
 import ticketlib
+import oltcollect
 import oltsync
 import radius
 
@@ -405,17 +406,45 @@ def apply_plan_states(conn, cur, s):
     return changed
 
 
-def poll_olts(conn, cur):
-    """Read the ONU list of every OLT that has automatic polling on."""
+def poll_olts(conn, cur, s=None):
+    """Every OLT with automatic polling on: system info, health and PON ports (oltcollect), then its ONU list.
+    An OLT that does not answer is not asked for its ONUs (that would only wait for more timeouts); after two
+    failed rounds it is marked down and, with Telegram alerts on, announced (and again when it is back)."""
     cur.execute("SELECT d.*, s.* FROM net_devices d JOIN olt_snmp s ON s.device_id = d.id "
                 "WHERE d.kind = 'olt' AND s.auto_poll = 1 LIMIT 40")
     done = 0
     for d in cur.fetchall():
-        cfg = {k: d[k] for k in ("vendor", "pon_type", "version", "community", "port", "timeout", "retries", "if_regex",
-                                 "oid_status", "oid_name", "oid_serial", "oid_rx", "oid_mac", "status_map", "rx_div")}
-        ok, msg = oltsync.poll(cur, {"id": d["id"], "ip": d["ip"]}, cfg)
+        cfg = oltsync.cfg_of(d)       # every saved OID and divisor, the same settings Sync ONUs uses
+        dev = {"id": d["id"], "ip": d["ip"]}
+        res = oltcollect.collect(dev, cfg)
+        oltcollect.save(cur, d["id"], res)       # down / up: the "OLT unreachable" alarm notifies
+        if not res["ok"]:
+            cur.execute("UPDATE olt_snmp SET last_poll = %s, last_ok = 0, last_msg = %s WHERE device_id = %s",
+                        (res["at"], res["error"][:255], d["id"]))
+            conn.commit()
+            continue
+        conn.commit()
+        ok, msg = oltsync.poll(cur, dev, cfg)
         conn.commit()
         done += ok
+    # PON traffic: the NOC service samples every 30 s; without it, sample here so the graphs still fill (5 minutes)
+    import pontraffic
+    try:
+        if not alertlib.noc_alive(cur):
+            pontraffic.run_round(conn, cur, s or {})
+        pontraffic.rollup(cur)
+        conn.commit()
+    except Exception as exc:                     # traffic graphs must never stop the ONU polling job
+        conn.rollback()
+        print("PON traffic failed: %s" % exc, file=sys.stderr)
+    # OLT alarms: the NOC service evaluates every 30 s; without it, here after the ONU poll (every 5 minutes)
+    import oltalarms
+    try:
+        if not alertlib.noc_alive(cur):
+            oltalarms.run(conn, cur, s or {})
+    except Exception as exc:                     # alarms must never stop the ONU polling job
+        conn.rollback()
+        print("OLT alarms failed: %s" % exc, file=sys.stderr)
     return done
 
 
@@ -498,7 +527,7 @@ def main():
         print("updated %d customers for expiry / quota changes" % done)
 
     try:
-        polled = poll_olts(conn, cur)
+        polled = poll_olts(conn, cur, s)
         if polled:
             print("read ONUs from %d OLT(s)" % polled)
     except Exception as exc:   # a broken OLT must not stop the rest of the job
@@ -542,6 +571,12 @@ def main():
         print("deleted %d old login attempts" % n)
         cur.execute("DELETE FROM coa_log WHERE created_at < NOW() - INTERVAL 60 DAY")
         cur.execute("DELETE FROM onu_metrics WHERE ts < NOW() - INTERVAL 8 DAY")
+        cur.execute("DELETE FROM olt_events WHERE ts < NOW() - INTERVAL 365 DAY")
+        cur.execute("DELETE FROM onu_events WHERE ts < NOW() - INTERVAL 180 DAY")
+        import pontraffic
+        pontraffic.cleanup(cur)
+        import oltalarms
+        oltalarms.cleanup(cur)
         cur.execute("DELETE FROM stats_snapshots WHERE ts < NOW() - INTERVAL 14 DAY")
         try:
             keep = max(int(s.get("server_stats_days") or 180), 7)
@@ -557,7 +592,7 @@ def main():
         db.save_setting(cur, "last_daily", today)
         conn.commit()
         # encrypt any secret settings still stored as plaintext (pre-encryption installs)
-        n_enc = db.encrypt_existing_secrets(cur)
+        n_enc = db.encrypt_existing_secrets(cur) + oltsync.encrypt_saved_secrets(cur)
         if n_enc:
             conn.commit()
             print("encrypted %d secret settings" % n_enc)

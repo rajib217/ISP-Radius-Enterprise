@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}{{ p.name }} · PON Traffic{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>{{ p.name }}</h1><p class="sub"><a href="{{ url_for('pon_traffic') }}">PON Traffic</a> &middot; <a href="{{ url_for('olt_view', did=p.olt_id) }}">{{ p.olt_name }}</a> &middot; {{ p.pon_type or 'PON' }}{% if p.cap_down %} &middot; line rate {{ fmt(p.cap_down) }} down / {{ fmt(p.cap_up) }} up{% endif %}</p></div>
+  <div class="actions"><a class="btn" href="{{ url_for('onus', olt=p.olt_id) }}">{{ icon('table') }}ONUs on this OLT</a></div>
+</div>
+
+<div data-pt-port data-pt-src="{{ url_for('api_pon_traffic_port', pid=p.id, range=span) }}" data-pt-every="{{ interval }}">
+<section class="kpis" style="margin-top:0">
+  <div class="kpi"><span class="k">Status</span><span class="v"><span class="pill {{ {'up': 'ok', 'down': 'bad'}.get(live.status, 'gray') }}" data-pt="status">{{ live.status|capitalize }}</span></span></div>
+  <div class="kpi"><span class="k">Download now</span><span class="v" data-pt="down">{{ fmt(live.down) if live.down is not none else '—' }}</span></div>
+  <div class="kpi"><span class="k">Upload now</span><span class="v" data-pt="up">{{ fmt(live.up) if live.up is not none else '—' }}</span></div>
+  <div class="kpi"><span class="k">Download use</span><span class="v" data-pt="util_down">{{ ('%g%%' % live.util_down) if live.util_down is not none else '—' }}</span></div>
+  <div class="kpi"><span class="k">Upload use</span><span class="v" data-pt="util_up">{{ ('%g%%' % live.util_up) if live.util_up is not none else '—' }}</span></div>
+  <div class="kpi"><span class="k">Peak in range</span><span class="v" data-pt="peak">{{ fmt(peak.down) if peak.down is not none else '—' }}</span></div>
+</section>
+{% if live.bits == 32 %}<div class="note-box">This OLT gives only 32-bit counters (SNMP v1 or no ifXTable). A counter wrap is handled, but above about 1.1 Gbit/s a second wrap inside one 30-second interval cannot be seen. Use SNMP v2c or v3 for 64-bit counters.</div>{% endif %}
+{% if live.note %}<p class="muted">Last sample skipped: {{ live.note }}. The next one continues from that reading.</p>{% endif %}
+
+<section class="panel">
+  <div class="panel-head"><h2>Traffic</h2>
+    <div class="seg" role="group" aria-label="Range">{% for v, l in ranges %}<a class="{{ 'on' if span == v }}" href="{{ url_for('pon_traffic_port', pid=p.id, range=v) }}" {{ 'aria-current=true' if span == v }}>{{ l }}</a>{% endfor %}</div></div>
+  <div class="panel-body"><div class="chart" data-kind="area" data-src="pt-traffic" id="pt-traffic-chart"></div><script type="application/json" id="pt-traffic">{{ traffic|tojson }}</script></div>
+</section>
+{% if util %}
+<section class="panel" style="margin-top:20px">
+  <div class="panel-head"><h2>Utilization of the PON line rate</h2></div>
+  <div class="panel-body"><div class="chart" data-kind="area" data-src="pt-util" id="pt-util-chart"></div><script type="application/json" id="pt-util">{{ util|tojson }}</script></div>
+</section>
+{% endif %}
+</div>
+<p class="muted" style="margin-top:12px">Download is what the OLT sends to the ONUs (interface out), upload what it receives (interface in). 10 minutes and 1 hour show every sample; 6 and 24 hours 5-minute averages; 7 and 30 days hourly averages.</p>
+{% endblock %}

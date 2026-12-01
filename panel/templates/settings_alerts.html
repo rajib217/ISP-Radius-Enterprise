@@ -27,6 +27,7 @@
     <div class="panel-head"><h2>What to tell me about</h2></div>
     <div class="panel-body stack">
       <label class="check"><input type="checkbox" name="al_nas" value="1" {{ 'checked' if s.al_nas == '1' }}> A router (NAS) stops answering ping, and when it is back <span class="muted">(after 2 failed checks, about 10 minutes)</span></label>
+      <p class="muted">OLT, PON and ONU problems (OLT unreachable, PON down, LOS, Dying Gasp, low RX, high CPU / temperature / traffic) are set under <a href="{{ url_for('alarm_settings') }}">Network &rsaquo; Alarms &rsaquo; Settings</a>, with their own Telegram and SMS choices. They use the Telegram bot set here.</p>
       <div class="grid-2"><label class="check"><input type="checkbox" name="al_drop" value="1" {{ 'checked' if s.al_drop == '1' }}> Online customers suddenly drop</label>
         <div class="field"><label class="lbl" for="a-dp">Drop of at least (% in 10 minutes)</label><input id="a-dp" name="al_drop_pct" type="number" min="5" max="90" value="{{ s.al_drop_pct }}"><div class="help">Only when at least 20 customers were online.</div></div></div>
       <label class="check"><input type="checkbox" name="al_radius" value="1" {{ 'checked' if s.al_radius == '1' }}> FreeRADIUS stops running</label>

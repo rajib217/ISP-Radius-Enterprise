@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}{{ d.name }} · OLT{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>{{ d.name }}</h1><p class="sub"><a href="{{ url_for('olts') }}">OLTs</a> &middot; <span class="mono">{{ d.ip }}</span> &middot; {{ vendors.get(d.vendor, '—') if d.vendor else 'SNMP not set up' }}{% if d.model %} {{ d.model }}{% endif %}{% if d.pon_type %} &middot; {{ d.pon_type }}{% endif %}</p></div>
+  <div class="actions">
+    <a class="btn" href="{{ url_for('onus', olt=d.id) }}">{{ icon('table') }}View ONUs</a>
+    {% if can('network', 'edit') %}
+    {% if d.device_id %}<form method="post" action="{{ url_for('olt_collect', did=d.id) }}">{{ csrf_input() }}<button class="btn primary" type="submit">{{ icon('refresh') }}Read now</button></form>
+    <form method="post" action="{{ url_for('olt_test', did=d.id) }}">{{ csrf_input() }}<input type="hidden" name="next" value="{{ request.path }}"><button class="btn" type="submit">Test SNMP</button></form>
+    <a class="btn" href="{{ url_for('olt_walk', did=d.id) }}">SNMP walk</a>{% endif %}
+    <a class="btn" href="{{ url_for('olt_edit', did=d.id) }}">{{ icon('edit') }}Edit</a>
+    {% endif %}
+  </div>
+</div>
+
+{% if not d.device_id %}
+<section class="panel"><div class="empty"><h3>SNMP is not set up</h3><p>Add the SNMP version and credentials of this OLT, then press Read now.</p></div></section>
+{% else %}
+{% if d.down_since %}<div class="note-box" style="border-color:var(--bad)"><b>Not answering SNMP</b> since {{ d.down_since }} ({{ d.fail_count }} failed checks in a row). {{ d.health_msg }}</div>
+{% elif d.fail_count %}<div class="note-box">The last check got no answer ({{ d.health_msg }}). One more failed check marks the OLT as down.</div>{% endif %}
+{% if d.health_msg and not d.fail_count %}<div class="note-box">{{ d.health_msg }}</div>{% endif %}
+
+<section class="kpis" style="margin-top:0">
+  <div class="kpi"><span class="k">Status</span><span class="v" style="color:var(--{{ 'bad' if d.down_since else ('ok' if d.health_at else 'ink') }})">{{ 'Down' if d.down_since else ('Up' if d.health_at else '—') }}</span></div>
+  <div class="kpi"><span class="k">Uptime</span><span class="v">{{ duration(d.uptime_s) if d.uptime_s is not none else '—' }}</span></div>
+  {% for k, col, label, unit in [('cpu', 'cpu_pct', 'CPU (busiest board)', '%'), ('mem', 'mem_pct', 'Memory (busiest board)', '%'), ('temp', 'olt_temp_c', 'Temperature (hottest)', ' °C')] %}
+  <div class="kpi"><span class="k">{{ label }}</span><span class="v">{% if d[col] is not none %}{{ '%g' % d[col]|float }}{{ unit }}{% else %}<small class="muted" style="font-size:.8rem">{{ 'No reading' if support[k] else 'Not supported' }}</small>{% endif %}</span></div>
+  {% endfor %}
+  <div class="kpi"><span class="k">ONUs online</span><span class="v"><a href="{{ url_for('onus', olt=d.id) }}">{{ onus.online or 0 }} / {{ onus.total or 0 }}</a></span></div>
+</section>
+
+<div class="split-even">
+  <section class="panel"><div class="panel-head"><h2>System</h2></div>
+    <dl class="kv wide">
+      <dt>Name (sysName)</dt><dd>{{ d.sys_name or '—' }}</dd>
+      <dt>Description</dt><dd>{{ d.sys_descr or '—' }}</dd>
+      <dt>Object ID</dt><dd class="mono">{{ d.sys_object or '—' }}{% if d.sys_object and d.vendor in vendor_names and seen != d.vendor %} <span class="pill warn">Not {{ vendor_names[d.vendor] }}</span>{% endif %}</dd>
+      <dt>Location</dt><dd>{{ d.sys_location or d.location or '—' }}</dd>
+      <dt>SNMP</dt><dd>{{ d.version }}{% if d.version == 'v3' %} · {{ d.v3_level }}{% endif %} · port {{ d.port }}</dd>
+      <dt>Last good read</dt><dd>{{ (d.health_at|ago) if d.health_at else 'Never' }}</dd>
+      <dt>Last check</dt><dd>{{ (d.checked_at|ago) if d.checked_at else 'Never' }}{% if not d.auto_poll %} · automatic reading is off{% endif %}</dd>
+    </dl>
+  </section>
+  <section class="panel"><div class="panel-head"><h2>Connection history</h2></div>
+    {% if events %}<div class="tbl-wrap"><table class="tbl"><thead><tr><th>When</th><th>Event</th><th>Detail</th></tr></thead><tbody>
+      {% for e in events %}<tr><td>{{ e.ts }}</td><td><span class="pill {{ {'down': 'bad', 'busy': 'warn'}.get(e.kind, 'ok') }}">{{ {'down': 'Went down', 'up': 'Back up', 'busy': 'PON port busy', 'normal': 'PON back to normal'}.get(e.kind, e.kind) }}</span></td><td><small>{{ e.msg }}</small></td></tr>{% endfor %}
+    </tbody></table></div>
+    {% else %}<p class="muted" style="padding:0 18px 16px">No disconnections recorded. The OLT is marked down after 2 checks in a row without an answer (about 10 minutes).</p>{% endif %}
+  </section>
+</div>
+
+<section class="panel" style="margin-top:20px"><div class="panel-head"><h2>PON ports</h2></div>
+  {% if pons %}<div class="tbl-wrap"><table class="tbl">
+    <thead><tr><th>Port</th><th>Status</th><th class="num">ONUs online / total</th><th class="num">Download</th><th class="num">Upload</th><th class="num">TX power</th><th class="num">SFP temperature</th><th>Seen</th></tr></thead>
+    <tbody>{% for p in pons %}<tr>
+      <td class="mono">{% if p.if_index %}<a href="{{ url_for('pon_traffic_port', pid=p.id) }}" title="Traffic graphs">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}</td>
+      <td><span class="pill {{ {'up': 'ok', 'down': 'bad'}.get(p.status, 'gray') }}">{{ p.status|capitalize }}</span></td>
+      <td class="num">{{ p.onu_online if p.onu_online is not none else '—' }} / {{ p.onu_total if p.onu_total is not none else '—' }}</td>
+      <td class="num">{{ fmt_bps(p.out_bps) if p.out_bps is not none else '—' }}{% if p.util_out is not none %} <small class="muted">{{ '%g' % p.util_out|float }}%</small>{% endif %}</td>
+      <td class="num">{{ fmt_bps(p.in_bps) if p.in_bps is not none else '—' }}{% if p.util_in is not none %} <small class="muted">{{ '%g' % p.util_in|float }}%</small>{% endif %}</td>
+      <td class="num">{{ ('%.2f dBm' % p.tx_dbm|float) if p.tx_dbm is not none else '—' }}</td>
+      <td class="num">{{ ('%.1f °C' % p.temp_c|float) if p.temp_c is not none else '—' }}</td>
+      <td><small class="muted">{{ p.last_seen|ago if p.last_seen else '—' }}</small></td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<div class="empty"><h3>No PON ports found yet</h3><p>Press Read now. If none appear, open SNMP walk to see what this OLT returns.</p></div>{% endif %}
+</section>
+{% endif %}
+{% endblock %}

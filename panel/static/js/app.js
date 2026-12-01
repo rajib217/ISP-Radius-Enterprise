@@ -916,6 +916,94 @@
       }, function () { clearTimeout(timer); go(); }, { enableHighAccuracy: true, timeout: 7000, maximumAge: 60000 });
     });
   });
+  /* Alarms: rebuild the open-alarm rows and counters every 30 seconds (ticked rows stay ticked); paused while the
+     tab is hidden or while somebody is typing an acknowledgement note */
+  (function () {
+    var body = document.querySelector("[data-al-body][data-al-live]");
+    if (!body || !window.fetch) return;
+    var edit = body.dataset.alEdit === "1", timer = null;
+    var e = function (t) { return String(t === null || t === undefined ? "" : t).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+    var sev = { critical: ["bad", "Critical"], warning: ["warn", "Warning"], info: ["info", "Information"] };
+    function row(a, ticked) {
+      var s = sev[a.severity] || sev.info, links = "";
+      if (a.onu_id) links += ' <a class="muted" href="/onus/' + a.onu_id + '">ONU</a>';
+      if (a.pon_id) links += ' <a class="muted" href="/pon-traffic/' + a.pon_id + '">PON</a>';
+      return "<tr>" +
+        '<td class="no-x">' + (!a.ack_at && edit ? '<input type="checkbox" name="id" value="' + a.id + '"' + (ticked[a.id] ? " checked" : "") + ' aria-label="Select alarm ' + a.id + '">' : "") + "</td>" +
+        '<td><span class="pill ' + s[0] + '">' + s[1] + "</span></td><td><b>" + e(a.rule_label) + "</b></td>" +
+        "<td>" + e(a.message) + links + "</td>" +
+        "<td>" + (a.olt_id ? '<a href="/olts/' + a.olt_id + '">' + e(a.olt) + "</a>" : "—") + "</td>" +
+        "<td><small>" + e(a.raised) + "</small></td><td>" + e(a.for) + "</td>" +
+        "<td>" + (a.ack_at ? "<small>" + e(a.ack_by) + " · " + e(a.ack_at) + (a.ack_note ? '<br><span class="muted">' + e(a.ack_note) + "</span>" : "") + "</small>" : '<span class="muted">—</span>') + "</td></tr>";
+    }
+    function load() {
+      var note = document.querySelector("#al-form [name=note]");
+      if (note && document.activeElement === note) return;
+      fetch(body.dataset.alSrc, { credentials: "same-origin", headers: { Accept: "application/json" } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d) return;
+          var ticked = {};
+          $$("input[name=id]:checked", body).forEach(function (c) { ticked[c.value] = 1; });
+          body.innerHTML = d.alarms.length ? d.alarms.map(function (a) { return row(a, ticked); }).join("")
+            : '<tr><td colspan="8"><div class="empty"><h3>No open alarms</h3><p>Everything the checks watch is fine right now.</p></div></td></tr>';
+          Object.keys(d.counts).forEach(function (k) { var el = document.querySelector('[data-al-count="' + k + '"]'); if (el) el.textContent = d.counts[k]; });
+          var clock = document.querySelector("[data-al-clock]"); if (clock) clock.textContent = "Updated " + d.time + ", every 30 seconds.";
+        })
+        .catch(function () { /* the next round tries again */ });
+    }
+    var all = document.querySelector("[data-al-all]");
+    if (all) all.addEventListener("change", function () { $$("input[name=id]", body).forEach(function (c) { c.checked = all.checked; }); });
+    function start() { if (!timer) timer = setInterval(load, 30000); }
+    function stop() { if (timer) { clearInterval(timer); timer = null; } }
+    document.addEventListener("visibilitychange", function () { if (document.hidden) stop(); else { load(); start(); } });
+    start();
+  })();
+  /* PON Traffic: refresh the live numbers (list) or numbers + graphs (one port) every sampling interval; stops while
+     the tab is hidden and resumes when it is shown again */
+  (function () {
+    var list = document.querySelector("[data-pt-table]"), port = document.querySelector("[data-pt-port]");
+    var box = list || port;
+    if (!box || !window.fetch) return;
+    var every = Math.max(parseInt(box.dataset.ptEvery, 10) || 30, 15) * 1000, timer = null;
+    var bps = function (v) { return v === null || v === undefined ? "—" : (window.IspCharts ? window.IspCharts.fmtBps(v) : Math.round(v) + " bps"); };
+    var pct = function (v) { return v === null || v === undefined ? "—" : (Math.round(v * 10) / 10) + "%"; };
+    function setCells(scope, l) {
+      var put = function (k, text) { var el = scope.querySelector('[data-pt="' + k + '"]'); if (el) el.textContent = text; };
+      put("down", bps(l.down)); put("up", bps(l.up)); put("util_down", pct(l.util_down)); put("util_up", pct(l.util_up));
+      if (l.at) put("at", l.at);
+      var st = scope.querySelector('[data-pt="status"]');
+      if (st) { st.textContent = l.status.charAt(0).toUpperCase() + l.status.slice(1); st.className = "pill " + ({ up: "ok", down: "bad" }[l.status] || "gray"); }
+      var u = scope.querySelector('[data-pt="util_down"]');
+      if (u && u.classList.contains("util")) u.classList.toggle("busy", !!l.busy);
+    }
+    function load() {
+      fetch(box.dataset.ptSrc, { credentials: "same-origin", headers: { Accept: "application/json" } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d) return;
+          if (list) {
+            d.ports.forEach(function (l) { var row = list.querySelector('[data-pt-row="' + l.id + '"]'); if (row) setCells(row, l); });
+            Object.keys(d.summary).forEach(function (k) {
+              var el = document.querySelector('[data-pt-sum="' + k + '"]');
+              if (el) el.textContent = /^total_/.test(k) ? bps(d.summary[k]) : d.summary[k];
+            });
+          } else {
+            setCells(port, d.live);
+            var pk = port.querySelector('[data-pt="peak"]'); if (pk) pk.textContent = bps(d.peak.down);
+            [["pt-traffic", d.traffic], ["pt-util", d.util]].forEach(function (c) {
+              var src = document.getElementById(c[0]), host = document.getElementById(c[0] + "-chart");
+              if (src && host && c[1] && window.IspCharts) { src.textContent = JSON.stringify(c[1]); window.IspCharts.draw(host); }
+            });
+          }
+        })
+        .catch(function () { /* the next round tries again */ });
+    }
+    function start() { stop(); timer = setInterval(load, every); }
+    function stop() { if (timer) { clearInterval(timer); timer = null; } }
+    document.addEventListener("visibilitychange", function () { if (document.hidden) stop(); else { load(); start(); } });
+    start();
+  })();
   var id = (location.hash || "").slice(1);
   if (/^(done|upd)-\d+$/.test(id)) {
     var d = document.getElementById(id);

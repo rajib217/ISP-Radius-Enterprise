@@ -321,10 +321,45 @@ def one_round():
             pass
 
 
+def traffic_loop():
+    """PON port traffic and the OLT alarm rules every INTERVAL seconds on their own thread and database connection,
+    so slow OLTs never delay the router checks above (and a router problem never stops traffic graphs or alarms)."""
+    import oltalarms
+    import pontraffic
+    while RUNNING:
+        started = time.monotonic()
+        conn = None
+        try:
+            conn = db.connect()
+            cur = conn.cursor()
+            s = db.load_settings(cur)
+            try:
+                pontraffic.run_round(conn, cur, s)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                log("PON traffic round failed:\n" + traceback.format_exc(limit=3))
+            opened, closed = oltalarms.run(conn, cur, s)
+            if opened or closed:
+                log("OLT alarms: %d opened, %d recovered" % (opened, closed))
+        except Exception:
+            log("OLT alarm round failed:\n" + traceback.format_exc(limit=3))
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        while RUNNING and time.monotonic() - started < INTERVAL:
+            time.sleep(0.5)
+
+
 def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     log("NOC service started (every %d s, %d s per router)" % (INTERVAL, PROBE_TIMEOUT))
+    import threading
+    threading.Thread(target=traffic_loop, name="pon-traffic", daemon=True).start()
     while RUNNING:
         started = time.monotonic()
         try:

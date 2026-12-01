@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Alarm settings{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Alarm settings</h1><p class="sub"><a href="{{ url_for('alarms') }}">Alarms</a> &middot; rules, thresholds and who is told</p></div></div>
+<form method="post" action="{{ url_for('alarm_settings') }}">
+  {{ csrf_input() }}
+  <section class="panel">
+    <div class="panel-head"><h2>Rules</h2></div>
+    <div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>On</th><th>Alarm</th><th>Severity</th><th>Threshold</th><th>Telegram</th><th>SMS</th></tr></thead>
+      <tbody>{% for key in order %}{% set r = rules[key] %}<tr>
+        <td><input type="checkbox" name="{{ key }}_on" value="1" {{ 'checked' if r.on }} aria-label="{{ r.label }} on"></td>
+        <td><b>{{ r.label }}</b><small class="muted" style="display:block">{{ r.help }}</small></td>
+        <td><select name="{{ key }}_sev" aria-label="{{ r.label }} severity">{% for v, l in severities %}<option value="{{ v }}" {{ 'selected' if r.severity == v }}>{{ l }}</option>{% endfor %}</select></td>
+        <td>{% for pk, pv in r.params.items() %}{% set lim = limits[(key, pk)] %}<label class="inline-num"><input type="number" name="{{ key }}_{{ pk }}" value="{{ pv }}" min="{{ lim[0] }}" max="{{ lim[1] }}" style="width:5.5em" aria-label="{{ r.label }} {{ pk }}"> {{ {'min': 'ONUs', 'pct': '%', 'dbm': 'dBm', 'c': '°C'}[pk] }}</label> {% else %}<span class="muted">—</span>{% endfor %}</td>
+        <td><input type="checkbox" name="{{ key }}_tg" value="1" {{ 'checked' if r.telegram }} aria-label="{{ r.label }} Telegram"></td>
+        <td><input type="checkbox" name="{{ key }}_sms" value="1" {{ 'checked' if r.sms }} aria-label="{{ r.label }} SMS"></td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+  </section>
+  <section class="panel" style="margin-top:20px">
+    <div class="panel-head"><h2>Notifications</h2></div>
+    <div class="panel-body stack">
+      <label class="check"><input type="checkbox" name="alarm_tg" value="1" {{ 'checked' if s.get('alarm_tg', '1') == '1' }}> Send alarms to Telegram {% if not tg_ready %}<span class="pill warn">Telegram is not set up</span> <a href="{{ url_for('settings_alerts') }}">Settings &rsaquo; Alerts</a>{% endif %}</label>
+      <label class="check"><input type="checkbox" name="alarm_notify_clear" value="1" {{ 'checked' if s.get('alarm_notify_clear', '1') == '1' }}> Also tell when an alarm that was sent clears (recovered)</label>
+      <div class="grid-2">
+        <div class="field"><label class="lbl" for="al-sms">SMS to (up to 10 numbers, comma separated)</label><input id="al-sms" name="alarm_sms_to" value="{{ s.get('alarm_sms_to', '') }}" placeholder="01711000000, 01811000000" spellcheck="false"><div class="help">Sent through the panel's SMS gateway{% if not sms_ready %} <span class="pill warn">no SMS gateway set</span>{% endif %}. Only alarms with SMS ticked.</div></div>
+        <div class="field"><label class="lbl" for="al-cap">SMS at most per hour</label><input id="al-cap" name="alarm_sms_hour" type="number" min="0" max="200" value="{{ s.get('alarm_sms_hour', '10') }}"><div class="help">Stops an SMS flood when many things fail at once (all numbers together).</div></div>
+        <div class="field"><label class="lbl" for="al-cool">Do not repeat the same alarm for (minutes)</label><input id="al-cool" name="alarm_cooldown_min" type="number" min="0" max="1440" value="{{ s.get('alarm_cooldown_min', '30') }}"><div class="help">An alarm that clears and comes back within this time is shown again but not sent again.</div></div>
+      </div>
+      <p class="muted">Each alarm is sent once when it opens. Many alarms found in the same round go in one Telegram message. ONUs of an OLT that is down, or on a PON port with "Many ONUs offline", get no alarm of their own.</p>
+    </div>
+  </section>
+  <div class="form-foot"><a class="btn" href="{{ url_for('alarms') }}">Cancel</a><button class="btn primary" type="submit">{{ icon('check') }}Save</button></div>
+</form>
+{% endblock %}

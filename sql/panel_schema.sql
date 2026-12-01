@@ -573,6 +573,148 @@ CREATE TABLE IF NOT EXISTS onu_metrics (
 ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS oid_tx   VARCHAR(128) NOT NULL DEFAULT '';
 ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS oid_temp VARCHAR(128) NOT NULL DEFAULT '';
 ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS temp_div INT UNSIGNED NOT NULL DEFAULT 1;
+-- SNMPv3 (user-based security). The two keys are stored encrypted with PANEL_SETTINGS_KEY (db.encrypt_value).
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS v3_user     VARCHAR(32)  NOT NULL DEFAULT '';
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS v3_level    VARCHAR(12)  NOT NULL DEFAULT 'authPriv';
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS v3_auth     VARCHAR(8)   NOT NULL DEFAULT 'SHA';
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS v3_auth_key VARCHAR(255) NOT NULL DEFAULT '';
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS v3_priv     VARCHAR(8)   NOT NULL DEFAULT 'AES';
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS v3_priv_key VARCHAR(255) NOT NULL DEFAULT '';
+-- OLT collector (oltcollect.py): system info, health, reachability. The community is stored encrypted too, so it
+-- needs room for the Fernet text.
+ALTER TABLE olt_snmp MODIFY COLUMN community VARCHAR(255) NOT NULL DEFAULT 'public';
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS oid_cpu      VARCHAR(128) NOT NULL DEFAULT '';
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS oid_mem      VARCHAR(128) NOT NULL DEFAULT '';
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS oid_olt_temp VARCHAR(128) NOT NULL DEFAULT '';
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS sys_name     VARCHAR(128) NOT NULL DEFAULT '';
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS sys_descr    VARCHAR(255) NOT NULL DEFAULT '';
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS sys_object   VARCHAR(64)  NOT NULL DEFAULT '';
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS sys_location VARCHAR(128) NOT NULL DEFAULT '';
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS uptime_s     BIGINT UNSIGNED NULL;
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS cpu_pct      DECIMAL(5,1) NULL;
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS mem_pct      DECIMAL(5,1) NULL;
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS olt_temp_c   DECIMAL(5,1) NULL;
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS health_at    DATETIME NULL;
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS checked_at   DATETIME NULL;
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS health_msg   VARCHAR(255) NOT NULL DEFAULT '';
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS fail_count   INT UNSIGNED NOT NULL DEFAULT 0;
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS fail_since   DATETIME NULL;
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS down_since   DATETIME NULL;
+CREATE TABLE IF NOT EXISTS olt_pon_ports (
+  id         INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  olt_id     INT UNSIGNED NOT NULL,
+  pon_key    VARCHAR(32)  NOT NULL,
+  if_index   BIGINT UNSIGNED NULL,
+  name       VARCHAR(64)  NOT NULL DEFAULT '',
+  status     VARCHAR(8)   NOT NULL DEFAULT 'unknown',
+  onu_total  INT NULL,
+  onu_online INT NULL,
+  tx_dbm     DECIMAL(5,2) NULL,
+  temp_c     DECIMAL(5,1) NULL,
+  last_seen  DATETIME NULL,
+  UNIQUE KEY uq_olt_pon (olt_id, pon_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+-- ONU monitoring: why it went down (los / dying_gasp / the vendor's other reasons), when it was last up / down
+-- (the OLT's own times where its MIB has them, else when the poll noticed), where it sits, and its up/down history
+ALTER TABLE onus ADD COLUMN IF NOT EXISTS down_cause   VARCHAR(32) NOT NULL DEFAULT '';
+ALTER TABLE onus ADD COLUMN IF NOT EXISTS last_up_at   DATETIME NULL;
+ALTER TABLE onus ADD COLUMN IF NOT EXISTS last_down_at DATETIME NULL;
+ALTER TABLE onus ADD COLUMN IF NOT EXISTS slot_no      VARCHAR(16) NOT NULL DEFAULT '';
+ALTER TABLE onus ADD COLUMN IF NOT EXISTS pon_no       VARCHAR(16) NOT NULL DEFAULT '';
+ALTER TABLE onus ADD COLUMN IF NOT EXISTS onu_no       INT NULL;
+ALTER TABLE onus ADD INDEX IF NOT EXISTS idx_olt_pon (olt_id, pon_port);
+CREATE TABLE IF NOT EXISTS onu_events (
+  id      INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  onu_id  INT UNSIGNED NOT NULL,
+  olt_id  INT UNSIGNED NULL,
+  ts      DATETIME NOT NULL,
+  kind    VARCHAR(4) NOT NULL,
+  cause   VARCHAR(32) NOT NULL DEFAULT '',
+  KEY idx_onu_ts (onu_id, ts),
+  KEY idx_ts (ts)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+-- PON traffic (pontraffic.py): last counter reading per port (c_*), current rates / utilization, busy-port alarm
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS c_in         DECIMAL(20,0) NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS c_out        DECIMAL(20,0) NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS c_ts         DOUBLE NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS c_up         BIGINT UNSIGNED NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS c_disc       BIGINT UNSIGNED NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS c_bits       TINYINT UNSIGNED NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS speed_bps    BIGINT UNSIGNED NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS cap_down     BIGINT UNSIGNED NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS cap_up       BIGINT UNSIGNED NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS in_bps       BIGINT UNSIGNED NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS out_bps      BIGINT UNSIGNED NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS util_in      DECIMAL(5,1) NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS util_out     DECIMAL(5,1) NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS traffic_at   DATETIME NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS traffic_msg  VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS busy_since   DATETIME NULL;
+ALTER TABLE olt_pon_ports ADD COLUMN IF NOT EXISTS busy_alerted TINYINT(1) NOT NULL DEFAULT 0;
+-- samples every 30 s kept 3 days; 5-minute averages / peaks 35 days; hourly 400 days
+CREATE TABLE IF NOT EXISTS pon_traffic (
+  pon_id  INT UNSIGNED NOT NULL,
+  ts      DATETIME NOT NULL,
+  in_bps  BIGINT UNSIGNED NOT NULL,
+  out_bps BIGINT UNSIGNED NOT NULL,
+  PRIMARY KEY (pon_id, ts),
+  KEY idx_ts (ts)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS pon_traffic_5m (
+  pon_id  INT UNSIGNED NOT NULL,
+  ts      DATETIME NOT NULL,
+  in_avg  BIGINT UNSIGNED NOT NULL,
+  out_avg BIGINT UNSIGNED NOT NULL,
+  in_max  BIGINT UNSIGNED NOT NULL,
+  out_max BIGINT UNSIGNED NOT NULL,
+  PRIMARY KEY (pon_id, ts),
+  KEY idx_ts (ts)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS pon_traffic_1h (
+  pon_id  INT UNSIGNED NOT NULL,
+  ts      DATETIME NOT NULL,
+  in_avg  BIGINT UNSIGNED NOT NULL,
+  out_avg BIGINT UNSIGNED NOT NULL,
+  in_max  BIGINT UNSIGNED NOT NULL,
+  out_max BIGINT UNSIGNED NOT NULL,
+  PRIMARY KEY (pon_id, ts),
+  KEY idx_ts (ts)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+-- OLT alarms (oltalarms.py): open_key is the alarm key while the alarm is open and NULL once it cleared, so the
+-- UNIQUE index allows one open alarm per key and any number in the history
+CREATE TABLE IF NOT EXISTS olt_alarms (
+  id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  open_key    VARCHAR(120) NULL,
+  akey        VARCHAR(120) NOT NULL,
+  rule        VARCHAR(16)  NOT NULL,
+  severity    VARCHAR(8)   NOT NULL,
+  olt_id      INT UNSIGNED NULL,
+  pon_id      INT UNSIGNED NULL,
+  onu_id      INT UNSIGNED NULL,
+  pon         VARCHAR(64)  NOT NULL DEFAULT '',
+  message     VARCHAR(255) NOT NULL DEFAULT '',
+  value       VARCHAR(32)  NOT NULL DEFAULT '',
+  raised_at   DATETIME NOT NULL,
+  last_seen   DATETIME NOT NULL,
+  cleared_at  DATETIME NULL,
+  ack_by      VARCHAR(64)  NOT NULL DEFAULT '',
+  ack_at      DATETIME NULL,
+  ack_note    VARCHAR(255) NOT NULL DEFAULT '',
+  notified_at DATETIME NULL,
+  UNIQUE KEY uq_open (open_key),
+  KEY idx_akey (akey, notified_at),
+  KEY idx_raised (raised_at),
+  KEY idx_cleared (cleared_at),
+  KEY idx_olt (olt_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS olt_events (
+  id      INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  olt_id  INT UNSIGNED NOT NULL,
+  ts      DATETIME NOT NULL,
+  kind    VARCHAR(8) NOT NULL,
+  msg     VARCHAR(255) NOT NULL DEFAULT '',
+  KEY idx_olt_ts (olt_id, ts)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS notices (
   id         INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,

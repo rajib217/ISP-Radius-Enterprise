@@ -5,7 +5,9 @@ import re
 import subprocess
 from collections import OrderedDict
 
-from flask import abort, flash, redirect, render_template, request, url_for
+from datetime import datetime
+
+from flask import abort, flash, jsonify, redirect, render_template, request, url_for
 from markupsafe import escape
 
 import core
@@ -392,6 +394,13 @@ def mac_vendor_clear():
 
 # ===================================================================== ONUs
 ONU_STATUS = [("online", "Online"), ("offline", "Offline"), ("los", "LOS (no light)")]
+ONU_ALARMS = [("los", "LOS alarm"), ("dying_gasp", "Dying Gasp alarm")]
+# an alarm is active while the ONU is not online and its last down reason is that one
+ALARM_SQL = {"los": "(o.status <> 'online' AND (o.status = 'los' OR o.down_cause = 'los'))",
+             "dying_gasp": "(o.status <> 'online' AND o.down_cause = 'dying_gasp')"}
+CAUSE_LABELS = {"los": "LOS (loss of signal)", "dying_gasp": "Dying Gasp (power lost)", "removed from OLT": "Removed from OLT"}
+_ONU_FROM = (" FROM onus o LEFT JOIN net_devices d ON d.id = o.olt_id "
+             "LEFT JOIN subscribers s ON s.username = o.username AND o.username <> ''")
 
 
 SIGNALS = [("excellent", "Excellent", "ok"), ("good", "Good", "ok"), ("fair", "Fair", "info"),
@@ -414,8 +423,32 @@ def signal_of(rx):
     return SIGNALS[4]
 
 
+def alarm_of(o):
+    """'los' / 'dying_gasp' while that alarm is active on this ONU, else ''."""
+    if o.get("status") == "online":
+        return ""
+    if o.get("status") == "los" or o.get("down_cause") == "los":
+        return "los"
+    return "dying_gasp" if o.get("down_cause") == "dying_gasp" else ""
+
+
+def onu_facts(o, now=None):
+    """Position, signal, alarm and up / down time of an ONU row, for the pages and the JSON endpoints."""
+    now = now or datetime.now()
+    o["slot"], o["pon"], o["ont"] = position_of(o)
+    o["sig"] = signal_of(o["rx_dbm"])
+    o["alarm"] = alarm_of(o)
+    o["cause_label"] = CAUSE_LABELS.get(o.get("down_cause") or "", o.get("down_cause") or "")
+    up = o.get("last_up_at")
+    o["uptime_s"] = int((now - up).total_seconds()) if o.get("status") == "online" and up and up <= now else None
+    return o
+
+
 def position_of(o):
-    """Split an ONU's name/PON text into (slot, pon, ont) where the OLT's naming allows it."""
+    """Split an ONU's name/PON text into (slot, pon, ont): the vendor index read by the sync where known, else the
+    OLT's naming (EPON0/1:3, 0/1/0:5)."""
+    if o.get("pon_no") and o.get("onu_no") is not None:
+        return o.get("slot_no") or "", o["pon_no"], str(o["onu_no"])
     m = _POS.search("%s %s" % (o.get("pon_port") or "", o.get("name") or ""))
     if not m:
         return "", o.get("pon_port") or "", ""
@@ -435,54 +468,148 @@ def _own_onu(oid):
     return o or abort(404)
 
 
-@route("/onus", module="network")
-def onus():
+def onu_filters(args):
+    """WHERE parts for the ONU list / JSON: (base where, base params, state where, state params). The state part
+    (status, alarm) is kept apart so the counters show every state of what the other filters select."""
     where, params = [], []
-    text = request.args.get("q", "").strip()
+    text = args.get("q", "").strip()[:64]
     if text:
-        where.append("(o.name LIKE %s OR o.serial LIKE %s OR o.mac LIKE %s OR o.username LIKE %s)")
-        params += ["%" + text + "%"] * 4
-    if request.args.get("olt", "").isdigit():
+        like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        parts = ["o.name LIKE %s", "o.serial LIKE %s", "o.mac LIKE %s", "o.username LIKE %s", "s.full_name LIKE %s"]
+        params += [like] * 5
+        mac = re.sub(r"[-:.\s]", "", text)
+        if len(mac) >= 4 and re.fullmatch(r"[0-9A-Fa-f]+", mac):   # aa-bb-cc, aabb.cc.. and aabbcc find AA:BB:CC
+            parts.append("REPLACE(o.mac, ':', '') LIKE %s")
+            params.append("%" + mac.upper() + "%")
+        where.append("(" + " OR ".join(parts) + ")")
+    if args.get("olt", "").isdigit():
         where.append("o.olt_id = %s")
-        params.append(int(request.args["olt"]))
-    if request.args.get("status") in dict(ONU_STATUS):
-        where.append("o.status = %s")
-        params.append(request.args["status"])
-    if request.args.get("signal") in SIGNAL_SQL:
-        where.append(SIGNAL_SQL[request.args["signal"]][0])
-    if request.args.get("mapping") == "mapped":
+        params.append(int(args["olt"]))
+    if args.get("pon"):
+        where.append("o.pon_port = %s")
+        params.append(args["pon"][:32])
+    if args.get("signal") in SIGNAL_SQL:
+        where.append(SIGNAL_SQL[args["signal"]][0])
+    if args.get("mapping") == "mapped":
         where.append("o.username <> ''")
-    elif request.args.get("mapping") == "unmapped":
+    elif args.get("mapping") == "unmapped":
         where.append("o.username = ''")
     osc, osp = core.onu_scope("o")
     if osc:
         where.append(osc[5:])
         params += osp
+    swhere, sparams = [], []
+    if args.get("status") in dict(ONU_STATUS):
+        swhere.append("o.status = %s")
+        sparams.append(args["status"])
+    if args.get("alarm") in ALARM_SQL:
+        swhere.append(ALARM_SQL[args["alarm"]])
+    return where, params, swhere, sparams
+
+
+def onu_counts(where, params):
+    """Total / online / offline and the two alarms for what the filters select."""
     cond = (" WHERE " + " AND ".join(where)) if where else ""
-    total = q("SELECT COUNT(*) AS c FROM onus o" + cond, params, one=True)["c"]
+    r = q("SELECT COUNT(*) AS total, COALESCE(SUM(o.status = 'online'), 0) AS online, "
+          "COALESCE(SUM(%s), 0) AS los, COALESCE(SUM(%s), 0) AS dying_gasp" % (ALARM_SQL["los"], ALARM_SQL["dying_gasp"])
+          + _ONU_FROM + cond, params, one=True)
+    out = {k: int(r[k]) for k in ("total", "online", "los", "dying_gasp")}
+    out["offline"] = out["total"] - out["online"]
+    return out
+
+
+def _pon_choices(olt):
+    """PON ports the ONUs of this OLT (or of every OLT this person sees) are on, in natural order."""
+    sc, sp = core.onu_scope("o")
+    cond, params = ("o.olt_id = %s", [int(olt)]) if olt.isdigit() else ("1 = 1", [])
+    rows = q("SELECT DISTINCT o.pon_port FROM onus o WHERE " + cond + " AND o.pon_port <> ''" + sc + " LIMIT 500",
+             params + sp)
+    return sorted((r["pon_port"] for r in rows), key=lambda t: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", t)])
+
+
+def _onu_query(args):
+    where, params, swhere, sparams = onu_filters(args)
+    allw, allp = where + swhere, params + sparams
+    cond = (" WHERE " + " AND ".join(allw)) if allw else ""
+    total = q("SELECT COUNT(*) AS c" + _ONU_FROM + cond, allp, one=True)["c"]
+    return where, params, cond, allp, total
+
+
+@route("/onus", module="network")
+def onus():
+    where, params, cond, allp, total = _onu_query(request.args)
+    counts = onu_counts(where, params)
     pg = pager(total)
-    rows = q("SELECT o.*, d.name AS olt_name, s.id AS sid FROM onus o LEFT JOIN net_devices d ON d.id = o.olt_id "
-             "LEFT JOIN subscribers s ON s.username = o.username AND o.username <> ''" + cond +
-             " ORDER BY o.id DESC LIMIT %s OFFSET %s", params + [pg["per"], pg["offset"]])
+    rows = q("SELECT o.*, d.name AS olt_name, s.id AS sid, s.full_name AS cust_name" + _ONU_FROM + cond +
+             " ORDER BY o.id DESC LIMIT %s OFFSET %s", allp + [pg["per"], pg["offset"]])
+    now = datetime.now()
     for o in rows:
-        o["slot"], o["pon"], o["ont"] = position_of(o)
-        o["sig"] = signal_of(o["rx_dbm"])
+        onu_facts(o, now)
     match_onu_customers(rows)
     keep = {k: v for k, v in request.args.items() if k != "page"}
     return render_template("onus.html", rows=rows, pg=pg, keep=keep, statuses=ONU_STATUS, signals=SIGNALS,
-                           olts=_my_olts())
+                           olts=_my_olts(), counts=counts, alarms=ONU_ALARMS,
+                           pons=_pon_choices(request.args.get("olt", "")), duration=_dur)
+
+
+def _dur(seconds):
+    import oltcollect
+    return oltcollect.duration(seconds)
+
+
+ONU_JSON = ("id", "olt_id", "olt_name", "name", "serial", "mac", "username", "cust_name", "slot", "pon", "ont",
+            "pon_port", "status", "alarm", "down_cause", "rx_dbm", "tx_dbm", "temp_c", "uptime_s", "last_up_at",
+            "last_down_at", "last_seen")
+
+
+def _json_row(o):
+    out = {}
+    for k in ONU_JSON:
+        v = o.get(k)
+        out[k] = v.strftime("%Y-%m-%d %H:%M:%S") if isinstance(v, datetime) else (float(v) if k in ("rx_dbm", "tx_dbm", "temp_c") and v is not None else v)
+    return out
+
+
+@route("/api/onus", module="network")
+def api_onus():
+    """ONU list as JSON (same filters and access as the ONUs page: q, olt, pon, status, alarm, signal, mapping),
+    with the counters. Read-only; signed-in staff and sellers only. ?limit=1..500 (default 100), ?offset."""
+    limit = min(max(int(request.args.get("limit", "100")) if request.args.get("limit", "").isdigit() else 100, 1), 500)
+    offset = int(request.args.get("offset", "0")) if request.args.get("offset", "").isdigit() else 0
+    where, params, cond, allp, total = _onu_query(request.args)
+    rows = q("SELECT o.*, d.name AS olt_name, s.full_name AS cust_name" + _ONU_FROM + cond +
+             " ORDER BY o.id DESC LIMIT %s OFFSET %s", allp + [limit, offset])
+    now = datetime.now()
+    return jsonify(counts=onu_counts(where, params), total=total, limit=limit, offset=offset,
+                   onus=[_json_row(onu_facts(o, now)) for o in rows])
+
+
+@route("/api/onus/<int:oid>", module="network")
+def api_onu(oid):
+    """One ONU as JSON with its up / down events and optical history (?hours=1..168, default 24)."""
+    _own_onu(oid)
+    o = q("SELECT o.*, d.name AS olt_name, s.full_name AS cust_name" + _ONU_FROM + " WHERE o.id = %s", (oid,), one=True)
+    hours = min(max(int(request.args.get("hours", "24")) if request.args.get("hours", "").isdigit() else 24, 1), 168)
+    hist = q("SELECT ts, rx_dbm, tx_dbm, temp_c FROM onu_metrics WHERE onu_id = %s AND ts >= NOW() - INTERVAL %s HOUR "
+             "ORDER BY ts LIMIT 3000", (oid, hours))
+    ev = q("SELECT ts, kind, cause FROM onu_events WHERE onu_id = %s ORDER BY ts DESC LIMIT 100", (oid,))
+    f = lambda v: None if v is None else float(v)
+    return jsonify(onu=_json_row(onu_facts(o)),
+                   events=[{"ts": e["ts"].strftime("%Y-%m-%d %H:%M:%S"), "kind": e["kind"], "cause": e["cause"]} for e in ev],
+                   history=[{"ts": h["ts"].strftime("%Y-%m-%d %H:%M:%S"), "rx_dbm": f(h["rx_dbm"]), "tx_dbm": f(h["tx_dbm"]),
+                             "temp_c": f(h["temp_c"])} for h in hist])
 
 
 @route("/onus/<int:oid>", module="network")
 def onu_view(oid):
-    o = q("SELECT o.*, d.name AS olt_name, d.id AS olt_ref, s.id AS sid FROM onus o "
+    o = q("SELECT o.*, d.name AS olt_name, d.id AS olt_ref, s.id AS sid, s.full_name AS cust_name FROM onus o "
           "LEFT JOIN net_devices d ON d.id = o.olt_id "
           "LEFT JOIN subscribers s ON s.username = o.username AND o.username <> '' WHERE o.id = %s" + core.onu_scope("o")[0],
           [oid] + core.onu_scope("o")[1], one=True)
     if not o:
         abort(404)
-    o["slot"], o["pon"], o["ont"] = position_of(o)
-    o["sig"] = signal_of(o["rx_dbm"])
+    onu_facts(o)
+    events = q("SELECT ts, kind, cause FROM onu_events WHERE onu_id = %s ORDER BY ts DESC LIMIT 50", (oid,))
     full = "%s/%s:%s" % (o["slot"], o["pon"], o["ont"]) if o["ont"] else (o["pon_port"] or "")
     span = request.args.get("range", "24h")
     hours = {"1h": 1, "6h": 6, "24h": 24, "7d": 168}.get(span, 24)
@@ -496,7 +623,7 @@ def onu_view(oid):
              "rx": [num(h["rx_dbm"]) for h in hist], "tx": [num(h["tx_dbm"]) for h in hist],
              "temp": [num(h["temp_c"]) for h in hist]}
     return render_template("onu_view.html", o=o, full=full, chart=chart, span=span, statuses=ONU_STATUS,
-                           olts=_my_olts())
+                           olts=_my_olts(), events=events, causes=CAUSE_LABELS, duration=_dur)
 
 
 @route("/onus/<int:oid>/map", module="network", methods=["POST"])
@@ -535,6 +662,8 @@ def onu_save():
 @route("/onus/<int:oid>/delete", module="network", methods=["POST"])
 def onu_delete(oid):
     _own_onu(oid)
+    x("DELETE FROM onu_metrics WHERE onu_id = %s", (oid,))
+    x("DELETE FROM onu_events WHERE onu_id = %s", (oid,))
     x("DELETE FROM onus WHERE id = %s", (oid,))
     audit("onu_deleted", "#%d" % oid)
     commit()

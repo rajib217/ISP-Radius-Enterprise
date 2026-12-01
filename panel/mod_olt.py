@@ -8,7 +8,10 @@ from flask import abort, g, flash, redirect, render_template, request, url_for
 
 import core
 import db
+import oltcollect
+import oltprofiles
 import oltsync
+import pontraffic
 import snmplib
 from core import audit, commit, get_db, insert, q, route, x
 from mod_network import _is_ip
@@ -18,9 +21,6 @@ log = logging.getLogger(__name__)
 PON_TYPES = ["EPON", "GPON", "XGS-PON", "XG-PON"]
 OID_RE = re.compile(r"^\d+(\.\d+){3,}$")
 COMMUNITY_RE = re.compile(r"^[\x21-\x7e]{1,64}$")
-SNMP_COLS = ("vendor", "model", "pon_type", "version", "community", "port", "timeout", "retries", "auto_poll",
-             "if_regex", "oid_status", "oid_name", "oid_serial", "oid_rx", "oid_mac", "status_map", "rx_div", "oid_tx", "oid_temp", "temp_div", "oid_volt", "oid_curr", "oid_dist",
-             "volt_div", "curr_div")
 
 
 def _row(did):
@@ -32,19 +32,14 @@ def _row(did):
 
 def _cfg(d):
     """SNMP settings with defaults for an OLT that has none saved yet."""
-    base = {"vendor": "other", "model": "", "pon_type": "EPON", "version": "v2c", "community": "public",
-            "port": 161, "timeout": 5, "retries": 3, "auto_poll": 1, "if_regex": "", "oid_status": "",
-            "oid_name": "", "oid_serial": "", "oid_rx": "", "oid_mac": "", "status_map": "", "rx_div": 1, "oid_tx": "", "oid_temp": "", "temp_div": 1, "oid_volt": "", "oid_curr": "",
-            "oid_dist": "", "volt_div": 1, "curr_div": 1}
-    base.update({k: d[k] for k in SNMP_COLS if d.get(k) not in (None,)})
-    return base
+    return oltsync.cfg_of(d)
 
 
 @route("/olts", module="network")
 def olts():
     sc, sp = core.olt_scope("d")
     rows = q("SELECT d.id, d.name, d.ip, d.location, d.last_status, d.last_checked, n.shortname AS router, "
-             "s.vendor, s.model, s.pon_type, s.auto_poll, s.last_poll, s.last_ok, s.last_msg, "
+             "s.vendor, s.model, s.pon_type, s.auto_poll, s.last_poll, s.last_ok, s.last_msg, s.down_since, "
              "(SELECT COUNT(*) FROM onus o WHERE o.olt_id = d.id) AS total, "
              "(SELECT COUNT(*) FROM onus o WHERE o.olt_id = d.id AND o.status = 'online') AS online, "
              "(SELECT COUNT(*) FROM onus o WHERE o.olt_id = d.id AND o.status = 'los') AS los, "
@@ -58,7 +53,12 @@ def olts():
 
 def _form(d):
     cfg = _cfg(d) if d else _cfg({})
-    return render_template("olt_form.html", d=d or {}, c=cfg, vendors=oltsync.VENDORS, pon_types=PON_TYPES,
+    # the page only learns whether a secret is saved, never its value (a new OLT suggests "public")
+    saved = {k: bool(d and d.get("device_id")) and bool(cfg[k]) for k in oltsync.SECRETS}
+    for k in oltsync.SECRETS:
+        cfg[k] = "" if d else ("public" if k == "community" else "")
+    return render_template("olt_form.html", d=d or {}, c=cfg, v3_saved=saved, v3_levels=snmplib.LEVELS,
+                           v3_auths=list(snmplib.AUTH), v3_privs=snmplib.PRIV, vendors=oltsync.VENDORS, pon_types=PON_TYPES,
                            presets=oltsync.PRESETS, routers=[] if core.my_downline() is not None else q("SELECT id, shortname FROM nas ORDER BY shortname"),
                            default_regex=oltsync.DEFAULT_REGEX)
 
@@ -71,6 +71,27 @@ def olt_new():
 @route("/olts/<int:did>/edit", module="network")
 def olt_edit(did):
     return _form(_row(did))
+
+
+def _v3_form(f, saved, version):
+    """SNMPv3 settings from the form. A key left empty keeps the saved one (keys are never sent back to the page).
+    Checked only when the OLT uses v3, so a v2c OLT can keep half-filled v3 fields."""
+    old = saved or {}
+    v3 = {"user": f.get("v3_user", "").strip()[:32],
+          "level": f.get("v3_level") if f.get("v3_level") in snmplib.LEVELS else "authPriv",
+          "auth": f.get("v3_auth") if f.get("v3_auth") in snmplib.AUTH else "SHA",
+          "priv": f.get("v3_priv") if f.get("v3_priv") in snmplib.PRIV else "AES"}
+    for k in ("auth_key", "priv_key"):
+        typed = f.get("v3_" + k, "")
+        if f.get("v3_clear_" + k) == "1":
+            v3[k] = ""
+        else:
+            v3[k] = typed if typed else old.get("v3_" + k, "")
+        if len(v3[k]) > 64:
+            raise snmplib.SnmpError("SNMPv3 keys can be at most 64 characters.")
+    if version == "v3":
+        snmplib.check_v3(v3)
+    return v3
 
 
 @route("/olts/save", module="network", methods=["POST"])
@@ -90,15 +111,24 @@ def olt_save():
         pon = f.get("pon_type") if f.get("pon_type") in PON_TYPES else ""
         if not pon:
             raise ValueError("Select the PON type.")
-        version = f.get("version") if f.get("version") in ("v1", "v2c") else "v2c"
+        if not _ip_ok(ip):
+            raise ValueError("That address cannot be an OLT (loopback, multicast, broadcast or 0.0.0.0).")
+        version = f.get("version") if f.get("version") in ("v1", "v2c", "v3") else "v2c"
+        saved = oltsync.cfg_of(_row(did)) if did else {}
         community = f.get("community", "").strip()
-        if not COMMUNITY_RE.match(community):
+        if community and not COMMUNITY_RE.match(community):
+            raise ValueError("The SNMP community cannot have spaces.")
+        if not community and f.get("clear_community") != "1":
+            community = saved.get("community", "")
+        if version != "v3" and not COMMUNITY_RE.match(community):
             raise ValueError("Enter the SNMP community (no spaces).")
+        v3 = _v3_form(f, saved, version)
         port, timeout, retries = int(f.get("port") or 161), int(f.get("timeout") or 5), int(f.get("retries") or 3)
         if not (1 <= port <= 65535 and 1 <= timeout <= 30 and 0 <= retries <= 10):
             raise ValueError("Check the SNMP port (1-65535), timeout (1-30 s) and retries (0-10).")
         oids = {}
-        for k in ("oid_status", "oid_name", "oid_serial", "oid_rx", "oid_tx", "oid_temp", "oid_volt", "oid_curr", "oid_dist", "oid_mac"):
+        for k in ("oid_status", "oid_name", "oid_serial", "oid_rx", "oid_tx", "oid_temp", "oid_volt", "oid_curr", "oid_dist", "oid_mac",
+                  "oid_cpu", "oid_mem", "oid_olt_temp"):
             v = f.get(k, "").strip().strip(".")
             if v and not OID_RE.match(v):
                 raise ValueError("%s is not a valid OID (numbers separated by dots)." % v)
@@ -113,6 +143,9 @@ def olt_save():
         temp_div = max(int(f.get("temp_div") or 1), 1)
         volt_div = max(int(f.get("volt_div") or 1), 1)
         curr_div = max(int(f.get("curr_div") or 1), 1)
+    except snmplib.SnmpError as exc:
+        flash(str(exc), "error")
+        return redirect(back)
     except re.error:
         flash("The ONU interface pattern is not a valid regular expression.", "error")
         return redirect(back)
@@ -139,10 +172,14 @@ def olt_save():
       "oid_serial=VALUES(oid_serial), oid_rx=VALUES(oid_rx), oid_mac=VALUES(oid_mac), status_map=VALUES(status_map), "
       "rx_div=VALUES(rx_div), oid_tx=VALUES(oid_tx), oid_temp=VALUES(oid_temp), temp_div=VALUES(temp_div), oid_volt=VALUES(oid_volt), oid_curr=VALUES(oid_curr), "
       "oid_dist=VALUES(oid_dist), volt_div=VALUES(volt_div), curr_div=VALUES(curr_div)",
-      (did, vendor, f.get("model", "").strip()[:64], pon, version, community, port, timeout, retries,
+      (did, vendor, f.get("model", "").strip()[:64], pon, version, db.encrypt_value(community), port, timeout, retries,
        1 if f.get("auto_poll") == "1" else 0, rx_regex, oids["oid_status"], oids["oid_name"], oids["oid_serial"],
        oids["oid_rx"], oids["oid_mac"], smap, rx_div, oids["oid_tx"], oids["oid_temp"], temp_div, oids["oid_volt"], oids["oid_curr"], oids["oid_dist"],
        volt_div, curr_div))
+    x("UPDATE olt_snmp SET v3_user = %s, v3_level = %s, v3_auth = %s, v3_auth_key = %s, v3_priv = %s, v3_priv_key = %s, "
+      "oid_cpu = %s, oid_mem = %s, oid_olt_temp = %s WHERE device_id = %s",
+      (v3["user"], v3["level"], v3["auth"], db.encrypt_value(v3["auth_key"]), v3["priv"],
+       db.encrypt_value(v3["priv_key"]), oids["oid_cpu"], oids["oid_mem"], oids["oid_olt_temp"], did))
     audit("olt_saved", name)
     commit()
     flash("OLT saved. Use Sync ONUs to read its ONU list.", "success")
@@ -154,8 +191,14 @@ def drop_olt(did):
     Returns how many ONUs went. The caller commits."""
     n = q("SELECT COUNT(*) AS n FROM onus WHERE olt_id = %s", (did,), one=True)["n"]
     x("DELETE m FROM onu_metrics m JOIN onus o ON o.id = m.onu_id WHERE o.olt_id = %s", (did,))
+    x("DELETE e FROM onu_events e JOIN onus o ON o.id = e.onu_id WHERE o.olt_id = %s", (did,))
     x("DELETE FROM onus WHERE olt_id = %s", (did,))
     x("DELETE FROM olt_snmp WHERE device_id = %s", (did,))
+    for t in ("pon_traffic", "pon_traffic_5m", "pon_traffic_1h"):
+        x("DELETE t FROM %s t JOIN olt_pon_ports p ON p.id = t.pon_id WHERE p.olt_id = %%s" % t, (did,))
+    x("DELETE FROM olt_pon_ports WHERE olt_id = %s", (did,))
+    x("DELETE FROM olt_events WHERE olt_id = %s", (did,))
+    x("DELETE FROM olt_alarms WHERE olt_id = %s", (did,))
     x("DELETE FROM net_devices WHERE id = %s", (did,))
     return n
 
@@ -232,18 +275,63 @@ def olt_sync_all():
 @route("/olts/<int:did>/test", module="network", methods=["POST"])
 def olt_test(did):
     d = _row(did)
+    res = oltcollect.collect(d, _cfg(d), pons=False)
+    if not res["ok"]:
+        flash("SNMP test failed: %s" % res["error"], "error")
+    else:
+        s, h = res["system"], res["health"]
+        parts = ["up %s" % oltcollect.duration(s["uptime_s"])] if s["uptime_s"] is not None else []
+        for k, label, unit in (("cpu", "CPU", "%"), ("mem", "memory", "%"), ("temp", "temperature", " °C")):
+            if h.get(k) is not None:
+                parts.append("%s %g%s" % (label, h[k], unit))
+        flash("SNMP works. %s - %s%s." % (s["name"] or d["name"], s["descr"][:120],
+                                          " (%s)" % ", ".join(parts) if parts else ""), "success")
+        for w in res["warnings"]:
+            flash(w, "warn")
+    return redirect(core.safe_next(request.form.get("next")) or url_for("olts"))
+
+
+def _ip_ok(ip):
+    """An OLT must be a unicast host address the panel would really poll."""
+    import ipaddress
+    a = ipaddress.IPv4Address(ip)
+    return not (a.is_loopback or a.is_multicast or a.is_unspecified or a == ipaddress.IPv4Address("255.255.255.255"))
+
+
+@route("/olts/<int:did>", module="network")
+def olt_view(did):
+    """One OLT: system information, health, PON ports and when it stopped / started answering."""
+    d = _row(did)
+    pons = sorted(q("SELECT * FROM olt_pon_ports WHERE olt_id = %s", (did,)), key=lambda r: oltcollect._nat(r["name"]))
+    events = q("SELECT * FROM olt_events WHERE olt_id = %s ORDER BY ts DESC LIMIT 20", (did,))
+    onus = q("SELECT COUNT(*) AS total, SUM(status = 'online') AS online FROM onus WHERE olt_id = %s", (did,), one=True)
+    prof = oltprofiles.for_olt(d.get("vendor"), d.get("pon_type"))
     c = _cfg(d)
-    cl = oltsync.client(d, c)
-    try:
-        descr, name, up = cl.get("1.3.6.1.2.1.1.1.0"), cl.get("1.3.6.1.2.1.1.5.0"), cl.get("1.3.6.1.2.1.1.3.0")
-        days = (up or 0) // 8640000
-        flash("SNMP works. %s - %s (up %d days)." % (snmplib.text(name) or d["name"], snmplib.text(descr)[:120], days),
-              "success")
-    except snmplib.SnmpError as exc:
-        flash("SNMP test failed: %s" % exc, "error")
-    finally:
-        cl.close()
-    return redirect(url_for("olts"))
+    support = {k: bool(c.get(oltcollect.OVERRIDE[k]) or prof.get(k)) for k in ("cpu", "mem", "temp")}
+    return render_template("olt_view.html", d=d, pons=pons, events=events, onus=onus, support=support,
+                           vendors=dict(oltsync.VENDORS), seen=oltprofiles.vendor_of(d.get("sys_object")),
+                           vendor_names=oltprofiles.VENDOR_NAMES, duration=oltcollect.duration,
+                           fmt_bps=pontraffic.fmt_bps)
+
+
+@route("/olts/<int:did>/collect", module="network", methods=["POST"])
+def olt_collect(did):
+    """Read system information, health and PON ports now (the same read the 5-minute job does)."""
+    d = _row(did)
+    if not d.get("device_id"):
+        flash("Save the SNMP settings of this OLT first.", "error")
+        return redirect(url_for("olt_edit", did=did))
+    res = oltcollect.collect(d, _cfg(d))
+    with get_db().cursor() as cur:
+        oltcollect.save(cur, did, res)
+    commit()
+    if res["ok"]:
+        flash("%s: read %d PON port(s)." % (d["name"], len(res["pons"] or [])), "success")
+        for w in res["warnings"]:
+            flash(w, "warn")
+    else:
+        flash("%s does not answer: %s" % (d["name"], res["error"]), "error")
+    return redirect(url_for("olt_view", did=did))
 
 
 @route("/olts/<int:did>/walk", module="network")
