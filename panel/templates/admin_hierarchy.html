@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Fix hierarchy{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Fix hierarchy</h1><p class="sub"><a href="{{ url_for('admins') }}">Users</a> &middot; Admin &rsaquo; Reseller &rsaquo; Sub-reseller &rsaquo; Retailer</p></div></div>
+<section class="panel">
+  <div class="panel-head"><h2>{{ icon('users') }}Users in the wrong place</h2></div>
+  {% if rows %}
+  <form method="post" action="{{ url_for('admin_hierarchy') }}">
+    {{ csrf_input() }}
+    <div class="panel-body"><p class="muted" style="margin:0">A reseller is always directly under the administrator, a sub-reseller under a reseller, a retailer under a sub-reseller. The suggestion is the nearest right person above them now. Their customers, balance and the users below them move with them; package prices then follow the new parent, as with Edit.</p></div>
+    <div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>User</th><th>Role</th><th>Now</th><th>Users below</th><th>Move to</th></tr></thead>
+      <tbody>{% for r in rows %}<tr>
+        <td><input type="hidden" name="uid" value="{{ r.id }}"><a href="{{ url_for('admin_view', aid=r.id) }}"><b>{{ r.username }}</b></a>{% if r.full_name and r.full_name != r.username %}<small class="muted" style="display:block">{{ r.full_name }}</small>{% endif %}</td>
+        <td>{{ r.role_label }}</td>
+        <td><span class="pill warn">{{ r.problem }}</span></td>
+        <td>{{ r.below }}</td>
+        <td>{% if not r.need %}<select name="parent_{{ r.id }}" aria-label="Move {{ r.username }} to"><option value="0" selected>Directly under the administrator</option><option value="">Leave as it is</option></select>
+          {% else %}<select name="parent_{{ r.id }}" aria-label="Move {{ r.username }} to"><option value="">{{ 'Leave as it is' if r.options else 'No ' ~ r.need ~ ' to choose: change the role with Edit' }}</option>{% for p in r.options %}<option value="{{ p.id }}" {{ 'selected' if p.id == r.suggest }}>{{ p.username }}{% if p.id == r.suggest %} (suggested){% endif %}</option>{% endfor %}</select>{% endif %}</td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+    <div class="form-foot"><a class="btn" href="{{ url_for('admins') }}">Cancel</a><button class="btn primary" type="submit">{{ icon('check') }}Move the chosen users</button></div>
+  </form>
+  {% else %}
+  <div class="empty"><h3>Everyone is in the right place</h3><p>Every reseller is under the administrator, every sub-reseller under a reseller and every retailer under a sub-reseller.</p></div>
+  {% endif %}
+</section>
+{% endblock %}

@@ -27,7 +27,7 @@ STRUCTURE = [
     _g("mystmt", "Monthly Statement", "file", endpoint="statements", match=["statements"], sellers=True, fn="prof.module"),
     _g("users", "Users", "users", office=True, items=[
         _i("Roles", "roles", ["roles", "role_permissions"], fn="usr.role_module"),
-        _i("Users", "admins", ["admins", "admin_save", "admin_toggle", "admin_delete", "admin_view", "admin_packages"], none_of=["group"], fn="usr.module"),
+        _i("Users", "admins", ["admins", "admin_save", "admin_toggle", "admin_delete", "admin_view", "admin_packages", "admin_hierarchy"], none_of=["group"], fn="usr.module"),
         _i("Staffs", "admins", args={"group": "staff"}, fn="usr.module"),
         _i("Resellers", "admins", args={"group": "reseller"}, tier="reseller", fn="usr.module"),
         _i("Sub-resellers", "admins", args={"group": "subreseller"}, tier="subreseller", fn="usr.module"),

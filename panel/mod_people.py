@@ -274,6 +274,98 @@ def _room_under(parent_id, skip_id=0):
 
 
 CHILD_ROLE = {"reseller": "subreseller", "subreseller": "retailer"}
+# the one chain: Admin > Reseller > Sub-reseller > Retailer. A reseller is always directly under the admin (no parent).
+PARENT_ROLE = {"reseller": None, "subreseller": "reseller", "retailer": "subreseller"}
+
+
+def _people():
+    return {r["id"]: r for r in q("SELECT id, username, full_name, role, parent_id, max_children FROM panel_admins")}
+
+
+def _below_ids(uid, everyone):
+    """Everyone under this user, any depth."""
+    kids = {}
+    for r in everyone.values():
+        kids.setdefault(r["parent_id"], []).append(r["id"])
+    out, todo = set(), [uid]
+    while todo:
+        for k in kids.get(todo.pop(), []):
+            if k not in out:
+                out.add(k)
+                todo.append(k)
+    return out
+
+
+def chain_problem(uid, role, parent_id, everyone=None):
+    """Why this seller cannot sit under this parent (None = fine). Reseller: top level only; sub-reseller: under a
+    reseller; retailer: under a sub-reseller."""
+    if role not in PARENT_ROLE:
+        return None
+    everyone = everyone if everyone is not None else _people()
+    need = PARENT_ROLE[role]
+    label = core.tier_name(role)
+    if need is None:
+        return None if not parent_id else "A %s is always directly under the administrator." % label.lower()
+    p = everyone.get(parent_id)
+    if not p or p["role"] != need:
+        return "A %s must belong to a %s (Belongs to)." % (label.lower(), core.tier_name(need).lower())
+    if uid and (parent_id == uid or parent_id in _below_ids(uid, everyone)):
+        return "%s is below this user, so this user cannot belong to them." % p["username"]
+    return None
+
+
+def kids_problem(uid, role, everyone=None):
+    """Sellers directly below this user who would no longer fit if the user had this role (None = fine)."""
+    everyone = everyone if everyone is not None else _people()
+    fits = CHILD_ROLE.get(role)
+    wrong = [r for r in everyone.values() if r["parent_id"] == uid and r["role"] in core.SELLER_ROLES and r["role"] != fits]
+    if not wrong:
+        return None
+    return "%d %s below this user (%s) cannot stay under a %s. Move them first." % (
+        len(wrong), "user" if len(wrong) == 1 else "users", ", ".join(r["username"] for r in wrong[:3]),
+        dict(core.role_list()).get(role, role).lower())
+
+
+def package_gap(uid, parent_id):
+    """Packages this user sells that the new parent does not have (they would lose them on the move)."""
+    if not parent_id:
+        return []
+    return [r["label"] for r in q(
+        "SELECT p.label FROM user_plans up JOIN plans p ON p.id = up.plan_id WHERE up.user_id = %s AND NOT EXISTS "
+        "(SELECT 1 FROM user_plans pp WHERE pp.user_id = %s AND pp.plan_id = up.plan_id AND pp.price IS NOT NULL) "
+        "ORDER BY p.label", (uid, parent_id))]
+
+
+def misplaced(everyone=None):
+    """Resellers / sub-resellers / retailers not in the Admin > Reseller > Sub-reseller > Retailer chain, each with
+    the problem and a suggested parent: top level for a reseller, else the nearest right one above them (or None)."""
+    everyone = everyone if everyone is not None else _people()
+    labels = dict(core.role_list())
+    order = ["reseller", "subreseller", "retailer"]
+    out = []
+    for r in sorted((v for v in everyone.values() if v["role"] in PARENT_ROLE),
+                    key=lambda v: (order.index(v["role"]), v["username"])):
+        need, p = PARENT_ROLE[r["role"]], everyone.get(r["parent_id"])
+        if need is None and not r["parent_id"]:
+            continue
+        if need and p and p["role"] == need:
+            continue
+        suggest = 0 if need is None else None
+        seen, node = {r["id"]}, p
+        while need and node and node["id"] not in seen:
+            seen.add(node["id"])
+            if node["role"] == need:
+                suggest = node["id"]
+                break
+            node = everyone.get(node["parent_id"])
+        if p:
+            why = "under %s (%s)" % (p["username"], labels.get(p["role"], p["role"]))
+        elif r["parent_id"]:
+            why = "belongs to a user that no longer exists"
+        else:
+            why = "directly under the administrator"
+        out.append(dict(r, problem=why, suggest=suggest, need=need, role_label=labels.get(r["role"], r["role"])))
+    return out
 
 
 def _my_child(aid):
@@ -597,6 +689,7 @@ def admins():
                            role_opts=[r for r in core.role_list() if r[0] not in off and _within_mine(r[0])], depts=depts, zones=zones, plans=plans,
                            group=group, gtitle=gtitle, ghelp=ghelp, sellers=sellers, total_plans=total_plans,
                            flt_role=flt_role, flt_status=flt_status,
+                           misplaced_n=len(misplaced()) if g.me["role"] == "admin" else 0,
                            all_users=[u for u in everyone.values() if _reach(u)],
                            default_role={"staff": "support", "reseller": "reseller", "subreseller": "subreseller",
                                          "retailer": "retailer"}.get(group, "support"))
@@ -966,8 +1059,19 @@ def admin_save():
         return None
     dept, zone = ref("department_id", "departments"), ref("zone_id", "zones")
     parent = ref("parent_id", "panel_admins") if role in core.SELLER_ROLES else None
-    if parent and parent == aid:
-        parent = None
+    if role == "reseller":
+        parent = None                             # a reseller is always directly under the administrator
+    everyone = _people()
+    bad = chain_problem(aid, role, parent, everyone) or (kids_problem(aid, role, everyone) if aid else None)
+    if bad:
+        flash("Not saved. " + bad, "error")
+        return redirect(core.safe_next(request.form.get("next")) or url_for("admins"))
+    moved = bool(aid and role in core.SELLER_ROLES and parent != (row0 or {}).get("parent_id"))
+    gap = package_gap(aid, parent) if moved else []
+    if gap:
+        flash("Not saved. %s does not have %s, which this user sells. Give the package to %s first, or take it from "
+              "this user." % (everyone[parent]["username"], ", ".join(gap[:3]), everyone[parent]["username"]), "error")
+        return redirect(core.safe_next(request.form.get("next")) or url_for("admins"))
     cap, cap_ok = _limit_in(f.get("max_children"))
     if not cap_ok:
         flash("The user limit must be a whole number (leave it empty for no limit).", "error")
@@ -1019,6 +1123,8 @@ def admin_save():
             x("UPDATE panel_admins SET max_subs = %s WHERE id = %s", (subs_cap if role in core.SELLER_ROLES else None, aid))
     if role == "admin":
         x("DELETE FROM user_plans WHERE user_id = %s", (aid,))
+    elif moved:
+        resync_after_change([aid])                # prices follow the new parent, and everyone below follows
     commit()
     flash("Saved.", "success")
     return redirect(core.safe_next(request.form.get("next")) or url_for("admins"))
@@ -1039,9 +1145,12 @@ def admin_role():
         flash("%s is switched off in Settings > Partner Management." % core.tier_name(role), "error")
     elif row["id"] == g.me["id"] and role != "admin":
         flash("You cannot remove your own administrator role.", "error")
+    elif kids_problem(row["id"], role) or (role != "reseller" and chain_problem(row["id"], role, row["parent_id"])):
+        flash("Not changed. %s" % (kids_problem(row["id"], role) or chain_problem(row["id"], role, row["parent_id"])
+                                   + " Use Edit to change the role and Belongs to together."), "error")
     else:
         x("UPDATE panel_admins SET role = %s WHERE id = %s", (role, row["id"]))
-        if role not in core.SELLER_ROLES:
+        if role not in core.SELLER_ROLES or role == "reseller":
             x("UPDATE panel_admins SET parent_id = NULL WHERE id = %s", (row["id"],))
         audit("admin_role_changed", row["username"], "%s -> %s" % (row["role"], role))
         commit()
@@ -1215,8 +1324,13 @@ def switch_back():
 def admin_delete(aid):
     row = q("SELECT * FROM panel_admins WHERE id = %s", (aid,), one=True) or abort(404)
     _reach_or_403(row)
+    sellers_below = q("SELECT COUNT(*) AS n FROM panel_admins WHERE parent_id = %s AND role IN ('reseller', 'subreseller', "
+                      "'retailer')", (aid,), one=True)["n"]
     if aid == g.me["id"]:
         flash("You cannot delete your own account.", "error")
+    elif sellers_below:
+        flash("%s cannot be deleted: %d user%s below them would be left without a parent. Move them first, or disable "
+              "the account instead." % (row["username"], sellers_below, "" if sellers_below == 1 else "s"), "error")
     else:
         x("DELETE FROM user_plans WHERE user_id = %s", (aid,))
         x("UPDATE tickets SET assigned_to = NULL WHERE assigned_to = %s", (aid,))
@@ -1225,6 +1339,53 @@ def admin_delete(aid):
         commit()
         flash("%s was deleted." % row["username"], "success")
     return redirect(core.safe_next(request.form.get("next")) or url_for("admins"))
+
+
+@route("/admins/hierarchy", methods=["GET", "POST"])
+@admin_required
+def admin_hierarchy():
+    """Users > Fix hierarchy: resellers / sub-resellers / retailers outside the Admin > Reseller > Sub-reseller >
+    Retailer chain, with a suggested parent each. Saving moves the chosen ones (checked one by one, like Edit)."""
+    if request.method == "POST":
+        done, skipped = [], []
+        for uid in [int(i) for i in request.form.getlist("uid") if i.isdigit()][:500]:
+            everyone = _people()
+            r = everyone.get(uid)
+            choice = request.form.get("parent_%d" % uid, "")
+            if not r or r["role"] not in PARENT_ROLE or choice == "":
+                continue
+            parent = int(choice) if choice.isdigit() and int(choice) else None
+            why = chain_problem(uid, r["role"], parent, everyone)
+            if not why and parent and parent != r["parent_id"]:
+                why = _room_under(parent, skip_id=uid)
+            gap = package_gap(uid, parent) if not why else []
+            if gap:
+                why = "%s does not have %s. Give the package to %s first." % (
+                    everyone[parent]["username"], ", ".join(gap[:3]), everyone[parent]["username"])
+            if why:
+                skipped.append("%s: %s" % (r["username"], why))
+                continue
+            x("UPDATE panel_admins SET parent_id = %s WHERE id = %s", (parent, uid))
+            resync_after_change([uid])
+            audit("admin_parent_fixed", r["username"], "-> %s" % (everyone[parent]["username"] if parent else "top level"))
+            done.append(r["username"])
+        commit()
+        if done:
+            flash("Moved %d user%s: %s." % (len(done), "" if len(done) == 1 else "s", ", ".join(done[:10])), "success")
+        for s in skipped[:10]:
+            flash("Not moved. " + s, "error")
+        if not done and not skipped:
+            flash("Choose where each user belongs first.", "warn")
+        return redirect(url_for("admin_hierarchy"))
+    everyone = _people()
+    rows = misplaced(everyone)
+    choices = {role: sorted((p for p in everyone.values() if p["role"] == role), key=lambda p: p["username"])
+               for role in ("reseller", "subreseller")}
+    for r in rows:
+        below = _below_ids(r["id"], everyone)
+        r["options"] = [p for p in choices.get(r["need"], []) if p["id"] not in below] if r["need"] else []
+        r["below"] = len(below)
+    return render_template("admin_hierarchy.html", rows=rows, everyone=everyone)
 
 
 # ===================================================================== Roles and permissions

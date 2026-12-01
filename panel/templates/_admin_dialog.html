@@ -22,7 +22,7 @@
         <div class="field"><label class="lbl" for="a-prov">Province</label><input id="a-prov" name="province" maxlength="64" placeholder="Select A Province"></div>
         <div class="field"><label class="lbl" for="a-city">City</label><input id="a-city" name="city" maxlength="64" placeholder="Select A City"></div>
         <div class="field"><label class="lbl" for="a-addr">Address</label><input id="a-addr" name="address" maxlength="255" placeholder="Enter Address"></div>
-        <div class="field"><label class="lbl" for="a-parent">Belongs to (resellers only)</label><select id="a-parent" name="parent_id"><option value="">Nobody (top level)</option>{% for s in sellers %}<option value="{{ s.id }}">{{ s.username }} ({{ s.role }})</option>{% endfor %}</select><div class="help">A sub-reseller or retailer sees only their own customers. Their reseller sees them too.</div></div>
+        <div class="field"><label class="lbl" for="a-parent">Belongs to (sub-resellers and retailers)</label><select id="a-parent" name="parent_id"><option value="">Nobody (directly under the administrator)</option>{% for s in sellers %}<option value="{{ s.id }}" data-role="{{ s.role }}">{{ s.username }} ({{ s.role }})</option>{% endfor %}</select><div class="help">Admin &rsaquo; Reseller &rsaquo; Sub-reseller &rsaquo; Retailer: a sub-reseller belongs to a reseller, a retailer to a sub-reseller. A reseller is always directly under the administrator.</div></div>
         <div class="field"><label class="lbl" for="a-cap">User limit (resellers and sub-resellers)</label><input id="a-cap" name="max_children" type="number" min="0" max="100000" placeholder="No limit"><div class="help">The most people that can sit directly below this user. Empty means no limit.</div></div>
         {% if can_fn('usr.sublimit') %}<div class="field"><label class="lbl" for="a-subs">Subscriber limit (resellers, sub-resellers, retailers)</label><input id="a-subs" name="max_subs" type="number" min="0" max="1000000" placeholder="No limit"><div class="help">The most customers this user may have (new ones and ones transferred to them). Empty means no limit.</div></div>{% endif %}
         <div class="field"><label class="lbl" for="a-dept">Department</label><select id="a-dept" name="department_id"><option value="">None</option>{% for d in depts %}<option value="{{ d.id }}">{{ d.name }}</option>{% endfor %}</select></div>
@@ -31,9 +31,13 @@
     </div>
     <script>
     (function(){var dlg=document.getElementById("admin-dlg");if(!dlg)return;var type=dlg.querySelector("#a-type"),role=dlg.querySelector("#a-role"),idf=dlg.querySelector("[name=id]");
-    function filter(){Array.prototype.forEach.call(role.options,function(o){if(!o.value)return;var ok=!type.value||o.dataset.type===type.value;o.hidden=!ok;o.disabled=!ok;});}
+    var par=dlg.querySelector("#a-parent"),NEED={subreseller:"reseller",retailer:"subreseller"};
+    function parents(){if(!par)return;var need=NEED[role.value]||"";par.disabled=!need;
+      Array.prototype.forEach.call(par.options,function(o){var ok=o.value?o.dataset.role===need:!need;o.hidden=!ok;o.disabled=!ok;});
+      var cur=par.options[par.selectedIndex];if(!cur||cur.disabled)par.value="";}
+    function filter(){Array.prototype.forEach.call(role.options,function(o){if(!o.value)return;var ok=!type.value||o.dataset.type===type.value;o.hidden=!ok;o.disabled=!ok;});parents();}
     type.addEventListener("change",function(){filter();var cur=role.options[role.selectedIndex];if(!cur||cur.disabled||!cur.value){role.value="";var first=Array.prototype.find.call(role.options,function(o){return o.value&&!o.disabled;});if(first&&type.value)role.value=first.value;}});
-    role.addEventListener("change",function(){var o=role.options[role.selectedIndex];if(o&&o.dataset.type){type.value=o.dataset.type;filter();}});
+    role.addEventListener("change",function(){var o=role.options[role.selectedIndex];if(o&&o.dataset.type){type.value=o.dataset.type;filter();}else parents();});
     dlg.addEventListener("opened",function(){var isNew=!idf.value;
       if(isNew){type.value="";role.value="";["is_active","sms_on","email_on"].forEach(function(n){dlg.querySelector("[name="+n+"]").checked=true;});
         var pre=dlg.dataset.preRole;}

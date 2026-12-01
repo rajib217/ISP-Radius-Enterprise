@@ -1745,6 +1745,114 @@ def check_rules(flask_app, ids):
         adm.post("/olts/%d/delete" % _d, data={"_csrf": "ci"})
     check(not run_q("SELECT 1 FROM olt_alarms WHERE olt_id IN (%s, %s)", (_aa, _ab)), "deleting an OLT removes its alarms")
 
+    # ---- Hierarchy: Admin > Reseller > Sub-reseller > Retailer only; the admin form refuses anything else, and
+    # Users > Fix hierarchy lists the ones in the wrong place with the nearest right parent and moves them
+    import mod_people
+
+    def _misplaced():
+        with flask_app.test_request_context("/"):
+            return mod_people.misplaced()
+
+    def _hu(name, role, parent=None):
+        run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id) VALUES (%s, %s, 'x', %s, %s)",
+            (name, name, role, parent))
+        return one("SELECT id FROM panel_admins WHERE username = %s", (name,))["id"]
+    _hr1 = _hu("ci_h_r1", "reseller")
+    _hr2 = _hu("ci_h_r2", "reseller", _hr1)               # wrong: a reseller under a reseller
+    _hs1 = _hu("ci_h_s1", "subreseller", _hr1)
+    _hs2 = _hu("ci_h_s2", "subreseller")                  # wrong: a sub-reseller with nobody above
+    _ht1 = _hu("ci_h_t1", "retailer", _hr1)               # wrong: a retailer under a reseller, no sub-reseller above
+    _ht3 = _hu("ci_h_t3", "retailer", _hs1)
+    _ht2 = _hu("ci_h_t2", "retailer", _ht3)               # wrong: a retailer under a retailer, sub-reseller s1 above
+    _mp = {r["username"]: r for r in _misplaced() if r["username"].startswith("ci_h_")}
+    check(sorted(_mp) == ["ci_h_r2", "ci_h_s2", "ci_h_t1", "ci_h_t2"] and _mp["ci_h_r2"]["suggest"] == 0
+          and _mp["ci_h_t2"]["suggest"] == _hs1 and _mp["ci_h_t1"]["suggest"] is None and _mp["ci_h_s2"]["suggest"] is None,
+          "the wrong places are found, each with the nearest right parent above %r" % ({k: v["suggest"] for k, v in _mp.items()},))
+    _hp = adm.get("/admins/hierarchy").get_data(as_text=True)
+    _ul = adm.get("/admins").get_data(as_text=True)
+    check("ci_h_t2" in _hp and "(suggested)" in _hp
+          and "in the wrong place: fix" in _ul, "the fix page lists them and the Users page points to it")
+    _hn = {"_csrf": "ci", "full_name": "CI Chain", "email": "ci-chain@example.com", "identity": "445566",
+           "password": "secret1234", "is_active": "1"}
+    adm.post("/admins/save", data=dict(_hn, username="ci_h_bad1", role="retailer", parent_id=str(_hr1), phone="01711000301"))
+    adm.post("/admins/save", data=dict(_hn, username="ci_h_bad2", role="subreseller", parent_id=str(_hs1), phone="01711000302"))
+    adm.post("/admins/save", data=dict(_hn, username="ci_h_bad3", role="retailer", phone="01711000303"))
+    adm.post("/admins/save", data=dict(_hn, username="ci_h_ok1", role="retailer", parent_id=str(_hs1), phone="01711000304"))
+    adm.post("/admins/save", data=dict(_hn, username="ci_h_ok2", role="reseller", parent_id=str(_hs1), phone="01711000305"))
+    _made = {r["username"]: r["parent_id"] for r in run_q("SELECT username, parent_id FROM panel_admins WHERE username LIKE 'ci_h_%%'")}
+    check("ci_h_bad1" not in _made and "ci_h_bad2" not in _made and "ci_h_bad3" not in _made
+          and _made.get("ci_h_ok1") == _hs1 and "ci_h_ok2" in _made and _made["ci_h_ok2"] is None,
+          "the admin form: retailer only under a sub-reseller, sub-reseller only under a reseller, reseller always top %r" % (_made,))
+    adm.post("/admins/save", data=dict(_hn, id=str(_ht3), username="ci_h_t3", role="retailer", parent_id=str(_ht3),
+                                       phone="01711000306"))
+    adm.post("/admins/role", data={"_csrf": "ci", "user_id": str(_hs1), "role": "retailer"})
+    adm.post("/admins/%d/delete" % _hs1, data={"_csrf": "ci"})
+    check(one("SELECT parent_id FROM panel_admins WHERE id = %s", (_ht3,))["parent_id"] == _hs1
+          and one("SELECT role FROM panel_admins WHERE id = %s", (_hs1,))["role"] == "subreseller",
+          "no own-parent, no role change that strands the users below, no delete that leaves them without a parent")
+    run("INSERT INTO user_plans (user_id, plan_id, price, subreseller_profit) VALUES (%s, 1, 500, 0)", (_hs2,))
+    adm.post("/admins/hierarchy", data={"_csrf": "ci", "uid": [str(_hr2), str(_ht2), str(_ht1), str(_hs2)],
+                                        "parent_%d" % _hr2: "0", "parent_%d" % _ht2: str(_hs1), "parent_%d" % _ht1: "",
+                                        "parent_%d" % _hs2: str(_hr1)})
+    _par = {r["username"]: r["parent_id"] for r in run_q("SELECT username, parent_id FROM panel_admins WHERE username LIKE 'ci_h_%%'")}
+    check(_par["ci_h_r2"] is None and _par["ci_h_t2"] == _hs1 and _par["ci_h_t1"] == _hr1 and _par["ci_h_s2"] is None,
+          "fixing moves the chosen ones; a move that would lose a package the new parent lacks is refused %r" % (_par,))
+    run("INSERT INTO user_plans (user_id, plan_id, price, subreseller_profit) VALUES (%s, 1, 300, 40)", (_hr1,))
+    adm.post("/admins/hierarchy", data={"_csrf": "ci", "uid": [str(_hs2)], "parent_%d" % _hs2: str(_hr1)})
+    _sp = one("SELECT price FROM user_plans WHERE user_id = %s AND plan_id = 1", (_hs2,))
+    check(one("SELECT parent_id FROM panel_admins WHERE id = %s", (_hs2,))["parent_id"] == _hr1 and _sp
+          and float(_sp["price"]) == 340.0, "after the move the package price follows the new parent")
+    check([r["username"] for r in _misplaced() if r["username"].startswith("ci_h_")] == ["ci_h_t1"],
+          "only the one without a right parent above is left to fix by hand")
+    _hids = [r["id"] for r in run_q("SELECT id FROM panel_admins WHERE username LIKE 'ci_h_%%'")]
+    run("DELETE FROM user_plans WHERE user_id IN (%s)" % ",".join(str(i) for i in _hids))
+    run("DELETE FROM panel_admins WHERE id IN (%s)" % ",".join(str(i) for i in _hids))
+
+    # ---- Edit form: a change the live session cannot pick up by itself (package, status, IP, an expiry that ends the
+    # account now) disconnects it, so the router reconnects with the new RADIUS rows; other edits leave it online
+    import radius as _rad_e
+    _es = one("SELECT * FROM subscribers WHERE username = 'mirpur.rahim'")
+    run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctupdatetime) "
+        "VALUES ('ci-edit1', 'ci-edit1-u', %s, '10.10.0.1', '100.64.0.9', NOW() - INTERVAL 1 HOUR, NOW())", (_es["username"],))
+    _calls = []
+    _real_dc = _rad_e.disconnect_session
+    _rad_e.disconnect_session = lambda *a, **k: (_calls.append(a[3]), (True, "Disconnected"))[1]
+
+    def _edit(**over):
+        f = {"_csrf": "ci", "full_name": _es["full_name"], "phone": _es["phone"] or "", "email": _es["email"] or "",
+             "address": _es["address"] or "", "area": _es["area"] or "", "plan_id": str(_es["plan_id"]),
+             "status": _es["status"], "expiry_date": _es["expiry_date"].isoformat() if _es["expiry_date"] else "",
+             "static_ip": _es["static_ip"] or "", "notes": "ci edit", "identity": _es["identity"] or "8877001122"}
+        f.update(over)
+        return adm.post("/subscribers/%d/edit" % _es["id"], data=f)
+    try:
+        _edit(notes="only a note")
+        _n_note = len(_calls)
+        _r_sus = _edit(status="suspended")
+        _n_sus = len(_calls)
+        _edit(status="active")
+        _n_back = len(_calls)
+        _edit(expiry_date=(date.today() + timedelta(days=20)).isoformat())
+        _n_ext = len(_calls)
+        _edit(expiry_date=(date.today() - timedelta(days=2)).isoformat())
+        _n_exp = len(_calls)
+        _edit(expiry_date=(date.today() - timedelta(days=3)).isoformat())
+        _n_exp2 = len(_calls)
+    finally:
+        _rad_e.disconnect_session = _real_dc
+    _st = one("SELECT status, expiry_date FROM subscribers WHERE id = %s", (_es["id"],))
+    _elive = one("SELECT COUNT(*) AS c FROM radacct WHERE username = %s AND acctstoptime IS NULL", (_es["username"],))["c"]
+    check(_elive >= 1 and [_n_note, _n_sus, _n_back, _n_ext, _n_exp, _n_exp2] == [0, _elive, 2 * _elive, 2 * _elive, 3 * _elive, 3 * _elive]
+          and _st["status"] == "active" and _r_sus.status_code == 302,
+          "edit: a note keeps the session; suspend, re-activate and an expiry that ends the account now disconnect it; "
+          "extending or moving an already-passed date does not %r" % ([_elive, _n_note, _n_sus, _n_back, _n_ext, _n_exp, _n_exp2],))
+    run("UPDATE subscribers SET expiry_date = %s, notes = %s, identity = %s WHERE id = %s", (_es["expiry_date"], _es["notes"], _es["identity"], _es["id"]))
+    run("DELETE FROM radacct WHERE acctsessionid = 'ci-edit1'")
+    with db.connect() as _ce:
+        with _ce.cursor() as _cur_e:
+            _rad_e.resync_username(_cur_e, _es["username"])
+        _ce.commit()
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]

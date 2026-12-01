@@ -8,6 +8,7 @@
 <div class="toolbtns">
   {% if can_fn('usr.add') %}<button class="btn primary" data-open="admin-dlg" data-new data-fill='{{ {"role": default_role}|tojson }}'>{{ icon('plus') }}Add {{ gtitle|lower if group else 'user' }}</button>{% endif %}
   {% if can_fn('usr.role') or can_fn('usr.ptype') %}<button class="btn primary" type="button" data-open="role-dlg">{{ icon('edit') }}Change Role</button>{% endif %}
+  {% if g.me.role == 'admin' and misplaced_n %}<a class="btn" href="{{ url_for('admin_hierarchy') }}">{{ icon('alert') }}{{ misplaced_n }} in the wrong place: fix</a>{% endif %}
   <button class="btn primary" type="button" id="uFilterBtn">{{ icon('search') }}Filter</button>
   <button class="btn primary" type="button" id="uCompactBtn" aria-pressed="false">{{ icon('layers') }}Compact View</button>
 </div>

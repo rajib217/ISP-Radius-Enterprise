@@ -969,7 +969,24 @@ def subscriber_edit(sid):
             audit("subscriber_updated", sub["username"],
                   "password changed" if form["password"] else "")
             commit()
-            flash("Changes saved.", "success")
+            # the router keeps a live session on its old speed / IP / access until it reconnects: drop it when the
+            # package, status or IP changed, or the new expiry ends the account now (the reconnect gets the new rows)
+            now = datetime.now()
+            old_end = radius.account_end(sub, get_plan(sub["plan_id"]) if sub["plan_id"] else None)
+            new_end = radius.account_end(dict(sub, expiry_date=form["expiry"]), plan)
+            changed = ((plan["id"] if plan else None) != sub["plan_id"] or form["status"] != sub["status"]
+                       or (form["static_ip"] or None) != (sub["static_ip"] or None)
+                       or (new_end is not None and new_end <= now and (old_end is None or old_end > now)))
+            kicked = failed = 0
+            if changed:
+                kicked, failed = kick_user(sub["username"])
+                commit()                              # the CoA log rows
+            if failed:
+                flash("Changes saved, but the live session could not be disconnected: it keeps the old settings "
+                      "until the customer reconnects (CoA Request Log).", "warn")
+            else:
+                flash("Changes saved%s." % (" and the live session was disconnected, so it reconnects with them"
+                                            if kicked else ""), "success")
             return redirect(url_for("subscriber_view", sid=sid))
         flash("Please fix the highlighted fields.", "error")
     return render_template("subscriber_form.html", mode="edit", plans=plans, form=form, errors=errors, sub=sub,
