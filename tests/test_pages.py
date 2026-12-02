@@ -1934,6 +1934,11 @@ def check_rules(flask_app, ids):
     run("UPDATE radcheck SET value = %s WHERE username = %s AND attribute = 'Cleartext-Password'", (_xpw["value"], _xs["username"]))
     run("UPDATE subscribers SET phone = %s WHERE id = %s", (_xphone, _xs["id"]))
 
+    # ---- Network > Graph was removed: no page, no menu item, no button on the NAS page
+    _nas_pg = adm.get("/nas").get_data(as_text=True)
+    check(adm.get("/network/graph").status_code == 404 and ">Graph<" not in _nas_pg and "/network/graph" not in _nas_pg,
+          "Network > Graph is gone (page, menu and NAS page button)")
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]

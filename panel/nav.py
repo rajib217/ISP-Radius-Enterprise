@@ -92,7 +92,6 @@ STRUCTURE = [
         _i("PON Traffic", "pon_traffic", ["pon_traffic", "pon_traffic_port"], fn="olt.module"),
         _i("Alarms", "alarms", ["alarms", "alarm_ack", "alarm_settings"], fn="olt.module"),
         _i("ONUs", "onus", ["onus", "onu_save", "onu_delete", "onu_view", "onu_map"], fn="onu.view"),
-        _i("Graph", "network_graph", fn="nas.module"),
         _i("Diagram", "network_diagram", fn="nas.module"),
         _i("Test login", "tools", ["tools", "tools_reload"], fn="nas.module"),
         _i("CoA Request Log", "coa_log", allow="coa"),

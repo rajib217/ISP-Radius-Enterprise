@@ -251,7 +251,7 @@ ENDPOINT_FN = {
     "sms_compose": "sms.send", "email_compose": "mail.send",
     # routers, pools, graphs: their own "NAS, IP Pool and Graphs" group, so OLT / ONU access does not open them
     "nas_list": "nas.module", "nas_groups": "nas.module", "ip_pools": "nas.module", "mac_vendors": "nas.module",
-    "tools": "nas.module", "network_graph": "nas.module", "network_diagram": "nas.module", "devices": "nas.module",
+    "tools": "nas.module", "network_diagram": "nas.module", "devices": "nas.module",
     "nas_save": "nas.edit", "nas_delete": "nas.edit", "nas_ping": "nas.edit", "nas_ping_all": "nas.edit",
     "nas_group_save": "nas.edit", "nas_group_delete": "nas.edit", "ip_pool_save": "nas.edit",
     "ip_pool_delete": "nas.edit", "mac_vendor_import": "nas.edit", "mac_vendor_clear": "nas.edit", "mac_vendor_update": "nas.edit",

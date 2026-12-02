@@ -1,4 +1,4 @@
-"""Network menu: NAS (routers), NAS groups, MAC vendors, ONUs, traffic graphs and the topology diagram."""
+"""Network menu: NAS (routers), NAS groups, MAC vendors, ONUs and the topology diagram."""
 import csv
 import io
 import re
@@ -669,27 +669,6 @@ def onu_delete(oid):
     commit()
     flash("ONU deleted.", "success")
     return redirect(url_for("onus"))
-
-
-# ===================================================================== graph
-@route("/network/graph", module="network")
-def network_graph():
-    per_nas = q("SELECT COALESCE(n.shortname, ra.nasipaddress) AS name, COUNT(*) AS c FROM radacct ra "
-                "LEFT JOIN nas n ON n.nasname = ra.nasipaddress WHERE ra.acctstoptime IS NULL "
-                "GROUP BY ra.nasipaddress, n.shortname ORDER BY c DESC LIMIT 20")
-    traffic = q("SELECT COALESCE(n.shortname, ra.nasipaddress) AS name, SUM(ra.acctinputoctets) AS up, "
-                "SUM(ra.acctoutputoctets) AS down FROM radacct ra LEFT JOIN nas n ON n.nasname = ra.nasipaddress "
-                "WHERE ra.acctstarttime >= NOW() - INTERVAL 7 DAY GROUP BY ra.nasipaddress, n.shortname "
-                "ORDER BY down DESC LIMIT 20")
-    snaps = q("SELECT ts, online FROM stats_snapshots WHERE ts >= NOW() - INTERVAL 24 HOUR ORDER BY ts")
-    online = {"labels": [n["name"] for n in per_nas],
-              "series": [{"name": "Online now", "values": [core.n(n["c"]) for n in per_nas]}], "unit": "number"}
-    tr = {"labels": [t["name"] for t in traffic],
-          "series": [{"name": "Download", "values": [core.n(t["down"]) for t in traffic]},
-                     {"name": "Upload", "values": [core.n(t["up"]) for t in traffic]}]}
-    line = {"labels": [s["ts"].strftime("%H:%M") for s in snaps], "stamps": [s["ts"].strftime("%d %b %H:%M") for s in snaps],
-            "values": [s["online"] for s in snaps]}
-    return render_template("network_graph.html", online=online, traffic=tr, line=line, has_nas=bool(per_nas))
 
 
 # ===================================================================== diagram
