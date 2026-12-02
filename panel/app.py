@@ -1428,11 +1428,18 @@ def export_choices():
 def _export_where(form):
     """WHERE for the export: core.sub_filters for status and the date ranges, then the many-choice filters.
     Every value goes in as a parameter; anything not in the right shape is ignored, never guessed."""
-    one_val = {k: form.get(k, "") for k in ("q", "status", "exp_from", "exp_to", "join_from", "join_to", "act_from", "act_to")}
-    if one_val["status"] not in dict(EXPORT_STATUSES):
-        one_val["status"] = ""
+    one_val = {k: form.get(k, "") for k in ("q", "exp_from", "exp_to", "join_from", "join_to", "act_from", "act_to")}
     where, params = sub_filters(one_val)
     extra = []
+    # Profile Status: several may be ticked; a customer matching any of them is exported
+    picked = [v for v in dict.fromkeys(form.getlist("status")) if v in dict(EXPORT_STATUSES)]
+    if picked:
+        ors = []
+        for st in picked:
+            w, p = sub_filters({"status": st})      # admin: no owner scope, so the clause is the status alone
+            ors.append(w[len(" WHERE "):])
+            params += p
+        extra.append(" OR ".join("(%s)" % o for o in ors))
 
     def many(key, ok):
         return [v for v in dict.fromkeys(x.strip() for x in form.getlist(key)) if v and ok(v)][:500]

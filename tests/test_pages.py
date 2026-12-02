@@ -1893,6 +1893,19 @@ def check_rules(flask_app, ids):
     _want = {r["username"] for r in run_q("SELECT username FROM subscribers WHERE plan_id = %s AND status = 'suspended'", (_xplan,))}
     _xf = _xrows(adm.post("/subscribers/export.csv", data={"_csrf": "ci", "type": "xlsx", "plan": [str(_xplan)],
                                                             "status": "suspended"}).get_data())
+    _xsus = {r["username"] for r in run_q("SELECT username FROM subscribers WHERE status = 'suspended'")}
+    _xold = one("SELECT id, expiry_date, expiry_time, grace_until FROM subscribers WHERE status = 'active' AND id <> %s ORDER BY id LIMIT 1",
+                (_xs["id"],))
+    run("UPDATE subscribers SET expiry_date = CURDATE() - INTERVAL 5 DAY, expiry_time = NULL, grace_until = NULL WHERE id = %s",
+        (_xold["id"],))
+    _xe1 = {r[_iu] for r in _xrows(adm.post("/subscribers/export.csv", data={"_csrf": "ci", "type": "xlsx",
+                                                                            "status": "expired"}).get_data())[1:]}
+    _xe2 = {r[_iu] for r in _xrows(adm.post("/subscribers/export.csv", data={"_csrf": "ci", "type": "xlsx",
+                                                                            "status": ["suspended", "expired"]}).get_data())[1:]}
+    check(_xs["username"] in _xe2 and _xe2 == (_xsus | _xe1) and len(_xe1) > 0,
+          "export: several Profile Statuses ticked export a customer matching any of them %r" % ([len(_xsus), len(_xe1), len(_xe2)],))
+    run("UPDATE subscribers SET expiry_date = %s, expiry_time = %s, grace_until = %s WHERE id = %s",
+        (_xold["expiry_date"], _xold["expiry_time"], _xold["grace_until"], _xold["id"]))
     run("UPDATE subscribers SET status = %s WHERE id = %s", (_xs["status"], _xs["id"]))
     _want2 = {r["username"] for r in run_q("SELECT username FROM subscribers WHERE created_by = %s", (_xs["created_by"],))}
     _xg = _xrows(adm.post("/subscribers/export.csv", data={"_csrf": "ci", "type": "xlsx", "seller": [_xs["created_by"]]}).get_data())
@@ -1915,7 +1928,8 @@ def check_rules(flask_app, ids):
     _dash_adm = adm.get("/").get_data(as_text=True)
     _subs_adm = adm.get("/subscribers").get_data(as_text=True)
     check(_deny == [403, 403, 403] and "export-dlg" not in _dash_res and 'id="export-dlg"' in _dash_adm
-          and 'id="export-dlg"' in _subs_adm and "Export Type" in _dash_adm and "Grace Period Status" in _dash_adm,
+          and 'id="export-dlg"' in _subs_adm and "Export Type" in _dash_adm and "Grace Period Status" in _dash_adm
+          and all('name="%s" multiple data-msel=' % k in _dash_adm for k in ("status", "seller", "plan", "nas", "zone", "area")),
           "export: only the administrator sees the dialog and can download %r" % (_deny,))
     run("UPDATE radcheck SET value = %s WHERE username = %s AND attribute = 'Cleartext-Password'", (_xpw["value"], _xs["username"]))
     run("UPDATE subscribers SET phone = %s WHERE id = %s", (_xphone, _xs["id"]))

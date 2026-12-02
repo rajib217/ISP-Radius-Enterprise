@@ -3023,3 +3023,30 @@ details.dd .dd-menu.dd-left { left: 0; right: auto; }
 /* permission page: why a tick is greyed (feature not built yet / sellers can never open it) */
 .pfna { color: var(--text-muted); font-style: italic; }
 fieldset.modal-body { border: 0; margin: 0; min-width: 0; }
+
+/* ---------- many-choice dropdown (select[multiple][data-msel], built in app.js) ---------- */
+.msel { position: relative; }
+.msel > select { display: none; }
+.msel-btn {
+  display: block; width: 100%; height: 36px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border-radius: var(--r-sm); border: 1px solid var(--border); background-color: var(--surface-2); color: var(--text);
+  padding: 0 34px 0 12px; font: inherit; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748B' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 12px center;
+}
+.msel-btn:hover { border-color: var(--border-strong); }
+.msel-btn:focus-visible, .msel-btn[aria-expanded="true"] { outline: none; background-color: var(--surface); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.msel-btn.placeholder { color: var(--text-muted); }
+.msel-pop { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 40; background: var(--surface); border: 1px solid var(--rule-strong);
+  border-radius: var(--r-md); box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 6px; }
+.msel-pop[hidden] { display: none; }
+.msel-q { margin-bottom: 6px; }
+.msel-tools { display: flex; gap: 6px; justify-content: space-between; padding: 0 2px 6px; border-bottom: 1px solid var(--rule); margin-bottom: 4px; }
+.msel-tools button { background: none; border: 0; padding: 4px 6px; font: inherit; font-size: 12.5px; color: var(--accent); cursor: pointer; border-radius: 6px; }
+.msel-tools button:hover { background: var(--fiber-soft); }
+.msel-list { max-height: 220px; overflow-y: auto; }
+.msel-list label { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 6px; cursor: pointer; font-size: 13.5px; }
+.msel-list label:hover { background: var(--fiber-soft); }
+.msel-list label[hidden] { display: none; }
+.msel-empty { padding: 8px; margin: 0; font-size: 13px; }
+@media (max-width: 767px) { .msel-btn { height: 40px; font-size: 16px; } }

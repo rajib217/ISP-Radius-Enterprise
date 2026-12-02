@@ -1010,3 +1010,77 @@
     if (d && d.showModal) { try { d.showModal(); } catch (e) {} }
   }
 })();
+
+/* many-choice dropdown: a <select multiple data-msel="Select ..."> shows as one dropdown with ticks, a search box and
+   Select all / Clear. The hidden select keeps the real value, so the form posts exactly what is ticked. */
+(function () {
+  function build(sel) {
+    if (sel.dataset.mselDone) return;
+    sel.dataset.mselDone = "1";
+    var wrap = document.createElement("div"); wrap.className = "msel";
+    var btn = document.createElement("button"); btn.type = "button"; btn.className = "msel-btn";
+    btn.setAttribute("aria-haspopup", "true"); btn.setAttribute("aria-expanded", "false");
+    if (sel.id) {
+      var lab = document.querySelector('label[for="' + sel.id + '"]');
+      btn.id = sel.id + "-btn";
+      if (lab) lab.htmlFor = btn.id;
+    }
+    var pop = document.createElement("div"); pop.className = "msel-pop"; pop.hidden = true;
+    var q = null;
+    if (sel.options.length > 6) {
+      q = document.createElement("input"); q.type = "search"; q.className = "msel-q"; q.placeholder = "Search...";
+      q.setAttribute("aria-label", "Search"); pop.appendChild(q);
+    }
+    var tools = document.createElement("div"); tools.className = "msel-tools";
+    var all = document.createElement("button"); all.type = "button"; all.textContent = "Select all";
+    var none = document.createElement("button"); none.type = "button"; none.textContent = "Clear";
+    tools.appendChild(all); tools.appendChild(none);
+    var list = document.createElement("div"); list.className = "msel-list";
+    var boxes = [];
+    Array.prototype.forEach.call(sel.options, function (o) {
+      var l = document.createElement("label"), c = document.createElement("input");
+      c.type = "checkbox";
+      c.addEventListener("change", function () { o.selected = c.checked; paint(); });
+      l.appendChild(c); l.appendChild(document.createTextNode(o.text));
+      list.appendChild(l); boxes.push({ o: o, c: c, l: l });
+    });
+    if (!boxes.length) { var e = document.createElement("p"); e.className = "muted msel-empty"; e.textContent = "Nothing to pick."; list.appendChild(e); }
+    else pop.appendChild(tools);
+    pop.appendChild(list);
+    sel.parentNode.insertBefore(wrap, sel);
+    wrap.appendChild(sel); wrap.appendChild(btn); wrap.appendChild(pop);
+
+    function paint() {
+      var picked = [];
+      boxes.forEach(function (b) { b.c.checked = b.o.selected; if (b.o.selected) picked.push(b.o.text); });
+      btn.classList.toggle("placeholder", !picked.length);
+      btn.textContent = !picked.length ? (sel.dataset.msel || "All") : picked.length <= 2 ? picked.join(", ") : picked.length + " selected";
+      btn.title = picked.join(", ");
+    }
+    function shown(b) { return !b.l.hidden; }
+    function open(on) {
+      pop.hidden = !on; btn.setAttribute("aria-expanded", on ? "true" : "false");
+      if (on) {
+        if (q) { q.value = ""; filter(); q.focus(); } else if (boxes[0]) boxes[0].c.focus();
+      }
+    }
+    function filter() {
+      var t = q ? q.value.trim().toLowerCase() : "";
+      boxes.forEach(function (b) { b.l.hidden = !!t && b.o.text.toLowerCase().indexOf(t) < 0; });
+    }
+    btn.addEventListener("click", function () { open(pop.hidden); });
+    if (q) q.addEventListener("input", filter);
+    all.addEventListener("click", function () { boxes.forEach(function (b) { if (shown(b)) b.o.selected = true; }); paint(); });
+    none.addEventListener("click", function () { boxes.forEach(function (b) { b.o.selected = false; }); paint(); });
+    document.addEventListener("click", function (ev) { if (!pop.hidden && !wrap.contains(ev.target)) open(false); });
+    wrap.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && !pop.hidden) { ev.preventDefault(); ev.stopPropagation(); open(false); btn.focus(); }
+    });
+    if (sel.form) {
+      sel.form.addEventListener("filled", paint);
+      sel.form.addEventListener("reset", function () { setTimeout(paint, 0); });
+    }
+    paint();
+  }
+  Array.prototype.forEach.call(document.querySelectorAll("select[multiple][data-msel]"), build);
+})();
