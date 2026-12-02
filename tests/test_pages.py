@@ -2007,6 +2007,73 @@ def check_rules(flask_app, ids):
             radius.resync_username(_cur_t, _tt["username"])
         _ct.commit()
 
+    # ---- CSV import: an Export file imports back (expiry_date), usernames match without case, a taken static IP is
+    # refused with nothing left behind, and an update without a package keeps the customer's package
+    import io as _iio
+    def _imp_post(cl, text, mode="skip"):
+        return cl.post("/import", data={"_csrf": "ci", "mode": mode, "file": (_iio.BytesIO(text.encode()), "x.csv")},
+                       content_type="multipart/form-data")
+    _ip_sub = one("SELECT id, username, static_ip FROM subscribers ORDER BY id LIMIT 1")
+    run("UPDATE subscribers SET static_ip = '10.99.77.7' WHERE id = %s", (_ip_sub["id"],))
+    _iplan = one("SELECT name FROM plans ORDER BY id LIMIT 1")["name"]
+    _icsv = ("username,password,plan,expiry_date,static_ip\n"
+             "ci_imp_new,Pass1234,%s,2027-03-01,\n"
+             "%s,Pass1234,,,\n"
+             "ci_imp_ipdup,Pass1234,,,10.99.77.7\n") % (_iplan, _ip_sub["username"].upper())
+    _ir = _imp_post(adm, _icsv)
+    _inew = one("SELECT expiry_date, plan_id FROM subscribers WHERE username = 'ci_imp_new'")
+    _idup = [one("SELECT COUNT(*) AS c FROM subscribers WHERE username = 'ci_imp_ipdup'")["c"],
+             one("SELECT COUNT(*) AS c FROM radcheck WHERE username = 'ci_imp_ipdup'")["c"]]
+    _ipage = _ir.get_data(as_text=True)
+    check(_ir.status_code == 200 and _inew and str(_inew["expiry_date"]) == "2027-03-01" and _inew["plan_id"]
+          and "1 created, 0 updated, 1 skipped, 1 failed" in _ipage and "already assigned to" in _ipage and _idup == [0, 0],
+          "import: Export's expiry_date column, username without case = existing (skipped), taken static IP refused %r" % (_idup,))
+    run("UPDATE subscribers SET static_ip = %s WHERE id = %s", (_ip_sub["static_ip"], _ip_sub["id"]))
+    run("DELETE FROM radcheck WHERE username = 'ci_imp_new'")
+    run("DELETE FROM radreply WHERE username = 'ci_imp_new'")
+    run("DELETE FROM radusergroup WHERE username = 'ci_imp_new'")
+    run("DELETE FROM subscribers WHERE username = 'ci_imp_new'")
+    # a reseller updates the name of their own customer whose package is not allocated to them: the package stays
+    _irname = one("SELECT username FROM panel_admins WHERE id = %s", (ids["reseller"],))["username"]
+    _iown = one("SELECT id, username, full_name, plan_id FROM subscribers WHERE created_by = %s ORDER BY id LIMIT 1", (_irname,))
+    _ioff = one("SELECT id FROM plans WHERE id NOT IN (SELECT plan_id FROM user_plans WHERE user_id = %s) ORDER BY id LIMIT 1",
+                (ids["reseller"],))
+    if _iown and _ioff:
+        run("UPDATE subscribers SET plan_id = %s WHERE id = %s", (_ioff["id"], _iown["id"]))
+        _ir2 = _imp_post(client(ids["reseller"]), "username,full_name\n%s,CI import rename\n" % _iown["username"], mode="update")
+        _iafter = one("SELECT full_name, plan_id FROM subscribers WHERE id = %s", (_iown["id"],))
+        check(_ir2.status_code == 200 and _iafter["full_name"] == "CI import rename" and _iafter["plan_id"] == _ioff["id"],
+              "import update: a customer's package stays when the file has none (even one not allocated to the reseller) %r"
+              % (_iafter,))
+        run("UPDATE subscribers SET full_name = %s, plan_id = %s WHERE id = %s", (_iown["full_name"], _iown["plan_id"], _iown["id"]))
+        with flask_app.test_request_context():
+            _ic = db.connect()
+            with _ic.cursor() as _icur:
+                _irow = one("SELECT * FROM subscribers WHERE id = %s", (_iown["id"],))
+                _iplanrow = one("SELECT * FROM plans WHERE id = %s", (_irow["plan_id"],)) if _irow["plan_id"] else None
+                __import__("radius").sync_subscriber(_icur, _irow["username"], _iplanrow, _irow["status"],
+                                                     _irow["expiry_date"], _irow["static_ip"])
+            _ic.commit()
+            _ic.close()
+    else:
+        check(False, "import update test: no reseller customer or unallocated package in the fixture %r" % ([_iown, _ioff],))
+
+    # ---- Import sample: the downloaded sample imports as it is (real package names, future dates)
+    _smp = adm.get("/import/sample.csv")
+    _smp_rows = list(__import__("csv").DictReader(__import__("io").StringIO(_smp.get_data(as_text=True))))
+    _smp_plans = {r["name"] for r in run_q("SELECT name FROM plans")}
+    _smp_ok = all(r["plan"] in _smp_plans and r["expiry"] > str(__import__("datetime").date.today()) for r in _smp_rows)
+    _smp_ip = one("SELECT username FROM subscribers WHERE static_ip = '10.20.0.15'")
+    _smp_r = adm.post("/import", data={"_csrf": "ci", "mode": "skip", "file": (__import__("io").BytesIO(_smp.get_data()), "s.csv")},
+                      content_type="multipart/form-data").get_data(as_text=True)
+    _smp_made = [r["username"] for r in run_q("SELECT username FROM subscribers WHERE username IN ('rahim01', 'karim02')")]
+    for _u in ("rahim01", "karim02"):
+        for _t in ("radcheck", "radreply", "radusergroup", "subscribers"):
+            run("DELETE FROM %s WHERE username = %%s" % _t, (_u,))
+    check(_smp.status_code == 200 and len(_smp_rows) == 2 and _smp_ok and "email" in _smp_rows[0]
+          and (_smp_ip is not None or ("2 created" in _smp_r and sorted(_smp_made) == ["karim02", "rahim01"])),
+          "import sample: real package names, future expiry, and it imports as it is %r" % (_smp_made,))
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]

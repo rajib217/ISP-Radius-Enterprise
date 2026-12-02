@@ -1546,11 +1546,20 @@ IMPORT_FIELDS = ["username", "password", "plan", "full_name", "phone", "email", 
 
 @app.route("/import/sample.csv")
 def import_sample():
-    body = ("username,password,plan,full_name,phone,address,area,expiry,static_ip,status\n"
-            "rahim01,Pass1234,10Mbps,Abdur Rahim,01711000000,\"House 4, Road 2\",Pahartali,2026-12-31,,active\n"
-            "karim02,Net5678,20Mbps,Karim Uddin,01811000000,Agrabad,Agrabad,2027-01-15,10.20.0.15,active\n")
-    return Response(body, mimetype="text/csv", headers={
-        "Content-Disposition": "attachment; filename=subscribers-sample.csv"})
+    """A sample that imports as it is: this user's own package names and expiry dates in the future."""
+    names = [p["name"] for p in core.filter_plans(q("SELECT id, name FROM plans ORDER BY id"))][:2] or ["10Mbps"]
+    names = (names * 2)[:2]
+    soon, later = date.today() + timedelta(days=30), date.today() + timedelta(days=45)
+    out = io.StringIO()
+    writer = core.csv_writer(out)
+    writer.writerow(["username", "password", "plan", "full_name", "phone", "email", "address", "area", "expiry",
+                     "static_ip", "status"])
+    writer.writerow(["rahim01", "Pass1234", names[0], "Abdur Rahim", "01711000000", "rahim@example.com",
+                     "House 4, Road 2", "Pahartali", soon.isoformat(), "", "active"])
+    writer.writerow(["karim02", "Net5678", names[1], "Karim Uddin", "01811000000", "", "Agrabad", "Agrabad",
+                     later.isoformat(), "10.20.0.15", "active"])
+    return Response(out.getvalue(), mimetype="text/csv; charset=utf-8", headers={
+        "Content-Disposition": "attachment; filename=subscribers-sample.csv", "Cache-Control": "no-store"})
 
 
 def _import_choices():
@@ -1581,6 +1590,9 @@ def import_csv():
             return render_template("import.html", report=None, **choices)
         reader = csv.DictReader(io.StringIO(text))
         reader.fieldnames = [(h or "").strip().lower() for h in (reader.fieldnames or [])]
+        if "expiry_date" in reader.fieldnames and "expiry" not in reader.fieldnames:
+            # a file from Export (column expiry_date) imports back as it is
+            reader.fieldnames = ["expiry" if h == "expiry_date" else h for h in reader.fieldnames]
         if "username" not in reader.fieldnames:
             flash("The first row must contain a 'username' column. Download the sample to see the layout.", "error")
             return render_template("import.html", report=None, **choices)
@@ -1598,12 +1610,15 @@ def import_csv():
                 return render_template("import.html", report=None, **choices)
         update = request.form.get("mode") == "update"
         plans = {p["name"].lower(): p for p in core.filter_plans(q("SELECT * FROM plans"))}
-        existing = {r["username"] for r in q("SELECT username FROM subscribers")}
+        # usernames compare without case, as the database does: Rahim01 in the file is the existing rahim01
+        existing = {r["username"].lower() for r in q("SELECT username FROM subscribers")}
+        done_at = 0
         report = {"created": 0, "updated": 0, "skipped": 0, "failed": 0, "errors": []}
         with get_db().cursor() as cur:
             for line, row in enumerate(reader, start=2):
                 row = {k: (v or "").strip() for k, v in row.items() if k}
                 user = row.get("username", "")
+                cur.execute("SAVEPOINT import_row")   # a row that fails half way leaves nothing behind
                 try:
                     if not USERNAME_RE.match(user):
                         raise ValueError("invalid username")
@@ -1619,9 +1634,14 @@ def import_csv():
                     ip = row.get("static_ip") or None
                     if ip:
                         ipaddress.IPv4Address(ip)
+                        cur.execute("SELECT username FROM subscribers WHERE static_ip = %s AND username <> %s LIMIT 1",
+                                    (ip, user))
+                        taken = cur.fetchone()
+                        if taken:
+                            raise ValueError("static IP %s is already assigned to %s" % (ip, taken["username"]))
                     status = row.get("status", "active").lower()
                     status = status if status in ("active", "suspended") else "active"
-                    if user in existing:
+                    if user.lower() in existing:
                         if not update:
                             report["skipped"] += 1
                             continue
@@ -1639,7 +1659,11 @@ def import_csv():
                             pw = ""
                         if not core.can_fn("svc.ip"):
                             ip = None
-                        plan = plan or plans.get(next((k for k, v in plans.items() if v["id"] == old["plan_id"]), ""))
+                        if not plan and old["plan_id"]:
+                            # no package in the file (or not allowed to change it): keep the customer's current one,
+                            # even when it is not in this user's own package list
+                            cur.execute("SELECT * FROM plans WHERE id = %s", (old["plan_id"],))
+                            plan = cur.fetchone()
                         fields = {k: row[k] for k in ("full_name", "phone", "email", "address", "area") if row.get(k)}
                         sets = ["expiry_date = %s", "static_ip = %s", "status = %s", "plan_id = %s"]
                         args = [expiry or old["expiry_date"], ip or old["static_ip"], status,
@@ -1671,13 +1695,16 @@ def import_csv():
                         radius.sync_subscriber(cur, user, plan, status,
                                                expiry or (None if core.can_fn("sub.expiry") else date.today() - timedelta(days=1)),
                                                ip, password=pw)
-                        existing.add(user)
+                        existing.add(user.lower())
                         report["created"] += 1
                 except Exception as exc:  # one bad row must not stop the import
+                    cur.execute("ROLLBACK TO SAVEPOINT import_row")
                     report["failed"] += 1
                     if len(report["errors"]) < 40:
                         report["errors"].append((line, user or "-", str(exc)))
-                if (report["created"] + report["updated"]) % 500 == 0:
+                done = report["created"] + report["updated"]
+                if done and done % 500 == 0 and done != done_at:
+                    done_at = done
                     get_db().commit()
         audit("import", upload.filename, ("%(created)d new, %(updated)d updated, %(failed)d failed" % report)
               + (", salesperson %s" % owner if owner else "") + (", NAS %s" % nas_ip if nas_ip else ""))

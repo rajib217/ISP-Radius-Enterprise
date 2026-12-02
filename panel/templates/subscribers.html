@@ -24,7 +24,7 @@
   {% if can_fn('sub.add') %}<button class="btn primary" type="button" data-open="add-drawer">{{ icon('plus') }}Add Subscriber</button>{% endif %}
   {% if can('subscribers', 'edit') and (can_fn('sub.activation') or can_fn('sub.mass_activation')) %}<a class="btn primary" href="{{ url_for('subscriber_activation', next=request.full_path.rstrip('?')) }}">{{ icon('bolt') }}Activation</a>{% endif %}
   {% if can_fn('sub.mass_activation') %}<button class="btn primary" type="button" data-mass-open="mass-act-dlg">{{ icon('play') }}Mass Activation</button>{% endif %}
-  {% if can_fn('sub.import') %}<a class="btn primary" href="{{ url_for('import_csv') }}">{{ icon('upload') }}Import</a>{% endif %}
+  {% if can('subscribers', 'edit') and can_fn('sub.import') %}<a class="btn primary" href="{{ url_for('import_csv') }}">{{ icon('upload') }}Import</a>{% endif %}
   {% endif %}
   {% if me.role == 'admin' %}<button class="btn primary" type="button" data-open="export-dlg" data-fill='{{ {"q": request.args.get("q", ""), "status": request.args.get("status", "") if request.args.get("status", "") in ("active", "expired", "suspended", "internet_disabled", "online", "offline") else "", "plan": request.args.get("plan", ""), "area": request.args.get("area", ""), "seller": request.args.get("seller", ""), "nas": request.args.get("nas", ""), "exp_from": request.args.get("exp_from", ""), "exp_to": request.args.get("exp_to", ""), "join_from": request.args.get("join_from", ""), "join_to": request.args.get("join_to", ""), "act_from": request.args.get("act_from", ""), "act_to": request.args.get("act_to", "")}|tojson }}'>{{ icon('download') }}Export</button>{% endif %}
   {% if can('subscribers', 'edit') %}
@@ -168,7 +168,7 @@
       <a class="btn" href="{{ url_for('subscribers') }}">Show all</a>
     {% else %}
       <h3>No subscribers yet</h3><p>Add customers one by one, or import your existing list from a CSV file.</p>
-      <a class="btn primary" href="{{ url_for('import_csv') }}">Import from CSV</a>
+      {% if can('subscribers', 'edit') and can_fn('sub.import') %}<a class="btn primary" href="{{ url_for('import_csv') }}">Import from CSV</a>{% endif %}
     {% endif %}
   </div>
   {% endif %}
