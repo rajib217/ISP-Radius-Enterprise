@@ -1060,7 +1060,14 @@
     function shown(b) { return !b.l.hidden; }
     function open(on) {
       pop.hidden = !on; btn.setAttribute("aria-expanded", on ? "true" : "false");
+      wrap.classList.remove("up");
       if (on) {
+        // near the bottom of a dialog (or the screen) the list opens upward, so it is not cut off
+        var box = wrap.closest(".modal-body"), r = btn.getBoundingClientRect();
+        var lo = box ? box.getBoundingClientRect().bottom : window.innerHeight;
+        var hi = box ? box.getBoundingClientRect().top : 0;
+        var below = lo - r.bottom, above = r.top - hi;
+        if (below < pop.offsetHeight + 8 && above > below) wrap.classList.add("up");
         if (q) { q.value = ""; filter(); q.focus(); } else if (boxes[0]) boxes[0].c.focus();
       }
     }
