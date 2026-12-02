@@ -1853,6 +1853,73 @@ def check_rules(flask_app, ids):
             _rad_e.resync_username(_cur_e, _es["username"])
         _ce.commit()
 
+    # ---- Export: admins only, from the dialog's filters; every row's password is that same username's RADIUS password,
+    # one row per customer, and the Excel file keeps passwords / phones exactly as stored
+    import io as _xio, zipfile as _xzip, csv as _xcsv
+    from xml.etree import ElementTree as _xet
+
+    def _xrows(body):
+        _ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+        _sh = _xet.fromstring(_xzip.ZipFile(_xio.BytesIO(body)).read("xl/worksheets/sheet1.xml"))
+        out = []
+        for _row in _sh.findall(".//m:row", _ns):
+            vals = []
+            for _c in _row.findall("m:c", _ns):
+                _t = _c.find(".//m:t", _ns)
+                _v = _c.find("m:v", _ns)
+                vals.append(_t.text or "" if _t is not None else (_v.text if _v is not None else ""))
+            out.append(vals)
+        return out
+    _xs = one("SELECT * FROM subscribers WHERE username = 'mirpur.rahim'")
+    _xpw = one("SELECT value FROM radcheck WHERE username = %s AND attribute = 'Cleartext-Password'", (_xs["username"],))
+    run("UPDATE radcheck SET value = '-0012=ab' WHERE username = %s AND attribute = 'Cleartext-Password'", (_xs["username"],))
+    _xphone = _xs["phone"]
+    run("UPDATE subscribers SET phone = '01700000099' WHERE id = %s", (_xs["id"],))
+    _xr = adm.post("/subscribers/export.csv", data={"_csrf": "ci", "type": "xlsx"})
+    _all = _xrows(_xr.get_data())
+    _head, _body = _all[0], _all[1:]
+    _iu, _ip, _iph = _head.index("username"), _head.index("password"), _head.index("phone")
+    _truth = {r["username"]: r["value"] for r in run_q("SELECT username, value FROM radcheck WHERE attribute = 'Cleartext-Password'")}
+    _nsubs = one("SELECT COUNT(*) AS c FROM subscribers")["c"]
+    _names = [r[_iu] for r in _body]
+    _mine = next((r for r in _body if r[_iu] == _xs["username"]), None)
+    check(_xr.status_code == 200 and "spreadsheetml" in _xr.headers.get("Content-Type", "") and len(_body) == _nsubs
+          and len(set(_names)) == len(_names) and all(r[_ip] == _truth.get(r[_iu], "") for r in _body)
+          and _mine and _mine[_ip] == "-0012=ab" and _mine[_iph] == "01700000099",
+          "export: one row per customer, each with its own password, kept exactly (%d rows of %d)" % (len(_body), _nsubs))
+    # filters: package + status + salesperson, many packages at once, and a CSV of the same
+    _xplan = _xs["plan_id"]
+    run("UPDATE subscribers SET status = 'suspended' WHERE id = %s", (_xs["id"],))
+    _want = {r["username"] for r in run_q("SELECT username FROM subscribers WHERE plan_id = %s AND status = 'suspended'", (_xplan,))}
+    _xf = _xrows(adm.post("/subscribers/export.csv", data={"_csrf": "ci", "type": "xlsx", "plan": [str(_xplan)],
+                                                            "status": "suspended"}).get_data())
+    run("UPDATE subscribers SET status = %s WHERE id = %s", (_xs["status"], _xs["id"]))
+    _want2 = {r["username"] for r in run_q("SELECT username FROM subscribers WHERE created_by = %s", (_xs["created_by"],))}
+    _xg = _xrows(adm.post("/subscribers/export.csv", data={"_csrf": "ci", "type": "xlsx", "seller": [_xs["created_by"]]}).get_data())
+    _plans2 = [r["id"] for r in run_q("SELECT id FROM plans ORDER BY id LIMIT 2")]
+    _want3 = {r["username"] for r in run_q("SELECT username FROM subscribers WHERE plan_id IN (%s)" % ",".join(str(i) for i in _plans2))}
+    _xh = _xrows(adm.post("/subscribers/export.csv", data={"_csrf": "ci", "type": "xlsx",
+                                                            "plan": [str(i) for i in _plans2]}).get_data())
+    _csv = adm.post("/subscribers/export.csv", data={"_csrf": "ci", "type": "csv", "seller": [_xs["created_by"]]})
+    _csv_rows = list(_xcsv.reader(_xio.StringIO(_csv.get_data(as_text=True).lstrip("﻿"))))
+    check(_xs["username"] in _want and {r[_iu] for r in _xf[1:]} == _want and {r[_iu] for r in _xg[1:]} == _want2 and {r[_iu] for r in _xh[1:]} == _want3
+          and len(_want3) > 0 and _csv.headers.get("Content-Type", "").startswith("text/csv") and len(_csv_rows) - 1 == len(_want2),
+          "export filters: package and status, salesperson, several packages; CSV has the same rows %r"
+          % ([len(_xf) - 1, len(_want), len(_xg) - 1, len(_want2), len(_xh) - 1, len(_want3)],))
+    # only the administrator: a reseller and a sub-reseller get 403 and no button / dialog
+    _xres = client(ids["reseller"])
+    _deny = [_xres.post("/subscribers/export.csv", data={"_csrf": "ci", "type": "xlsx"}).status_code,
+             _xres.get("/subscribers/export.csv").status_code,
+             client(ids["subreseller"]).get("/subscribers/export.csv").status_code]
+    _dash_res = _xres.get("/").get_data(as_text=True)
+    _dash_adm = adm.get("/").get_data(as_text=True)
+    _subs_adm = adm.get("/subscribers").get_data(as_text=True)
+    check(_deny == [403, 403, 403] and "export-dlg" not in _dash_res and 'id="export-dlg"' in _dash_adm
+          and 'id="export-dlg"' in _subs_adm and "Export Type" in _dash_adm and "Grace Period Status" in _dash_adm,
+          "export: only the administrator sees the dialog and can download %r" % (_deny,))
+    run("UPDATE radcheck SET value = %s WHERE username = %s AND attribute = 'Cleartext-Password'", (_xpw["value"], _xs["username"]))
+    run("UPDATE subscribers SET phone = %s WHERE id = %s", (_xphone, _xs["id"]))
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]

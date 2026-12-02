@@ -254,8 +254,10 @@ def _safe(v):
     return v
 
 
-def _xlsx(head, data):
-    """A plain one-sheet .xlsx (inline strings, numbers as numbers), no extra library needed."""
+def _xlsx(head, data, raw=(), sheet="Ledger"):
+    """A plain one-sheet .xlsx (inline strings, numbers as numbers), no extra library needed.
+    raw: column numbers written exactly as given (an inline string is never run as a formula, so a password like
+    -abc1 must not gain a leading ')."""
     def col(i):
         s = ""
         i += 1
@@ -264,18 +266,18 @@ def _xlsx(head, data):
             s = chr(65 + r) + s
         return s
 
-    def cell(ref, v):
+    def cell(ref, v, keep=False):
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             return '<c r="%s"><v>%s</v></c>' % (ref, v)
         text = str(v)
-        if text[:1] in ("=", "+", "-", "@") and not re.match(r"^-?\d", text):
+        if not keep and text[:1] in ("=", "+", "-", "@") and not re.match(r"^-?\d", text):
             text = "'" + text          # never let a cell be read as a formula
         return '<c r="%s" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, escape(text))
 
     rows = [head] + data
-    body = "".join('<row r="%d">%s</row>' % (n + 1, "".join(cell("%s%d" % (col(i), n + 1), v) for i, v in enumerate(r)))
+    body = "".join('<row r="%d">%s</row>' % (n + 1, "".join(cell("%s%d" % (col(i), n + 1), v, n > 0 and i in raw) for i, v in enumerate(r)))
                    for n, r in enumerate(rows))
-    sheet = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/'
+    sheet_xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/'
              'spreadsheetml/2006/main"><sheetData>%s</sheetData></worksheet>' % body)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -290,11 +292,11 @@ def _xlsx(head, data):
                    'org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
         z.writestr("xl/workbook.xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.'
                    'openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/'
-                   'relationships"><sheets><sheet name="Ledger" sheetId="1" r:id="rId1"/></sheets></workbook>')
+                   'relationships"><sheets><sheet name="' + escape(sheet) + '" sheetId="1" r:id="rId1"/></sheets></workbook>')
         z.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="'
                    'http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.'
                    'openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
-        z.writestr("xl/worksheets/sheet1.xml", sheet)
+        z.writestr("xl/worksheets/sheet1.xml", sheet_xml)
     return buf.getvalue()
 
 

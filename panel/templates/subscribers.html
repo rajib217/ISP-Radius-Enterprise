@@ -26,8 +26,7 @@
   {% if can_fn('sub.mass_activation') %}<button class="btn primary" type="button" data-mass-open="mass-act-dlg">{{ icon('play') }}Mass Activation</button>{% endif %}
   {% if can_fn('sub.import') %}<a class="btn primary" href="{{ url_for('import_csv') }}">{{ icon('upload') }}Import</a>{% endif %}
   {% endif %}
-  {% if can_fn('sub.export') %}<a class="btn primary" href="{{ url_for('subscribers_export', **keep) }}">{{ icon('download') }}Export</a>
-  <a class="btn primary green" href="{{ url_for('subscribers_export', **dict(keep, passwords='1' if me.role == 'admin' else '0')) }}">{{ icon('download') }}{{ 'Export with passwords' if me.role == 'admin' else 'Download export' }}</a>{% endif %}
+  {% if me.role == 'admin' %}<button class="btn primary" type="button" data-open="export-dlg" data-fill='{{ {"q": request.args.get("q", ""), "status": request.args.get("status", "") if request.args.get("status", "") in ("active", "expired", "suspended", "internet_disabled", "online", "offline") else "", "plan": request.args.get("plan", ""), "area": request.args.get("area", ""), "seller": request.args.get("seller", ""), "nas": request.args.get("nas", ""), "exp_from": request.args.get("exp_from", ""), "exp_to": request.args.get("exp_to", ""), "join_from": request.args.get("join_from", ""), "join_to": request.args.get("join_to", ""), "act_from": request.args.get("act_from", ""), "act_to": request.args.get("act_to", "")}|tojson }}'>{{ icon('download') }}Export</button>{% endif %}
   {% if can('subscribers', 'edit') %}
   {% if can_fn('sub.mass_payment') %}<button class="btn primary" type="button" data-mass-open="mass-pay-dlg">{{ icon('card') }}Mass Payment</button>{% endif %}
   {% if me.role == 'admin' %}<button class="btn primary red" type="button" data-mass-open="mass-del-dlg">{{ icon('trash') }}Mass Delete</button>{% endif %}
@@ -401,5 +400,6 @@
   </form>
 </dialog>
 {% endif %}
+{% include "_export_dialog.html" %}
 {% endblock %}
 

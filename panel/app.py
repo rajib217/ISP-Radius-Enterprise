@@ -304,6 +304,7 @@ def inject():
         "pwa_icon_key": _pwa_icon_key(),
         "can": core.can,
         "can_fn": core.can_fn,
+        "export_choices": export_choices,
         "bw": core.bw_text,
         "nav": nav_nodes,
         "bottom_nav": nav.bottom_nav(nav_nodes) if nav_nodes else [],
@@ -1404,29 +1405,114 @@ def subscribers_bulk():
     return redirect(back)
 
 
-EXPORT_COLUMNS = ["username", "password", "full_name", "phone", "email", "address", "area", "plan",
-                  "status", "expiry_date", "static_ip", "created_at"]
+EXPORT_COLUMNS = ["username", "password", "full_name", "phone", "email", "identity", "address", "area", "zone", "plan",
+                  "status", "expiry_date", "static_ip", "mac_bind", "nas_ip", "salesperson", "balance", "created_at"]
+# Profile Status choices in the export dialog (keys understood by core.sub_filters)
+EXPORT_STATUSES = [("active", "Active (running)"), ("expired", "Expired"), ("suspended", "Suspended"),
+                   ("internet_disabled", "Internet disabled"), ("online", "Online now"), ("offline", "Offline now")]
+EXPORT_EXPIRING = [("1", "Within 1 day"), ("3", "Within 3 days"), ("7", "Within 7 days"), ("14", "Within 14 days"),
+                   ("28", "Within 28 days")]
 
 
-@app.route("/subscribers/export.csv")
+def export_choices():
+    """Lists for the Export dialog (admins only: the template asks only when me.role is admin)."""
+    return {"statuses": EXPORT_STATUSES, "expiring": EXPORT_EXPIRING,
+            "sellers": q("SELECT username, full_name, role FROM panel_admins WHERE role IN ('reseller', 'subreseller', 'retailer') "
+                         "ORDER BY username"),
+            "plans": q("SELECT id, name, label FROM plans ORDER BY download_mbps, label"),
+            "nas": q("SELECT nasname, shortname FROM nas ORDER BY shortname"),
+            "areas": q("SELECT name FROM areas ORDER BY name"),
+            "zones": q("SELECT id, name FROM zones ORDER BY name")}
+
+
+def _export_where(form):
+    """WHERE for the export: core.sub_filters for status and the date ranges, then the many-choice filters.
+    Every value goes in as a parameter; anything not in the right shape is ignored, never guessed."""
+    one_val = {k: form.get(k, "") for k in ("q", "status", "exp_from", "exp_to", "join_from", "join_to", "act_from", "act_to")}
+    if one_val["status"] not in dict(EXPORT_STATUSES):
+        one_val["status"] = ""
+    where, params = sub_filters(one_val)
+    extra = []
+
+    def many(key, ok):
+        return [v for v in dict.fromkeys(x.strip() for x in form.getlist(key)) if v and ok(v)][:500]
+    sellers = many("seller", lambda v: len(v) <= 64)
+    if sellers:
+        extra.append("s.created_by IN (%s)" % ",".join(["%s"] * len(sellers)))
+        params += sellers
+    plans = [int(v) for v in many("plan", str.isdigit)]
+    if plans:
+        extra.append("s.plan_id IN (%s)" % ",".join(["%s"] * len(plans)))
+        params += plans
+    nas_ips = many("nas", lambda v: NAS_NAME_RE.match(v))
+    if nas_ips:
+        marks = ",".join(["%s"] * len(nas_ips))
+        extra.append("(s.nas_ip IN (%s) OR s.username IN (SELECT username FROM radacct WHERE acctstoptime IS NULL "
+                     "AND nasipaddress IN (%s)))" % (marks, marks))
+        params += nas_ips + nas_ips
+    areas = many("area", lambda v: len(v) <= 64)
+    if areas:
+        extra.append("s.area IN (%s)" % ",".join(["%s"] * len(areas)))
+        params += areas
+    zones = [int(v) for v in many("zone", str.isdigit)]
+    if zones:
+        extra.append("s.area IN (SELECT name FROM areas WHERE zone_id IN (%s))" % ",".join(["%s"] * len(zones)))
+        params += zones
+    grace = form.get("grace", "")
+    if grace == "on":
+        extra.append(core.GRACE_ON)
+    elif grace == "off":
+        extra.append("NOT COALESCE(" + core.GRACE_ON + ", 0)")
+    days = form.get("expiring", "")
+    if days in dict(EXPORT_EXPIRING):
+        extra.append("s.status = 'active' AND s.expiry_date IS NOT NULL AND " + core.PKG_END + " > NOW() AND "
+                     + core.PKG_END + " <= NOW() + INTERVAL %d DAY" % int(days))
+    if extra:
+        where = (where + " AND " if where else " WHERE ") + " AND ".join("(%s)" % e for e in extra)
+    return where, params
+
+
+@app.route("/subscribers/export.csv", methods=["GET", "POST"])
+@admin_required
 def subscribers_export():
-    with_pw = request.args.get("passwords") == "1" and g.me["role"] == "admin"
-    where, params = sub_filters(request.args)
-    rows = q("SELECT s.username, rc.value AS password, s.full_name, s.phone, s.email, s.address, s.area, "
-             "p.name AS plan, s.status, s.expiry_date, s.static_ip, s.created_at" + BASE_FROM +
-             " LEFT JOIN radcheck rc ON rc.username = s.username AND rc.attribute = 'Cleartext-Password'" +
-             where + " ORDER BY s.username", params)
+    """Admins only. One row per subscriber: the password comes from that same username's RADIUS row (a subquery, so a
+    row can never pick up another customer's password or appear twice)."""
+    form = request.form if request.method == "POST" else request.args
+    where, params = _export_where(form)
+    rows = q("SELECT s.id, s.username, (SELECT rc.value FROM radcheck rc WHERE rc.username = s.username "
+             "AND rc.attribute = 'Cleartext-Password' ORDER BY rc.id DESC LIMIT 1) AS password, s.full_name, s.phone, "
+             "s.email, s.identity, s.address, s.area, (SELECT z.name FROM areas a JOIN zones z ON z.id = a.zone_id "
+             "WHERE a.name = s.area LIMIT 1) AS zone, p.name AS plan, "
+             "CASE WHEN s.status = 'suspended' THEN 'suspended' WHEN " + db.ENDED + " THEN 'expired' ELSE 'active' END AS status, "
+             "s.expiry_date, s.static_ip, s.mac_bind, s.nas_ip, s.created_by AS salesperson, s.balance, s.created_at"
+             + BASE_FROM + where + " ORDER BY s.username", params)
+    data = [[r[c] if r[c] is not None else "" for c in EXPORT_COLUMNS] for r in rows]
+    for line in data:                  # dates and money as plain text/numbers so both file types read the same
+        for i, v in enumerate(line):
+            if isinstance(v, (date, datetime)):
+                line[i] = v.isoformat(sep=" ") if isinstance(v, datetime) else v.isoformat()
+            elif not isinstance(v, (str, int, float)):
+                line[i] = float(v) if EXPORT_COLUMNS[i] == "balance" else str(v)
+    kind = "xlsx" if form.get("type") == "xlsx" else "csv"     # the dialog sends xlsx by default; old links get CSV
+    audit("export", "subscribers", "%d rows, with passwords, %s" % (len(rows), kind))
+    commit()
+    stamp = date.today().isoformat()
+    if kind == "xlsx":
+        import mod_ledger
+        # every text cell is an inline string: Excel keeps 017.. phones and 0012 passwords as typed and never runs them,
+        # so the username, password and phone columns go out exactly as stored
+        raw = {EXPORT_COLUMNS.index(c) for c in ("username", "password", "phone")}
+        return Response(mod_ledger._xlsx(EXPORT_COLUMNS, data, raw=raw, sheet="Subscribers"),
+                        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": "attachment; filename=subscribers-%s.xlsx" % stamp,
+                                 "Cache-Control": "no-store"})
     out = io.StringIO()
     out.write("﻿")
     writer = core.csv_writer(out)
-    cols = EXPORT_COLUMNS if with_pw else [c for c in EXPORT_COLUMNS if c != "password"]
-    writer.writerow(cols)
-    for r in rows:
-        writer.writerow([r[c] if r[c] is not None else "" for c in cols])
-    audit("export", "subscribers", "%d rows%s" % (len(rows), ", with passwords" if with_pw else ""))
-    commit()
+    writer.writerow(EXPORT_COLUMNS)
+    writer.writerows(data)
     return Response(out.getvalue(), mimetype="text/csv; charset=utf-8", headers={
-        "Content-Disposition": "attachment; filename=subscribers-%s.csv" % date.today().isoformat()})
+        "Content-Disposition": "attachment; filename=subscribers-%s.csv" % stamp, "Cache-Control": "no-store"})
 
 
 # ====================================================================

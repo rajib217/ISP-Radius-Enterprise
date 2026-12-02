@@ -14,7 +14,7 @@
   {% if can('subscribers', 'edit') %}<a class="btn primary" href="{{ url_for('subscriber_new') }}">{{ icon('plus') }}Subscriber</a>{% endif %}
   {% if can('subscribers', 'edit') and (can_fn('sub.activation') or can_fn('sub.mass_activation')) %}<a class="btn primary" href="{{ url_for('subscriber_activation') }}">{{ icon('check') }}Activation</a>{% endif %}
   {% if can('subscribers', 'edit') %}<a class="btn primary" href="{{ url_for('import_csv') }}">{{ icon('upload') }}Import</a>{% endif %}
-  {% if can('subscribers') %}<a class="btn primary" href="{{ url_for('subscribers_export') }}">{{ icon('download') }}Export</a>{% endif %}
+  {% if me.role == 'admin' %}<button class="btn primary" type="button" data-open="export-dlg">{{ icon('download') }}Export</button>{% endif %}
   {% if can('accounting', 'edit') %}<a class="btn primary" href="{{ url_for('payments') }}">{{ icon('file') }}New Invoice</a>{% endif %}
   {% if can('tickets', 'edit') %}<a class="btn primary" href="{{ url_for('ticket_new') }}">{{ icon('ticket') }}Add Ticket</a>{% endif %}
 {% if me.role in ('reseller', 'subreseller', 'retailer') %}<a class="btn primary" href="{{ url_for('add_balance') }}">{{ icon('wallet') }}Add Balance</a>{% endif %}
@@ -273,4 +273,5 @@
   {% endif %}
 </div>
 {% endif %}
+{% include "_export_dialog.html" %}
 {% endblock %}

@@ -1,0 +1,27 @@
+{# Export Subscribers: admins only. Included by the dashboard and the subscribers list; opened by data-open="export-dlg". #}
+{% if me and me.role == 'admin' %}{% set xc = export_choices() %}
+<dialog class="modal" id="export-dlg" aria-labelledby="export-title">
+  <form method="post" action="{{ url_for('subscribers_export') }}" autocomplete="off">
+    {{ csrf_input() }}<input type="hidden" name="q">
+    <div class="modal-head"><h2 id="export-title">Export Subscribers</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
+    <div class="modal-body">
+      <div class="notice-box">{{ icon('alert') }}<span>The file downloads straight away. It holds every customer's <b>password</b>: keep it safe and delete it when done. Empty filters mean all customers.</span></div>
+      <div class="grid-2">
+        <div class="field"><label class="lbl" for="x-status">Profile Status</label><select id="x-status" name="status"><option value="">All</option>{% for k, label in xc.statuses %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></div>
+        <div class="field"><label class="lbl" for="x-grace">Grace Period Status</label><select id="x-grace" name="grace"><option value="">All</option><option value="on">In grace period</option><option value="off">Not in grace period</option></select></div>
+        <div class="field"><label class="lbl" for="x-seller">Salesperson</label><select id="x-seller" name="seller" multiple size="5">{% for s in xc.sellers %}<option value="{{ s.username }}">{{ s.username }}{% if s.full_name %} - {{ s.full_name }}{% endif %} ({{ s.role }})</option>{% endfor %}</select><div class="help">None picked = all. Ctrl+click to pick several.</div></div>
+        <div class="field"><label class="lbl" for="x-plan">Packages</label><select id="x-plan" name="plan" multiple size="5">{% for p in xc.plans %}<option value="{{ p.id }}">{{ p.label or p.name }}</option>{% endfor %}</select><div class="help">None picked = all.</div></div>
+        <div class="field"><label class="lbl" for="x-nas">NAS</label><select id="x-nas" name="nas" multiple size="4">{% for r in xc.nas %}<option value="{{ r.nasname }}">{{ r.shortname or r.nasname }} ({{ r.nasname }})</option>{% endfor %}</select><div class="help">The customer's saved router, or a live session on it now.</div></div>
+        <div class="field"><label class="lbl" for="x-zone">Zone</label><select id="x-zone" name="zone" multiple size="4">{% for z in xc.zones %}<option value="{{ z.id }}">{{ z.name }}</option>{% endfor %}</select><div class="help">Customers in the areas that belong to the zone.</div></div>
+        <div class="field"><label class="lbl" for="x-area">Area</label><select id="x-area" name="area" multiple size="4">{% for a in xc.areas %}<option value="{{ a.name }}">{{ a.name }}</option>{% endfor %}</select></div>
+        <div class="field"><label class="lbl" for="x-exp">Expiring In</label><select id="x-exp" name="expiring"><option value="">Any time</option>{% for k, label in xc.expiring %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select><div class="help">Active, not ended yet, ends within this time.</div></div>
+        <div class="field"><span class="lbl">Expiration Date Range</span><div class="grid-2"><input type="date" name="exp_from" aria-label="Expiration from"><input type="date" name="exp_to" aria-label="Expiration to"></div></div>
+        <div class="field"><span class="lbl">Join Date Range</span><div class="grid-2"><input type="date" name="join_from" aria-label="Joined from"><input type="date" name="join_to" aria-label="Joined to"></div></div>
+        <div class="field"><span class="lbl">Activation Date Range</span><div class="grid-2"><input type="date" name="act_from" aria-label="Activated from"><input type="date" name="act_to" aria-label="Activated to"></div><div class="help">A payment that added days (Activation or Renew) in this range.</div></div>
+        <div class="field"><label class="lbl" for="x-type">Export Type</label><select id="x-type" name="type"><option value="xlsx">Excel (.xlsx) - recommended</option><option value="csv">CSV</option></select><div class="help">Excel keeps phone numbers and passwords exactly (0171..., 0012). A CSV opened in Excel can drop leading zeros.</div></div>
+      </div>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn" data-close>Close</button><button class="btn primary" type="submit">{{ icon('download') }}Submit</button></div>
+  </form>
+</dialog>
+{% endif %}
