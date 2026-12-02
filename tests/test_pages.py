@@ -1970,6 +1970,43 @@ def check_rules(flask_app, ids):
             radius.resync_username(_cur_f, _fa["username"])
         _cf.commit()
 
+    # ---- Edit subscriber: the administrator sets the expiry date and time; RADIUS Expiration follows; a seller gets no
+    # time box and cannot change the time; a bad time is refused
+    _tt = one("SELECT * FROM subscribers WHERE username = 'mirpur.rahim'")
+    _tdate = (date.today() + timedelta(days=20)).isoformat()
+
+    def _tedit(c, **over):
+        f = {"_csrf": "ci", "full_name": _tt["full_name"], "phone": _tt["phone"] or "", "email": _tt["email"] or "",
+             "address": _tt["address"] or "", "area": _tt["area"] or "", "plan_id": str(_tt["plan_id"]),
+             "status": _tt["status"], "expiry_date": _tdate, "static_ip": _tt["static_ip"] or "", "notes": _tt["notes"] or "",
+             "identity": _tt["identity"] or "8877001122"}
+        f.update(over)
+        return c.post("/subscribers/%d/edit" % _tt["id"], data=f)
+    _tpage = adm.get("/subscribers/%d/edit" % _tt["id"]).get_data(as_text=True)
+    _tedit(adm, expiry_time="14:30")
+    _t1 = one("SELECT expiry_date, expiry_time FROM subscribers WHERE id = %s", (_tt["id"],))
+    _texp = one("SELECT value FROM radcheck WHERE username = %s AND attribute = 'Expiration'", (_tt["username"],))
+    _tbad = _tedit(adm, expiry_time="25:99").get_data(as_text=True)
+    _t2 = one("SELECT expiry_time FROM subscribers WHERE id = %s", (_tt["id"],))
+    _tedit(adm, expiry_time="")
+    _t3 = one("SELECT expiry_time FROM subscribers WHERE id = %s", (_tt["id"],))
+    run("UPDATE subscribers SET expiry_time = '09:15' WHERE id = %s", (_tt["id"],))
+    _tsel = client(ids["reseller"])
+    _tsp = _tsel.get("/subscribers/%d/edit" % _tt["id"])
+    _tedit(_tsel, expiry_time="18:00")
+    _t4 = one("SELECT expiry_time FROM subscribers WHERE id = %s", (_tt["id"],))
+    check('name="expiry_time"' in _tpage and _t1["expiry_date"].isoformat() == _tdate and _t1["expiry_time"] == "14:30"
+          and _texp and "14:30" in _texp["value"] and "Use a time like 14:30." in _tbad and _t2["expiry_time"] == "14:30"
+          and _t3["expiry_time"] is None and 'name="expiry_time"' not in _tsp.get_data(as_text=True) and _t4["expiry_time"] == "09:15",
+          "edit: only the administrator sets the expiry time (RADIUS follows, empty = package time, bad time refused) %r"
+          % ([_t1, _texp, _t2, _t3, _t4],))
+    run("UPDATE subscribers SET expiry_date = %s, expiry_time = %s, notes = %s, identity = %s WHERE id = %s",
+        (_tt["expiry_date"], _tt["expiry_time"], _tt["notes"], _tt["identity"], _tt["id"]))
+    with db.connect() as _ct:
+        with _ct.cursor() as _cur_t:
+            radius.resync_username(_cur_t, _tt["username"])
+        _ct.commit()
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]

@@ -18,12 +18,12 @@
       {% if mode == 'new' %}
         {{ field('Username', 'username', form.username, errors.username, attrs='required autofocus autocapitalize="off" spellcheck="false"', help='Letters, numbers and . _ @ -') }}
       {% else %}
-        {{ field('Username', 'username', sub.username, None, attrs='readonly', help='The username cannot be changed. Create a new subscriber instead.') }}
+        {{ field('Username', 'username', sub.username, None, attrs='readonly autocomplete="off" data-lpignore="true" data-1p-ignore data-bwignore', help='The username cannot be changed. Create a new subscriber instead.') }}
       {% endif %}
       <div class="field {{ 'bad' if errors.password }}">
         <label class="lbl" for="password">Password</label>
         <div class="input-row">
-          <input id="password" name="password" type="{{ 'text' if mode == 'new' else 'password' }}"{% if mode == 'edit' and not can_fn('svc.conn_pw') %} disabled{% endif %} value="{{ form.password or '' }}" {{ 'required' if mode == 'new' }} autocomplete="new-password" spellcheck="false">
+          <input id="password" name="password" type="{{ 'text' if mode == 'new' else 'password' }}"{% if mode == 'edit' and not can_fn('svc.conn_pw') %} disabled{% endif %} value="{{ form.password or '' }}" {{ 'required' if mode == 'new' }} autocomplete="new-password" data-lpignore="true" data-1p-ignore data-bwignore spellcheck="false">
           <button class="btn" type="button" data-gen="password">Generate</button>
         </div>
         {% if errors.password %}<div class="err">{{ errors.password }}</div>
@@ -46,7 +46,15 @@
       </div>
       <div class="field {{ 'bad' if errors.expiry_date }}">
         <label class="lbl" for="expiry_date">Expiry date</label>
+        {% if mode == 'edit' and me.role == 'admin' %}<div class="grid-2" style="gap:8px">
+          <input id="expiry_date" name="expiry_date" type="date" value="{{ form.expiry_date or '' }}">
+          <input id="expiry_time" name="expiry_time" type="time" value="{{ form.expiry_time or '' }}" aria-label="Expiry time">
+        </div>
+        <div class="help">Date and time the account ends. Leave the time empty to use the package's own time (else 11:59 PM).</div>
+        {% else %}
         <input id="expiry_date" name="expiry_date" type="date" value="{{ form.expiry_date or '' }}"{% if not can_fn('sub.expiry') %} disabled{% endif %}>
+        {% endif %}
+        {% if errors.expiry_time %}<div class="err">{{ errors.expiry_time }}</div>{% endif %}
         {% if not can_fn('sub.expiry') %}<div class="help">{{ 'The expiry date changes only when the customer is activated.' if mode == 'edit' else 'A new customer starts expired. Use Activation to start the service.' }}</div>{% endif %}
         {% if errors.expiry_date %}<div class="err">{{ errors.expiry_date }}</div>{% endif %}
         {% if can_fn('sub.expiry') %}<div class="chips" style="margin-top:8px">

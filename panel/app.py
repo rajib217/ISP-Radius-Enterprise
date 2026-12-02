@@ -950,10 +950,21 @@ def subscriber_edit(sid):
     form["plan_id"] = str(sub["plan_id"] or "")
     form["static_ip"] = sub["static_ip"] or ""
     form["password"] = ""
+    form["expiry_time"] = sub.get("expiry_time") or ""
     form["where"] = "%.6f, %.6f" % (sub["lat"], sub["lng"]) if sub.get("lat") is not None and sub.get("lng") is not None else ""
     if request.method == "POST":
         form, errors = read_sub_form(request.form, creating=False, sub_id=sid)
         form["username"] = sub["username"]
+        # the time the account ends: only the administrator sets it here (empty = the package's time, else 23:59);
+        # everyone else keeps the customer's current time
+        new_time = sub.get("expiry_time")
+        if g.me["role"] == "admin" and "expiry_time" in request.form:
+            new_time = request.form.get("expiry_time", "").strip()[:5] or None
+            if new_time and not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", new_time):
+                errors["expiry_time"] = "Use a time like 14:30."
+            if not form["expiry"]:
+                new_time = None                # no expiry date: no time either
+        form["expiry_time"] = new_time or ""
         if not errors:
             plan = get_plan(int(form["plan_id"])) if form["plan_id"] else None
             x("UPDATE subscribers SET full_name=%s, phone=%s, email=%s, address=%s, area=%s, plan_id=%s, "
@@ -961,20 +972,24 @@ def subscriber_edit(sid):
               (form["full_name"], form["phone"], form["email"], form["address"], form["area"],
                plan["id"] if plan else None, form["status"], form["expiry"],
                form["static_ip"] or None, form["notes"], form["identity"], sid))
+            if new_time != sub.get("expiry_time"):        # before the RADIUS sync, which reads it for Expiration
+                x("UPDATE subscribers SET expiry_time = %s WHERE id = %s", (new_time, sid))
             x("UPDATE subscribers SET lat = %s, lng = %s WHERE id = %s",
               (form["pos"][0] if form["pos"] else None, form["pos"][1] if form["pos"] else None, sid))
             with get_db().cursor() as cur:
                 radius.sync_subscriber(cur, sub["username"], plan, form["status"], form["expiry"],
                                        form["static_ip"] or None, password=form["password"] or None)
             core.remember_area(form["area"])
-            audit("subscriber_updated", sub["username"],
-                  "password changed" if form["password"] else "")
+            audit("subscriber_updated", sub["username"], "; ".join(t for t in (
+                "password changed" if form["password"] else "",
+                "expiry %s %s" % (form["expiry"] or "none", new_time or "package time")
+                if (form["expiry"] != sub["expiry_date"] or new_time != sub.get("expiry_time")) else "") if t))
             commit()
             # the router keeps a live session on its old speed / IP / access until it reconnects: drop it when the
             # package, status or IP changed, or the new expiry ends the account now (the reconnect gets the new rows)
             now = datetime.now()
             old_end = radius.account_end(sub, get_plan(sub["plan_id"]) if sub["plan_id"] else None)
-            new_end = radius.account_end(dict(sub, expiry_date=form["expiry"]), plan)
+            new_end = radius.account_end(dict(sub, expiry_date=form["expiry"], expiry_time=new_time), plan)
             changed = ((plan["id"] if plan else None) != sub["plan_id"] or form["status"] != sub["status"]
                        or (form["static_ip"] or None) != (sub["static_ip"] or None)
                        or (new_end is not None and new_end <= now and (old_end is None or old_end > now)))
