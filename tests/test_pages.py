@@ -1939,6 +1939,37 @@ def check_rules(flask_app, ids):
     check(adm.get("/network/graph").status_code == 404 and ">Graph<" not in _nas_pg and "/network/graph" not in _nas_pg,
           "Network > Graph is gone (page, menu and NAS page button)")
 
+    # ---- Activation: the administrator's Custom Expiry with Payment off only moves the date (customer not charged, even
+    # with a zero balance); with Payment on and too little received it is still refused
+    _fa = one("SELECT * FROM subscribers WHERE created_by NOT IN (SELECT username FROM panel_admins WHERE role IN "
+              "('reseller', 'subreseller', 'retailer')) AND plan_id IS NOT NULL ORDER BY id LIMIT 1")
+    run("UPDATE subscribers SET balance = 0 WHERE id = %s", (_fa["id"],))
+    _fbase = max(_fa["expiry_date"] or date.today(), date.today())
+    _fdate = _fbase + timedelta(days=10)
+    _fn0 = one("SELECT COUNT(*) AS c FROM payments WHERE subscriber_id = %s", (_fa["id"],))["c"]
+    adm.post("/subscribers/activate", data={"_csrf": "ci", "username": _fa["username"], "plan_id": str(_fa["plan_id"]),
+                                            "custom": "on", "expiry": (_fbase + timedelta(days=5)).isoformat(),
+                                            "expiry_time": "10:00", "payment": "on", "method": "cash", "amount": "0"})
+    _fmid = one("SELECT expiry_date, balance FROM subscribers WHERE id = %s", (_fa["id"],))
+    adm.post("/subscribers/activate", data={"_csrf": "ci", "username": _fa["username"], "plan_id": str(_fa["plan_id"]),
+                                            "custom": "on", "expiry": _fdate.isoformat(), "expiry_time": "10:00"})
+    _faft = one("SELECT expiry_date, expiry_time, balance FROM subscribers WHERE id = %s", (_fa["id"],))
+    _fpay = one("SELECT amount, method FROM payments WHERE subscriber_id = %s ORDER BY id DESC LIMIT 1", (_fa["id"],))
+    _fn1 = one("SELECT COUNT(*) AS c FROM payments WHERE subscriber_id = %s", (_fa["id"],))["c"]
+    _fact = adm.get("/subscribers/activation").get_data(as_text=True)
+    check(_fmid["expiry_date"] == _fa["expiry_date"] and float(_fmid["balance"]) == 0
+          and _faft["expiry_date"] == _fdate and _faft["expiry_time"] == "10:00" and float(_faft["balance"]) == 0
+          and _fpay and float(_fpay["amount"]) == 0 and _fpay["method"] == "free" and _fn1 == _fn0 + 1
+          and 'data-admin-free="1"' in _fact,
+          "activation: admin custom expiry with Payment off sets the date free; too little cash is still refused %r"
+          % ([_fmid["expiry_date"], _faft["expiry_date"], _fdate, _faft["balance"], _fpay],))
+    run("UPDATE subscribers SET expiry_date = %s, expiry_time = %s, balance = %s, status = %s WHERE id = %s",
+        (_fa["expiry_date"], _fa["expiry_time"], _fa["balance"], _fa["status"], _fa["id"]))
+    with db.connect() as _cf:
+        with _cf.cursor() as _cur_f:
+            radius.resync_username(_cur_f, _fa["username"])
+        _cf.commit()
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]

@@ -1,5 +1,5 @@
 <form class="actform{{ ' act-in-modal' if act_modal }}" id="act-form" method="post" action="{{ url_for('subscriber_activate') }}" autocomplete="off"
-      data-lookup="{{ url_for('subscriber_lookup') }}" data-charge="{{ url_for('subscriber_charge_info') }}" data-currency="{{ currency }}">
+      data-lookup="{{ url_for('subscriber_lookup') }}" data-charge="{{ url_for('subscriber_charge_info') }}" data-currency="{{ currency }}"{% if me.role == 'admin' %} data-admin-free="1"{% endif %}>
   {{ csrf_input() }}{% if back %}<input type="hidden" name="next" value="{{ back }}">{% elif act_modal %}<input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">{% endif %}<input type="hidden" name="print" value="1" id="act-print" disabled>
   {% if act_modal %}<div class="modal-head"><h2 id="act-title">Activation</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
   <div class="modal-body act-body">{% endif %}
@@ -10,7 +10,7 @@
     <div class="actbox acttoggles">
       {% if can_fn('sub.custom_expiry') %}<div class="field"><label class="lbl" for="act-custom">Custom Expiry</label><span class="switch"><input id="act-custom" type="checkbox" name="custom"><i></i></span></div>{% endif %}
       <div class="field"><label class="lbl" for="act-paytog">Payment</label><span class="switch"><input id="act-paytog" type="checkbox" name="payment" checked aria-describedby="act-paytog-help"><i></i></span>
-        <div class="help" id="act-paytog-help">Off: the package is paid from the subscriber's balance.</div></div>
+        <div class="help" id="act-paytog-help">Off: the package is paid from the subscriber's balance.{% if me.role == 'admin' %} With Custom Expiry on: only the date changes, the customer is not charged.{% endif %}</div></div>
     </div>
     <div class="help" style="margin:-4px 0 0">Without Custom Expiry the package ends at the time of activation (for example 30 days from now, same time), or at the package's own fixed time.</div>
 

@@ -28,6 +28,8 @@
     showMoney();
   }
   function fromBalance() { return !$("act-paytog").checked || $("act-method").value === "balance"; }
+  // the administrator's custom expiry with Payment off: only the date moves (server: mod_subs.subscriber_activate)
+  function adminFree() { return form.dataset.adminFree === "1" && !!($("act-custom") && $("act-custom").checked) && !$("act-paytog").checked; }
 
   // --- what the customer pays and how their balance changes (server rules: mod_subs.subscriber_activate)
   function showMoney() {
@@ -35,6 +37,10 @@
     box.classList.remove("bad");
     if (!quote || quote.price === null) { box.hidden = true; return; }
     var p = Number(quote.price), b = Number(quote.balance), txt, after;
+    if (adminFree()) {
+      box.textContent = "Custom expiry by the administrator: the customer is not charged. Subscriber balance stays " + cur + " " + money(b) + ".";
+      box.hidden = false; return;
+    }
     if (fromBalance()) {
       after = b - p;
       txt = "Package price " + cur + " " + money(p) + " is taken from the subscriber balance (" + cur + " " + money(b) + " → " + cur + " " + money(after) + ").";

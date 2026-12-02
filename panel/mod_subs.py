@@ -405,16 +405,20 @@ def subscriber_charge_info():
 
 
 def activate_one(sub, plan, days, from_balance, method, received, custom=False, custom_time="", user_note="",
-                 notify=True, label="Activation"):
+                 notify=True, label="Activation", free=False):
     """Activate / renew one customer for `days` on `plan` (the rules of the Activation window, also used by Mass
     Activation). Nothing is committed here: the caller commits, or rolls back on failure.
 
     from_balance: the whole price comes out of the customer's balance; otherwise `received` (money taken by `method`)
     pays it, extra goes into the balance and a shortfall is taken from it. A seller also pays their own package cost
     (charge_me). Returns {"ok": True, "expiry", "time", "price", "method", "change"} or {"ok": False, "error", "seller"}
-    where seller=True means the seller's own balance ran out (no point trying further customers)."""
+    where seller=True means the seller's own balance ran out (no point trying further customers).
+    free: the administrator's custom expiry with Payment off - only the date moves; the customer pays nothing and their
+    balance is not touched (the seller who owns the customer still pays their own cost, as for any activation)."""
     plan_id = plan["id"]
-    price = customer_price(sub, plan, days)
+    price = 0.0 if free else customer_price(sub, plan, days)
+    if free:
+        from_balance, received = False, 0.0
     have = round(float(sub["balance"] or 0), 2)
     # what the customer's balance changes by: the whole price when paid from the balance; otherwise money received
     # beyond the price is added to it, and a shortfall is taken from it
@@ -455,7 +459,9 @@ def activate_one(sub, plan, days, from_balance, method, received, custom=False, 
                 text = "Rest of activation from balance (received %.2f, package %.2f)" % (received, price)
             cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
                         (sub["id"], change, after, text[:255], g.me["username"]))
-    if from_balance:
+    if free:
+        pay_method, auto = "free", "Custom expiry by the administrator, no charge to the customer"
+    elif from_balance:
         pay_method, auto = "balance", "Paid from the customer's balance"
     elif change > 0:
         pay_method, auto = method, "Received %.2f, %.2f added to the balance" % (received, change)
@@ -682,8 +688,10 @@ def subscriber_activate():
     except (ValueError, AssertionError):
         flash("Pick an expiry date after %s (within 10 years) and enter a valid amount." % base.strftime("%d %b %Y"), "error")
         return redirect(back)
+    # the administrator's custom expiry with Payment off: only the date moves, nothing is taken from the customer
+    free = custom and not paying and g.me["role"] == "admin"
     res = activate_one(sub, plan, days, from_balance, method, received, custom,
-                       custom_time if custom else "", f.get("note", "").strip())
+                       custom_time if custom else "", f.get("note", "").strip(), free=free)
     if not res["ok"]:
         flash(res["error"], "error")
         return redirect(back)
