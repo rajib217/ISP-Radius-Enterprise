@@ -2,10 +2,9 @@
 {% from "_macros.html" import icon, simple_pager %}
 {% block title %}Sessions{% endblock %}
 {% block content %}
-<div class="page-head"><div><h1>Logs</h1><p class="sub">Every PPPoE session RADIUS has recorded, newest first.</p></div>
+<div class="page-head"><div><h1>Sessions</h1><p class="sub">Every PPPoE session RADIUS has recorded, newest first.</p></div>
   {% if can_fn('log.sess_x') %}<div class="actions"><a class="btn" href="{{ url_for('logs_sessions_export', q=request.args.get('q') or None) }}">{{ icon('download') }}CSV</a></div>{% endif %}</div>
 <section class="panel">
-  {% include "_logs_tabs.html" %}
   <form class="filters" method="get">
     <div class="search">{{ icon('search') }}<input type="search" name="q" value="{{ request.args.get('q', '') }}" placeholder="Username starts with…" aria-label="Search"></div>
     <select name="state" aria-label="State"><option value="">All sessions</option><option value="online" {{ 'selected' if request.args.get('state') == 'online' }}>Online now</option><option value="closed" {{ 'selected' if request.args.get('state') == 'closed' }}>Ended</option></select>

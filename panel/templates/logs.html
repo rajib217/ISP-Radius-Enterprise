@@ -1,11 +1,10 @@
 {% extends "base.html" %}
 {% from "_macros.html" import icon, simple_pager %}
-{% block title %}Logs{% endblock %}
+{% block title %}{{ 'Panel activity' if tab == 'activity' else 'Login attempts' }}{% endblock %}
 {% block content %}
-<div class="page-head"><div><h1>Logs</h1><p class="sub">Login attempts seen by RADIUS, and actions taken in this panel.</p></div>
+<div class="page-head"><div><h1>{{ 'Panel activity' if tab == 'activity' else 'Login attempts' }}</h1><p class="sub">{{ 'Actions taken in this panel, newest first.' if tab == 'activity' else 'Login attempts seen by RADIUS, newest first.' }}</p></div>
   {% if can_fn('log.act_x' if tab == 'activity' else 'log.login_x') %}<div class="actions"><a class="btn" href="{{ url_for('logs_export', tab=tab) }}">{{ icon('download') }}CSV</a></div>{% endif %}</div>
 <section class="panel">
-  {% include "_logs_tabs.html" %}
   <form class="filters" method="get">
     <input type="hidden" name="tab" value="{{ tab }}">
     <div class="search">{{ icon('search') }}<input type="search" name="q" value="{{ request.args.get('q', '') }}" placeholder="{{ 'Username starts with…' if tab == 'auth' else 'Admin, action or target starts with…' }}" aria-label="Search"></div>
