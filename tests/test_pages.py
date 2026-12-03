@@ -2074,6 +2074,42 @@ def check_rules(flask_app, ids):
           and (_smp_ip is not None or ("2 created" in _smp_r and sorted(_smp_made) == ["karim02", "rahim01"])),
           "import sample: real package names, future expiry, and it imports as it is %r" % (_smp_made,))
 
+    # ---- Admin gives balance to a sub-reseller "from the reseller": the reseller pays it (not company income), too little is
+    # refused, a minus gives it back to the reseller; unticked it is company money (Cashflow User Payment) as before
+    _bp = one("SELECT a.id, a.username, a.balance, a.parent_id, p.username AS pname, p.balance AS pbal FROM panel_admins a "
+              "JOIN panel_admins p ON p.id = a.parent_id WHERE a.id = %s", (ids["subreseller"],))
+    _bp_last = one("SELECT COALESCE(MAX(id), 0) AS m FROM user_ledger")["m"]
+    run("UPDATE panel_admins SET balance = 1000 WHERE id = %s", (_bp["parent_id"],))
+    run("UPDATE panel_admins SET balance = 0 WHERE id = %s", (_bp["id"],))
+    def _bp_give(amount, from_parent=True):
+        d = {"_csrf": "ci", "user_id": str(_bp["id"]), "method": "cash", "amount": str(amount), "note": "ci"}
+        if from_parent:
+            d["from_parent"] = "1"
+        adm.post("/admins/balance", data=d)
+        return [float(one("SELECT balance FROM panel_admins WHERE id = %s", (i,))["balance"]) for i in (_bp["parent_id"], _bp["id"])]
+    def _bp_income():
+        return one("SELECT COUNT(*) AS c " + __import__("db").TOPUP_FROM + " AND ul.id > %s AND ul.user_id IN (%s, %s)",
+                   (_bp_last, _bp["id"], _bp["parent_id"]))["c"]
+    _bp1 = _bp_give(300)
+    _bp_inc1 = _bp_income()
+    _bp2 = _bp_give(5000)
+    _bp3 = _bp_give(-100)
+    _bp_inc3 = _bp_income()
+    _bp4 = _bp_give(50, from_parent=False)
+    _bp_inc4 = _bp_income()
+    _bp_lines = [(r["user_id"] == _bp["parent_id"], float(r["amount"]), r["method"])
+                 for r in run_q("SELECT user_id, amount, method FROM user_ledger WHERE id > %s ORDER BY id", (_bp_last,))]
+    _bp_page = adm.get("/admins").get_data(as_text=True)
+    check(_bp1 == [700.0, 300.0] and _bp2 == [700.0, 300.0] and _bp3 == [800.0, 200.0] and _bp4 == [800.0, 250.0]
+          and _bp_inc1 == 0 and _bp_inc3 == 0 and _bp_inc4 == 1
+          and _bp_lines[:2] == [(True, -300.0, "transfer"), (False, 300.0, "transfer")]
+          and "data-bal-parent" in _bp_page and '"parent_name": "%s"' % _bp["pname"] in _bp_page,
+          "admin balance from the reseller: reseller pays (700/300), too little refused, minus goes back (800/200), "
+          "unticked = company income %r" % ([_bp1, _bp2, _bp3, _bp4, _bp_inc1, _bp_inc3, _bp_inc4],))
+    run("DELETE FROM user_ledger WHERE id > %s AND user_id IN (%s, %s)", (_bp_last, _bp["id"], _bp["parent_id"]))
+    run("UPDATE panel_admins SET balance = %s WHERE id = %s", (_bp["pbal"], _bp["parent_id"]))
+    run("UPDATE panel_admins SET balance = %s WHERE id = %s", (_bp["balance"], _bp["id"]))
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]

@@ -259,7 +259,7 @@ OWN_PAYMENT = ("(p.subscriber_id IS NULL OR p.subscriber_id NOT IN (SELECT id FR
 # corrections; the same rule as Accounting > Cashflow "User Payment"
 TOPUP_FROM = ("FROM user_ledger ul JOIN panel_admins a ON a.id = ul.user_id LEFT JOIN (SELECT ref_id, SUM(amount) AS adj "
               "FROM user_ledger WHERE method = 'correction' AND ref_id IS NOT NULL GROUP BY ref_id) cr ON cr.ref_id = ul.id "
-              "WHERE ul.amount > 0 AND ul.method NOT IN ('activation', 'correction') AND a.role IN ('reseller', 'subreseller', "
+              "WHERE ul.amount > 0 AND ul.method NOT IN ('activation', 'correction', 'transfer') AND a.role IN ('reseller', 'subreseller', "
               "'retailer') AND (ul.method = 'bkash' OR ul.created_by NOT IN (" + SELLERS_SQL + "))")
 TOPUP_AMOUNT = "(ul.amount + COALESCE(cr.adj, 0))"
 

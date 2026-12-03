@@ -636,7 +636,7 @@ def admins():
         roles_in = core.staff_roles() if group == "staff" else GROUPS[group][1]
         where = " WHERE a.role IN (%s)" % ",".join(["%s"] * len(roles_in))
         params = list(roles_in)
-    rows = q("SELECT a.*, d.name AS dept, z.name AS zone, par.username AS parent_name, "
+    rows = q("SELECT a.*, d.name AS dept, z.name AS zone, par.username AS parent_name, par.role AS parent_role, "
              "(SELECT COUNT(*) FROM subscribers s WHERE s.created_by = a.username) AS subs "
              "FROM panel_admins a LEFT JOIN departments d ON d.id = a.department_id "
              "LEFT JOIN zones z ON z.id = a.zone_id LEFT JOIN panel_admins par ON par.id = a.parent_id" + where +
@@ -698,7 +698,7 @@ def admins():
 @route("/admins/<int:aid>")
 @_users_gate("usr.view")
 def admin_view(aid):
-    u = q("SELECT a.*, d.name AS dept, z.name AS zone, par.username AS parent_name FROM panel_admins a "
+    u = q("SELECT a.*, d.name AS dept, z.name AS zone, par.username AS parent_name, par.role AS parent_role FROM panel_admins a "
           "LEFT JOIN departments d ON d.id = a.department_id LEFT JOIN zones z ON z.id = a.zone_id "
           "LEFT JOIN panel_admins par ON par.id = a.parent_id WHERE a.id = %s", (aid,), one=True) or abort(404)
     if _staff() and u["role"] == "admin":
@@ -970,13 +970,59 @@ def admin_balance():
     if new < 0:
         flash("The balance cannot go below zero (it is %.2f)." % float(row.get("balance") or 0), "error")
         return redirect(url_for("admin_view", aid=aid))
-    x("UPDATE panel_admins SET balance = %s WHERE id = %s", (new, aid))
-    insert("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) VALUES (%s, %s, %s, %s, %s, %s)",
-           (aid, amount, new, method, request.form.get("note", "").strip()[:255], g.me["username"]))
-    audit("user_balance", row["username"], "%+.2f -> %.2f (%s)" % (amount, new, method))
+    back = core.safe_next(request.form.get("next")) or url_for("admin_view", aid=aid)
+    # "Take it from <reseller>'s balance": a sub-reseller / retailer gets it from the seller right above them, as when that
+    # seller gives it themselves (so it is not company income); unticked, it is the company's money as before
+    parent = None
+    if request.form.get("from_parent") == "1" and row.get("parent_id"):
+        parent = q("SELECT id, username, role FROM panel_admins WHERE id = %s", (row["parent_id"],), one=True)
+        if not parent or parent["role"] not in core.SELLER_ROLES:
+            parent = None
+    note = request.form.get("note", "").strip()
+    with get_db().cursor() as cur:
+        if parent:
+            cur.execute("UPDATE panel_admins SET balance = balance - %s WHERE id = %s AND balance - %s >= 0",
+                        (amount, parent["id"], amount))
+            if cur.rowcount != 1:
+                cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (parent["id"],))
+                have = float(cur.fetchone()["balance"] or 0)
+                get_db().rollback()
+                flash("%s has only %.2f, so %.2f cannot be taken from them. Nothing was changed. Add balance to %s first, "
+                      "or untick \"Take it from %s's balance\"." % (parent["username"], have, amount, parent["username"],
+                                                                    parent["username"]), "error")
+                return redirect(back)
+            cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (parent["id"],))
+            p_after = float(cur.fetchone()["balance"])
+            cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) "
+                        "VALUES (%s, %s, %s, 'transfer', %s, %s)",
+                        (parent["id"], -amount, p_after,
+                         ("Balance %s %s (by %s, %s). %s" % ("to" if amount > 0 else "back from", row["username"],
+                                                            g.me["username"], method, note)).strip()[:255],
+                         g.me["username"]))
+        # added in the database, not the balance read above written back: a renewal charging them meanwhile is not lost
+        cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s AND balance + %s >= 0", (amount, aid, amount))
+        if cur.rowcount != 1:
+            get_db().rollback()
+            flash("%s's balance changed meanwhile. Nothing was changed; try again." % row["username"], "error")
+            return redirect(back)
+        cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (aid,))
+        new = float(cur.fetchone()["balance"])
+    if parent:
+        insert("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) VALUES (%s, %s, %s, 'transfer', %s, %s)",
+               (aid, amount, new, ("From %s (by %s, %s). %s" % (parent["username"], g.me["username"], method, note)).strip()[:255],
+                g.me["username"]))
+    else:
+        insert("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) VALUES (%s, %s, %s, %s, %s, %s)",
+               (aid, amount, new, method, note[:255], g.me["username"]))
+    audit("user_balance", row["username"], "%+.2f -> %.2f (%s)%s" % (amount, new, method,
+                                                                     ", from %s" % parent["username"] if parent else ""))
     commit()
-    flash("Balance of %s is now %.2f." % (row["username"], new), "success")
-    return redirect(core.safe_next(request.form.get("next")) or url_for("admin_view", aid=aid))
+    if parent:
+        flash("Balance of %s is now %.2f. %.2f was %s %s's balance." % (row["username"], new, abs(amount),
+              "taken from" if amount > 0 else "given back to", parent["username"]), "success")
+    else:
+        flash("Balance of %s is now %.2f." % (row["username"], new), "success")
+    return redirect(back)
 
 
 @route("/admins/<int:aid>/password", methods=["POST"])

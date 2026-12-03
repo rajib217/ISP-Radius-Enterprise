@@ -204,7 +204,7 @@ def _categories(kind=None):
 SELLER_TYPES = [("reseller", "Resellers"), ("subreseller", "Subresellers"), ("retailer", "Retailers")]
 # a balance topup the company received: money in for a reseller / sub-reseller / retailer (bKash, or added by staff),
 # not one seller passing balance to another, not a package cost and not a correction (corrections hang on their topup)
-TOPUP_WHERE = ("ul.amount > 0 AND ul.method NOT IN ('activation', 'correction') AND a.role IN ('reseller', 'subreseller', 'retailer') "
+TOPUP_WHERE = ("ul.amount > 0 AND ul.method NOT IN ('activation', 'correction', 'transfer') AND a.role IN ('reseller', 'subreseller', 'retailer') "
                "AND (ul.method = 'bkash' OR ul.created_by NOT IN (" + SELLERS_SQL + "))")
 # what each topup comes to after its corrections
 CORRECTIONS = ("LEFT JOIN (SELECT ref_id, SUM(amount) AS adj, COUNT(*) AS n FROM user_ledger WHERE method = 'correction' "
