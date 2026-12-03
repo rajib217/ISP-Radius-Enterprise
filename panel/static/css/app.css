@@ -3073,3 +3073,25 @@ dialog.modal.xp-modal { width: min(760px, 94vw); }
 .xp-grid { align-items: start; margin-bottom: 6px; }
 .xp-modal .notice-box { margin-bottom: 4px; }
 @media (max-width: 640px) { dialog.modal.xp-modal { width: calc(100vw - 16px); } }
+
+/* ---- Add Balance popup: who it is and their balance on top, method and amount side by side, the balance after Save ---- */
+dialog.modal.bal-modal { width: min(520px, 94vw); }
+.bal-modal .modal-body { gap: 14px; }
+.bal-who { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); }
+.bal-ico { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); }
+.bal-who-txt { display: grid; gap: 2px; min-width: 0; }
+.bal-who-txt .muted { font-size: 13px; }
+.bal-who-txt .muted b { color: var(--text); font-variant-numeric: tabular-nums; }
+.bal-name { border: 0 !important; background: none !important; box-shadow: none !important; padding: 0 !important; height: auto !important;
+  font: inherit; font-weight: 700; font-size: 16px; color: var(--text); pointer-events: none; }
+.bal-tip { margin: -6px 0 0; }
+.bal-from { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--accent); border-radius: var(--r-md);
+  background: var(--accent-soft); cursor: pointer; }
+.bal-from input { margin-top: 3px; flex: none; width: 16px; height: 16px; }
+.bal-from span { display: grid; gap: 3px; }
+.bal-from small { color: var(--text-muted); font-size: 12.5px; line-height: 1.45; }
+.bal-sum { display: grid; gap: 6px; padding: 10px 14px; border: 1px dashed var(--border-strong); border-radius: var(--r-md); font-size: 13.5px; }
+.bal-sum > div { display: flex; justify-content: space-between; gap: 12px; }
+.bal-sum b { font-variant-numeric: tabular-nums; }
+.bal-sum b.bad { color: var(--bad); }
+@media (max-width: 640px) { dialog.modal.bal-modal { width: calc(100vw - 16px); } }

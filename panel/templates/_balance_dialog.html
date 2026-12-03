@@ -1,28 +1,70 @@
-<dialog class="modal" id="bal-dlg" aria-labelledby="bal-title">
+{# Add Balance (admin / office staff): Users list and a user's profile. The list's wallet buttons fill it per row. #}
+{% set bal_parent = bal_user.parent_name if bal_user and bal_user.parent_role in ('reseller', 'subreseller', 'retailer') else '' %}
+<dialog class="modal bal-modal" id="bal-dlg" aria-labelledby="bal-title">
   <form method="post" action="{{ url_for('admin_balance') }}">
     {{ csrf_input() }}<input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}"><input type="hidden" name="user_id" value="{{ bal_user.id if bal_user else '' }}">
+    <input type="hidden" name="cur_balance" value="{{ '%.2f'|format(bal_user.balance or 0) if bal_user else '' }}">
+    <input type="hidden" name="parent_name" value="{{ bal_parent }}">
+    <input type="hidden" name="parent_balance" value="{{ '%.2f'|format(bal_user.parent_balance or 0) if bal_user and bal_parent else '' }}">
     <div class="modal-head"><h2 id="bal-title">Add Balance</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
-    <div class="modal-body stack">
-      <div class="field"><label class="lbl">User</label><input name="user_label" class="plainval" readonly value="{{ bal_user.username if bal_user else '' }}"></div>
-      <div class="field"><label class="lbl" for="bal-method">Payment Method <b class="req">*</b></label><select id="bal-method" name="method" required><option value="">Select A Method</option>{% for v, l in methods %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select></div>
-      <div class="field"><label class="lbl" for="bal-amt">Amount <b class="req">*</b></label><input id="bal-amt" name="amount" type="number" inputmode="decimal" step="0.01" placeholder="Enter Amount" required><div class="help">Use a minus sign to take balance away. As admin you add money to their balance; it is used when they activate customers.</div></div>
-      {% set bal_parent = bal_user.parent_name if bal_user and bal_user.parent_role in ('reseller', 'subreseller', 'retailer') else '' %}
-      <input type="hidden" name="parent_name" value="{{ bal_parent }}">
-      <div class="field{{ '' if bal_parent else ' hide' }}" data-bal-parent><label class="check"><input type="checkbox" name="from_parent" value="1" checked> Take it from <b data-bal-parent-name>{{ bal_parent }}</b>'s balance</label><div class="help">Ticked: the amount is taken from the reseller above them, as if that reseller gave it (not company income; refused if they do not have enough). Untick when the money was paid to the office.</div></div>
-      <div class="field"><label class="lbl" for="bal-note">Note</label><textarea id="bal-note" name="note" rows="3" maxlength="255"></textarea></div>
+    <div class="modal-body">
+      <div class="bal-who">
+        <span class="bal-ico">{{ icon('wallet') }}</span>
+        <div class="bal-who-txt"><input name="user_label" class="bal-name" readonly tabindex="-1" aria-label="User" value="{{ bal_user.username if bal_user else '' }}">
+          <span class="muted">Current balance <b data-bal-now>{{ currency }} {{ '%.2f'|format(bal_user.balance or 0) if bal_user else '' }}</b></span></div>
+      </div>
+      <div class="grid-2">
+        <div class="field"><label class="lbl" for="bal-method">Payment Method <b class="req">*</b></label><select id="bal-method" name="method" required><option value="">Select a method</option>{% for v, l in methods %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select></div>
+        <div class="field"><label class="lbl" for="bal-amt">Amount ({{ currency }}) <b class="req">*</b></label><input id="bal-amt" name="amount" type="number" inputmode="decimal" step="0.01" placeholder="0.00" required></div>
+      </div>
+      <p class="help bal-tip">Use a minus sign (for example -200) to take balance away. The balance is used when they activate customers.</p>
+      <label class="bal-from{{ '' if bal_parent else ' hide' }}" data-bal-parent>
+        <input type="checkbox" name="from_parent" value="1" checked>
+        <span><b>Take it from <span data-bal-parent-name>{{ bal_parent }}</span>'s balance</b>
+          <small>As if <span data-bal-parent-name>{{ bal_parent }}</span> gave it: not company income, refused if they do not have enough. Untick when the money was paid to the office.</small></span>
+      </label>
+      <div class="bal-sum hide" data-bal-sum>
+        <div><span data-bal-sum-user></span><b data-bal-after></b></div>
+        <div data-bal-sum-parent><span data-bal-sum-pname></span><b data-bal-pafter></b></div>
+      </div>
+      <div class="field"><label class="lbl" for="bal-note">Note</label><textarea id="bal-note" name="note" rows="2" maxlength="255" placeholder="Optional, for example: cash received at the office"></textarea></div>
     </div>
-    <div class="modal-foot"><button type="button" class="btn" data-close>Close</button><button class="btn primary" type="submit">Submit</button></div>
+    <div class="modal-foot"><button type="button" class="btn" data-close>Close</button><button class="btn primary" type="submit">{{ icon('wallet') }}Save balance</button></div>
   </form>
 </dialog>
 <script>
 (function () {
   var dlg = document.getElementById("bal-dlg"), form = dlg && dlg.querySelector("form");
   if (!form) return;
-  form.addEventListener("filled", function () {     /* each row's button says who is above that user */
-    var name = form.elements.parent_name.value || "";
-    dlg.querySelector("[data-bal-parent]").classList.toggle("hide", !name);
-    dlg.querySelector("[data-bal-parent-name]").textContent = name;
-    form.elements.from_parent.checked = true;
+  var cur = {{ (currency ~ ' ')|tojson }}, el = form.elements;
+  function q(s) { return dlg.querySelector(s); }
+  function money(n) { return cur + n.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
+  function num(v) { var n = parseFloat(v); return isNaN(n) ? null : n; }
+  /* what the balance will be after Save: theirs, and the reseller's when it is taken from them */
+  function sum() {
+    var amt = num(el.amount.value), now = num(el.cur_balance.value), pname = el.parent_name.value;
+    var fromP = !!pname && el.from_parent.checked, pnow = num(el.parent_balance.value);
+    if (amt === null || amt === 0 || now === null) { q("[data-bal-sum]").classList.add("hide"); return; }
+    var after = now + amt, pafter = pnow === null ? null : pnow - amt;
+    q("[data-bal-sum]").classList.remove("hide");
+    q("[data-bal-sum-user]").textContent = (el.user_label.value || "Balance") + " after";
+    var a = q("[data-bal-after]"); a.textContent = money(after); a.classList.toggle("bad", after < 0);
+    q("[data-bal-sum-parent]").classList.toggle("hide", !fromP || pafter === null);
+    if (fromP && pafter !== null) {
+      q("[data-bal-sum-pname]").textContent = pname + " after";
+      var b = q("[data-bal-pafter]"); b.textContent = money(pafter); b.classList.toggle("bad", pafter < 0);
+    }
+  }
+  form.addEventListener("filled", function () {     /* each row's button says who it is, their balance and who is above */
+    var name = el.parent_name.value || "", now = num(el.cur_balance.value);
+    q("[data-bal-parent]").classList.toggle("hide", !name);
+    Array.prototype.forEach.call(dlg.querySelectorAll("[data-bal-parent-name]"), function (n) { n.textContent = name; });
+    q("[data-bal-now]").textContent = now === null ? "" : money(now);
+    el.from_parent.checked = true; el.amount.value = ""; el.note.value = ""; el.method.value = "";
+    sum();
   });
+  el.amount.addEventListener("input", sum);
+  el.from_parent.addEventListener("change", sum);
+  sum();
 })();
 </script>

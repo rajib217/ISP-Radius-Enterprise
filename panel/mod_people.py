@@ -636,7 +636,7 @@ def admins():
         roles_in = core.staff_roles() if group == "staff" else GROUPS[group][1]
         where = " WHERE a.role IN (%s)" % ",".join(["%s"] * len(roles_in))
         params = list(roles_in)
-    rows = q("SELECT a.*, d.name AS dept, z.name AS zone, par.username AS parent_name, par.role AS parent_role, "
+    rows = q("SELECT a.*, d.name AS dept, z.name AS zone, par.username AS parent_name, par.role AS parent_role, par.balance AS parent_balance, "
              "(SELECT COUNT(*) FROM subscribers s WHERE s.created_by = a.username) AS subs "
              "FROM panel_admins a LEFT JOIN departments d ON d.id = a.department_id "
              "LEFT JOIN zones z ON z.id = a.zone_id LEFT JOIN panel_admins par ON par.id = a.parent_id" + where +
@@ -698,7 +698,7 @@ def admins():
 @route("/admins/<int:aid>")
 @_users_gate("usr.view")
 def admin_view(aid):
-    u = q("SELECT a.*, d.name AS dept, z.name AS zone, par.username AS parent_name, par.role AS parent_role FROM panel_admins a "
+    u = q("SELECT a.*, d.name AS dept, z.name AS zone, par.username AS parent_name, par.role AS parent_role, par.balance AS parent_balance FROM panel_admins a "
           "LEFT JOIN departments d ON d.id = a.department_id LEFT JOIN zones z ON z.id = a.zone_id "
           "LEFT JOIN panel_admins par ON par.id = a.parent_id WHERE a.id = %s", (aid,), one=True) or abort(404)
     if _staff() and u["role"] == "admin":
