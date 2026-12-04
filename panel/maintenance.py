@@ -118,28 +118,61 @@ def archive_accounting(conn, cur, months):
     moved = 0
     for _ in range(MAX_BATCHES):
         cur.execute(
-            "SELECT MAX(radacctid) AS m FROM (SELECT radacctid FROM radacct "
+            "SELECT radacctid FROM radacct "
             "WHERE acctstoptime IS NOT NULL AND acctstoptime < NOW() - INTERVAL %s MONTH "
-            "ORDER BY radacctid LIMIT 5000) t",
+            "ORDER BY radacctid LIMIT 5000",
             (months,),
         )
-        top = cur.fetchone()["m"]
-        if top is None:
+        ids = [r["radacctid"] for r in cur.fetchall()]
+        if not ids:
             break
+        # move these rows by primary key only: a range (radacctid <= top) would also lock the open sessions with a
+        # lower id that FreeRADIUS is updating, and hold up their interim updates
+        marks = ", ".join(["%s"] * len(ids))
         cur.execute(
             "INSERT IGNORE INTO radacct_archive SELECT * FROM radacct "
-            "WHERE radacctid <= %s AND acctstoptime IS NOT NULL "
+            "WHERE radacctid IN (" + marks + ") AND acctstoptime IS NOT NULL "
             "AND acctstoptime < NOW() - INTERVAL %s MONTH",
-            (top, months),
+            ids + [months],
         )
         cur.execute(
-            "DELETE FROM radacct WHERE radacctid <= %s AND acctstoptime IS NOT NULL "
+            "DELETE FROM radacct WHERE radacctid IN (" + marks + ") AND acctstoptime IS NOT NULL "
             "AND acctstoptime < NOW() - INTERVAL %s MONTH",
-            (top, months),
+            ids + [months],
         )
         moved += cur.rowcount
         conn.commit()
+        if len(ids) < 5000:
+            break
     return moved
+
+
+def close_stale(conn, cur, minutes):
+    """Close open sessions silent for longer than `minutes`. The candidates are found with a plain read (no locks), then
+    closed by primary key, so the live sessions FreeRADIUS is updating are never locked."""
+    closed = 0
+    for _ in range(MAX_BATCHES):
+        cur.execute(
+            "SELECT radacctid FROM radacct WHERE acctstoptime IS NULL "
+            "AND COALESCE(acctupdatetime, acctstarttime) < NOW() - INTERVAL %s MINUTE LIMIT 5000",
+            (minutes,),
+        )
+        ids = [r["radacctid"] for r in cur.fetchall()]
+        if not ids:
+            break
+        # checked again: an interim update that arrived meanwhile keeps the session open
+        cur.execute(
+            "UPDATE radacct SET acctstoptime = COALESCE(acctupdatetime, acctstarttime), "
+            "acctterminatecause = 'Stale-Session' "
+            "WHERE radacctid IN (" + ", ".join(["%s"] * len(ids)) + ") AND acctstoptime IS NULL "
+            "AND COALESCE(acctupdatetime, acctstarttime) < NOW() - INTERVAL %s MINUTE",
+            ids + [minutes],
+        )
+        closed += cur.rowcount
+        conn.commit()
+        if len(ids) < 5000:
+            break
+    return closed
 
 
 def send_reminders(conn, cur, s):
@@ -670,15 +703,7 @@ def main():
             interim = 600
         stale = max(stale, -(-interim * 2 // 60) + 5)
         try:
-            cur.execute(
-                "UPDATE radacct SET acctstoptime = COALESCE(acctupdatetime, acctstarttime), "
-                "acctterminatecause = 'Stale-Session' "
-                "WHERE acctstoptime IS NULL "
-                "AND COALESCE(acctupdatetime, acctstarttime) < NOW() - INTERVAL %s MINUTE",
-                (stale,),
-            )
-            closed = cur.rowcount
-            conn.commit()
+            closed = close_stale(conn, cur, stale)
             if closed:
                 print("closed %d stale sessions" % closed)
         except Exception as exc:   # must not stop the clean-up and the reminders below

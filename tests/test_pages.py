@@ -2543,6 +2543,76 @@ def check_rules(flask_app, ids):
     run("DELETE FROM sub_ledger WHERE subscriber_id = %s", (_rv["id"],))
     run("DELETE FROM subscribers WHERE id = %s", (_rv["id"],))
 
+    # ---- archiving old accounting and closing stale sessions never lock the live sessions FreeRADIUS is updating
+    class _ProbeCur:
+        """Wraps the maintenance cursor: right after `after` runs (its transaction still open) another connection tries
+        an interim update on the live session, as FreeRADIUS would."""
+        def __init__(self, cur, after, uid):
+            self._c, self._after, self._uid, self.probe = cur, after, uid, None
+
+        def __getattr__(self, name):
+            return getattr(self._c, name)
+
+        def execute(self, sql, args=None):
+            r = self._c.execute(sql, args)
+            if self.probe is None and sql.startswith(self._after):
+                _pc = db.connect()
+                try:
+                    with _pc.cursor() as _c:
+                        _c.execute("SET SESSION innodb_lock_wait_timeout = 2")
+                        try:
+                            _c.execute("UPDATE radacct SET acctupdatetime = NOW() WHERE acctuniqueid = %s", (self._uid,))
+                            self.probe = True
+                        except Exception as _e:
+                            self.probe = str(_e)
+                    _pc.commit()
+                finally:
+                    _pc.close()
+            return r
+
+    # a live session with a LOWER id than the old closed row that gets archived
+    run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, acctstarttime, acctupdatetime) "
+        "VALUES ('ci-arl', 'ci-arl-u', 'ci.arlive', '10.9.45.1', NOW() - INTERVAL 2 DAY, NOW())")
+    run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, acctstarttime, acctupdatetime, acctstoptime) "
+        "VALUES ('ci-aro', 'ci-aro-u', 'ci.arold', '10.9.45.1', NOW() - INTERVAL 15 MONTH, NOW() - INTERVAL 14 MONTH, "
+        "NOW() - INTERVAL 14 MONTH)")
+    _ac = db.connect()
+    try:
+        with _ac.cursor() as _cur:
+            _apc = _ProbeCur(_cur, "DELETE FROM radacct", "ci-arl-u")
+            _amoved = _mtr.archive_accounting(_ac, _apc, 12)
+    finally:
+        _ac.close()
+    _a_left = one("SELECT COUNT(*) AS c FROM radacct WHERE acctuniqueid = 'ci-aro-u'")["c"]
+    _a_arch = one("SELECT COUNT(*) AS c FROM radacct_archive WHERE acctuniqueid = 'ci-aro-u'")["c"]
+    _a_live = one("SELECT acctstoptime IS NULL AS open FROM radacct WHERE acctuniqueid = 'ci-arl-u'")
+    check(_apc.probe is True and _amoved >= 1 and _a_left == 0 and _a_arch == 1 and _a_live == {"open": 1}
+          and "radacctid <= %s" not in _insp.getsource(_mtr.archive_accounting),
+          "archiving old accounting moves the old rows by id only: a live session with a lower id keeps getting "
+          "interim updates while a batch runs " + repr((_apc.probe, _amoved, _a_left, _a_arch, _a_live)))
+    run("DELETE FROM radacct_archive WHERE acctuniqueid = 'ci-aro-u'")
+    run("DELETE FROM radacct WHERE acctuniqueid IN ('ci-arl-u', 'ci-aro-u')")
+
+    # a stale session (silent 3 hours) and a live one (updated now): only the stale one closes, the live one is not locked
+    run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, acctstarttime, acctupdatetime) VALUES "
+        "('ci-stl', 'ci-stl-u', 'ci.stlive', '10.9.46.1', NOW() - INTERVAL 5 HOUR, NOW()), "
+        "('ci-sto', 'ci-sto-u', 'ci.stold', '10.9.46.1', NOW() - INTERVAL 5 HOUR, NOW() - INTERVAL 3 HOUR)")
+    _sc = db.connect()
+    try:
+        with _sc.cursor() as _cur:
+            _spc = _ProbeCur(_cur, "UPDATE radacct SET acctstoptime", "ci-stl-u")
+            _sclosed = _mtr.close_stale(_sc, _spc, 60)
+    finally:
+        _sc.close()
+    _s_old = one("SELECT acctstoptime IS NULL AS open, acctterminatecause AS why FROM radacct WHERE acctuniqueid = 'ci-sto-u'")
+    _s_live = one("SELECT acctstoptime IS NULL AS open FROM radacct WHERE acctuniqueid = 'ci-stl-u'")
+    _msrc3 = open(os.path.join(ROOT, "panel", "maintenance.py"), encoding="utf-8").read()
+    check(_spc.probe is True and _sclosed >= 1 and _s_old == {"open": 0, "why": "Stale-Session"} and _s_live == {"open": 1}
+          and "closed = close_stale(conn, cur, stale)" in _msrc3,
+          "closing stale sessions finds them with a plain read and closes them by id: the live sessions are never "
+          "locked, and a live session stays open " + repr((_spc.probe, _sclosed, _s_old, _s_live)))
+    run("DELETE FROM radacct WHERE acctuniqueid IN ('ci-stl-u', 'ci-sto-u')")
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]
