@@ -8,16 +8,16 @@
 </div>
 <section class="panel">
 {% if rows %}
-<div class="table-wrap"><table>
+<div class="tbl-wrap"><table class="tbl">
   <thead><tr><th>Title</th><th>Type</th><th>Shown</th><th>By</th><th></th></tr></thead>
   <tbody>
   {% for n in rows %}
   <tr>
-    <td><strong>{{ n.title }}</strong><br><small class="muted">{{ n.body[:120] }}</small></td>
-    <td><span class="badge {{ n.kind }}">{{ dict(kinds).get(n.kind, n.kind) }}</span></td>
-    <td>{% if not n.active %}<span class="badge">Off</span>{% else %}{{ n.starts or 'now' }} → {{ n.ends or 'until removed' }}{% endif %}</td>
+    <td data-card="title"><strong>{{ n.title }}</strong><br><small class="muted">{{ n.body[:120] }}</small></td>
+    <td data-card="key"><span class="badge {{ n.kind }}">{{ dict(kinds).get(n.kind, n.kind) }}</span></td>
+    <td data-card="key">{% if not n.active %}<span class="badge">Off</span>{% else %}{{ n.starts or 'now' }} → {{ n.ends or 'until removed' }}{% endif %}</td>
     <td>{{ n.created_by }}</td>
-    <td class="actions-cell">{% if can('notices', 'edit') %}
+    <td class="act actions-cell" data-card="actions">{% if can('notices', 'edit') %}
       <button class="btn sm" data-open="notice-dlg" data-edit='{{ {"id": n.id, "title": n.title, "body": n.body, "kind": n.kind, "active": 1 if n.active else 0, "starts": n.starts|string if n.starts else "", "ends": n.ends|string if n.ends else ""}|tojson }}'>{{ icon('edit') }}Edit</button>
       <form method="post" action="{{ url_for('notice_delete', nid=n.id) }}" data-confirm="Delete this notice?" style="display:inline">{{ csrf_input() }}<button class="btn sm icon danger" type="submit" aria-label="Delete notice" title="Delete notice">{{ icon('trash') }}</button></form>
     {% endif %}</td>

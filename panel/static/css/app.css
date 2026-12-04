@@ -3317,3 +3317,59 @@ dialog.modal.bal-modal { width: min(520px, 94vw); }
   box-shadow: 0 1px 2px rgb(37 99 235 / .25), 0 6px 14px -6px rgb(37 99 235 / .45); }
 .lt-perm .pfsave:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
 @media (max-width: 900px) { .lt-perm .pfpane { padding: 14px; } .lt-perm .permtabs { flex-wrap: nowrap; overflow-x: auto; } .lt-perm .ptab { flex: none; } }
+
+/* =====================================================================
+   UI / UX audit (all pages): mobile first. Layout and look only, nothing a page does changes.
+   ===================================================================== */
+/* pictures, maps and videos never push a page wider than the screen */
+img, video, iframe { max-width: 100%; }
+/* page-head button groups that had no layout (Roles, My Users, Technician work): to the right, wrapping */
+.page-head .page-actions, .page-head .head-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+/* "Delete subscriber" in the profile's Actions menu is red like every other delete */
+.dd-menu .danger-link { color: var(--bad); }
+/* a 4-number result row (Import: Created / Updated / Skipped / Failed) */
+.stat3.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+@media (max-width: 767px) {
+  /* 16px in every text box: iOS zooms into anything smaller (textarea was missing) */
+  textarea { font-size: 16px; }
+  /* the light restyles (Subscribers, profile, Users menu) keep the 44 / 40px finger targets on phones */
+  .subs-tools .btn, .lt-tools .btn, .sv-actions.sub-sv .btn, .page-head .page-actions .btn.primary,
+  .lt-perm .pfsel, .lt-perm .pfsave { height: 44px; }
+  .subs-tools .btn.sm.icon { width: 44px; }
+  .subs-panel .listbar select, .subs-panel .quickbar select, .lt-panel .listbar select,
+  .subs-panel #subq, .lt-panel input[type="search"] { height: 44px; font-size: 16px; }
+  .lt-panel .pager .btn.sm, .lt-panel .act .btn.sm, .lt-panel .btn.perm-link, .lt-panel .act .dd summary.btn,
+  .sv-head.sub-sv .sv-more summary.btn.primary { height: 40px; }
+  .lt-panel .pager .btn.sm { min-width: 40px; }
+  .subs-panel .listbar .seg button, .lt-panel .listbar .seg button, .seg button { min-height: 38px; }
+  /* list searches take the whole row (the "Search:" label stays for screen readers' sake) */
+  .listbar .row-gap:has(> input[type="search"]) { flex: 1 1 100%; flex-wrap: nowrap; }
+  .listbar .row-gap > input[type="search"] { width: auto; flex: 1 1 auto; min-width: 0; }
+  /* filter bars: two even fields a row instead of ragged 130px boxes */
+  .filters > input, .filters > select, .filters > .search, .filters > .msel { flex: 1 1 calc(50% - 8px); min-width: 0; max-width: none; width: auto; }
+  .filters > .btn { flex: 1 1 auto; }
+  /* the Permissions Save bar would sit under the bottom menu bar: let it scroll with the page on phones */
+  .lt-perm .pffoot { position: static; backdrop-filter: none; }
+  /* row tick boxes big enough for a finger */
+  .tbl .sel input[type="checkbox"], .check input[type="checkbox"], .check input[type="radio"] { width: 20px; height: 20px; }
+  /* phone cards: long package names, MACs and notes wrap inside the card instead of running out of it */
+  table.tbl:not([data-cards="off"]) > tbody > tr > td { overflow-wrap: anywhere; }
+  table.tbl:not([data-cards="off"]) td .pill, table.tbl:not([data-cards="off"]) td .badge { white-space: normal; max-width: 100%; height: auto; }
+  .stat3.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat3.four div:nth-child(3) { border-left: 0; }
+  .stat3.four div:nth-child(n+3) { border-top: 1px solid var(--rule); }
+}
+@media (max-width: 767px) {
+  /* fixed 220px boxes never wider than their row */
+  .w-220 { max-width: 100%; }
+  /* key / value lists: a narrower label column leaves room for the value */
+  dl.kv.wide { grid-template-columns: minmax(96px, 38%) minmax(0, 1fr); padding: 14px 16px; }
+  /* ticket board: swipe one column at a time */
+  .kb { scroll-snap-type: x mandatory; grid-template-columns: repeat(4, minmax(min(82vw, 300px), 1fr)); }
+  .kb > * { scroll-snap-align: start; }
+}
+@media (max-width: 480px) {
+  /* two fields side by side are too narrow on a phone (popups: Filter, Mass settings, Mass activation, Payment) */
+  .grid2 { grid-template-columns: minmax(0, 1fr); }
+}

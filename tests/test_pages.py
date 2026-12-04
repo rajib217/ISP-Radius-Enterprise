@@ -2144,6 +2144,20 @@ def check_rules(flask_app, ids):
     check('href="/roles"' in _rp_html and 'class="permform lt-perm"' in _rp_html and 'class="perm-role"' in _rp_html,
           "Permissions page: the role in the title and a way back to Roles")
 
+    # ---- UI / UX audit: phones keep 16px text boxes (no iOS zoom) and 44px buttons in the light restyles; no table or
+    #      page-head group is left without styles
+    _css = open(os.path.join(ROOT, "panel", "static", "css", "app.css"), encoding="utf-8").read()
+    _audit = _css.split("UI / UX audit (all pages)", 1)[-1]
+    _tpl = lambda n: open(os.path.join(ROOT, "panel", "templates", n), encoding="utf-8").read()
+    check("textarea { font-size: 16px; }" in _audit and ".subs-tools .btn, .lt-tools .btn, .sv-actions.sub-sv .btn" in _audit
+          and ".grid2 { grid-template-columns: minmax(0, 1fr); }" in _audit and "img, video, iframe { max-width: 100%; }" in _audit
+          and ".page-head .page-actions, .page-head .head-actions" in _audit,
+          "phones: 16px textareas, 44px buttons kept in the light restyles, one-column pairs, pictures fit, page-head groups laid out")
+    _nt = adm.get("/notices").get_data(as_text=True)
+    check('class="table-wrap"' not in _tpl("notices.html") and '<table class="tbl">' in _tpl("notices.html") and _nt.count("<html") == 1
+          and 'style="grid-template-columns' not in _tpl("import.html") and 'class="stat3 four"' in _tpl("import.html"),
+          "Notices uses the panel table (phone cards), the Import result is a 2 x 2 grid on phones")
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]
