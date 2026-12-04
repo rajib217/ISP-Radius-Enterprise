@@ -2077,6 +2077,43 @@ def check_rules(flask_app, ids):
     run("UPDATE panel_admins SET balance = %s WHERE id = %s", (_bp["pbal"], _bp["parent_id"]))
     run("UPDATE panel_admins SET balance = %s WHERE id = %s", (_bp["balance"], _bp["id"]))
 
+    # ---- Activation window: "New expiry" is the server's own answer (calendar month, the running account's time kept),
+    #      not "30 Days 720 Hours"; the state uses the end time; a second click cannot post twice
+    import calendar as _cal
+    _xs = one("SELECT id, username, plan_id, expiry_date, expiry_time, status FROM subscribers "
+              "WHERE created_by NOT IN ('karim', 'karim_sub') AND plan_id IS NOT NULL ORDER BY id LIMIT 1")
+    _xp = one("SELECT id, duration, duration_type, validity_days, fixed_expire_day, fixed_expire_time FROM plans WHERE id = %s",
+              (_xs["plan_id"],))
+    run("UPDATE plans SET duration = 1, duration_type = 'month', validity_days = 30, fixed_expire_day = NULL, "
+        "fixed_expire_time = NULL WHERE id = %s", (_xp["id"],))
+    _xb = date.today() + timedelta(days=10)
+    run("UPDATE subscribers SET expiry_date = %s, expiry_time = '10:30', status = 'active' WHERE id = %s", (_xb, _xs["id"]))
+    _xi = adm.get("/subscribers/charge-info?u=%s&plan=%d" % (_xs["username"], _xp["id"])).get_json()
+    _ym = _xb.year * 12 + _xb.month
+    _xn = date(_ym // 12, _ym % 12 + 1, min(_xb.day, _cal.monthrange(_ym // 12, _ym % 12 + 1)[1]))
+    _xc = adm.get("/subscribers/charge-info?u=%s&plan=%d&exp=%s&t=08:15" % (_xs["username"], _xp["id"],
+                                                                         (_xb + timedelta(days=5)).isoformat())).get_json()
+    _xc_bad = adm.get("/subscribers/charge-info?u=%s&plan=%d&exp=%s" % (_xs["username"], _xp["id"], _xb.isoformat())).get_json()
+    run("UPDATE subscribers SET expiry_date = %s, expiry_time = '00:00' WHERE id = %s", (date.today(), _xs["id"]))
+    _xl = adm.get("/subscribers/lookup?q=%s" % _xs["username"]).get_json()["items"]
+    _xl = [i for i in _xl if i["username"] == _xs["username"]][0]
+    run("UPDATE subscribers SET expiry_date = %s, expiry_time = %s, status = %s WHERE id = %s",
+        (_xs["expiry_date"], _xs["expiry_time"], _xs["status"], _xs["id"]))
+    run("UPDATE plans SET duration = %s, duration_type = %s, validity_days = %s, fixed_expire_day = %s, fixed_expire_time = %s "
+        "WHERE id = %s", (_xp["duration"], _xp["duration_type"], _xp["validity_days"], _xp["fixed_expire_day"],
+                          _xp["fixed_expire_time"], _xp["id"]))
+    check(_xi["ends"] == _xn.strftime("%d %b %Y") + " 10:30 AM" and _xi["days"] == (_xn - _xb).days,
+          "activation shows the new expiry: one calendar month after the running expiry, at the customer's own time %r" % _xi)
+    check(_xc["ends"] == (_xb + timedelta(days=5)).strftime("%d %b %Y") + " 8:15 AM" and _xc["days"] == 5
+          and _xc_bad["ends"] is None, "with Custom Expiry the new expiry is the typed date and time (none for a date too early)")
+    check(_xl["state"] == "expired" and _xl.get("code"),
+          "the Activation search shows Expired once the end time has passed today, and the subscriber code")
+    _xf = adm.get("/subscribers/activation").get_data(as_text=True)
+    _xjs = open(os.path.join(ROOT, "panel", "static", "js", "activation.js"), encoding="utf-8").read()
+    check("New expiry" in _xf and "Package Time" not in _xf and "days * 24" not in _xjs and ".toISOString()" not in _xjs
+          and "e.preventDefault();\n    if (submitting) return;" in _xjs,
+          "the Activation window: New expiry (no hours count), local dates for the minimum, and no double post on a second click")
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]

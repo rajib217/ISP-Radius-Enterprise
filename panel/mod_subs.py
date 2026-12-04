@@ -82,6 +82,20 @@ def monthly_for(sub):
         return role_monthly(cur, r["role"])
 
 
+def renew_until(sub, days, exact=False):
+    """The new expiry date a renewal of `days` gives `sub` (on sub["plan_id"]): counted from today, or from the current
+    expiry when that is later. do_renew saves it; the Activation window shows it before anything is saved.
+    exact=True: a date the person typed, as plain days (no whole-month or fixed-day rounding)."""
+    base = max(sub["expiry_date"] or date.today(), date.today())
+    if exact:
+        return base + timedelta(days=days)
+    plan = _plan(sub["plan_id"])
+    new_expiry = plan_expiry(plan, base, days, monthly=monthly_for(sub))
+    if plan and plan.get("fixed_expire_day"):
+        new_expiry = fixed_expiry(new_expiry, base, plan["fixed_expire_day"])
+    return new_expiry
+
+
 _KEEP = object()
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
@@ -106,6 +120,18 @@ def end_moment(sub, plan):
     return datetime.combine(sub["expiry_date"], datetime.min.time()).replace(hour=h, minute=m, second=59 if at == "23:59" else 0)
 
 
+def new_end_time(sub, plan, custom=False, custom_time=""):
+    """The time of day the new expiry ends at ("HH:MM", or None = the package's fixed time / end of the day): the time
+    typed with a custom date; otherwise the moment of activation, unless the account is still running (then its time
+    is kept) or the package has its own fixed time. sub is the customer as they are now (their current package)."""
+    if custom:
+        return custom_time or datetime.now().strftime("%H:%M")
+    if plan.get("fixed_expire_time"):
+        return None
+    running = end_moment(sub, _plan(sub["plan_id"]))
+    return sub.get("expiry_time") if running and running > datetime.now() else datetime.now().strftime("%H:%M")
+
+
 def do_renew(sub, days, amount, method="cash", note="", notify=True, exact=False, expiry_time=_KEEP, from_balance=0.0,
              prev_plan_id=_KEEP):
     """Add days (from today, or from the current expiry if it is later), activate and record the payment.
@@ -114,11 +140,7 @@ def do_renew(sub, days, amount, method="cash", note="", notify=True, exact=False
     subscriber's stored time is kept."""
     base = max(sub["expiry_date"] or date.today(), date.today())
     plan = _plan(sub["plan_id"])
-    new_expiry = plan_expiry(plan, base, days, monthly=monthly_for(sub))
-    if plan and plan.get("fixed_expire_day"):
-        new_expiry = fixed_expiry(new_expiry, base, plan["fixed_expire_day"])
-    if exact:
-        new_expiry = base + timedelta(days=days)
+    new_expiry = renew_until(sub, days, exact)
     x("UPDATE subscribers SET expiry_date = %s, status = 'active' WHERE id = %s", (new_expiry, sub["id"]))
     if expiry_time is not _KEEP:
         x("UPDATE subscribers SET expiry_time = %s WHERE id = %s", (expiry_time, sub["id"]))
@@ -293,8 +315,13 @@ def _own(sub):
 def _state(sub):
     if sub["status"] == "suspended":
         return "suspended"
-    if sub["expiry_date"] and sub["expiry_date"] < date.today():
-        return "expired"
+    if sub["expiry_date"]:
+        try:
+            end = end_moment(sub, {"fixed_expire_time": sub.get("plan_time")})
+        except (TypeError, ValueError):
+            end = None
+        if (end and end < datetime.now()) or (not end and sub["expiry_date"] < date.today()):
+            return "expired"
     return "active"
 
 
@@ -322,7 +349,7 @@ def _ends_text(r):
 
 
 def _sub_json(r):
-    return {"id": r["id"], "username": r["username"], "name": r["full_name"] or "", "phone": r.get("phone") or "", "state": _state(r),
+    return {"id": r["id"], "code": core.sub_code(r["id"]), "username": r["username"], "name": r["full_name"] or "", "phone": r.get("phone") or "", "state": _state(r),
             "plan_id": r["plan_id"],
             "expiry": _ends_text(r),
             "expiry_iso": r["expiry_date"].isoformat() if r["expiry_date"] else ""}
@@ -399,9 +426,20 @@ def subscriber_charge_info():
     if not rows or not plan or not core.plan_allowed(plan_id, rows[0]["plan_id"]):
         return jsonify({"charge": None, "price": None})
     sub = rows[0]
-    days = _custom_days(sub, request.args.get("exp")) if request.args.get("exp") else None
-    return jsonify({"charge": charge_info(dict(sub, plan_id=plan_id), days), "price": customer_price(sub, plan, days),
-                    "balance": round(float(sub["balance"] or 0), 2)})
+    custom = bool(request.args.get("exp"))
+    days = _custom_days(sub, request.args.get("exp")) if custom else None
+    out = {"charge": charge_info(dict(sub, plan_id=plan_id), days), "price": customer_price(sub, plan, days),
+           "balance": round(float(sub["balance"] or 0), 2), "ends": None, "days": None}
+    if not custom or days:
+        # when the account will end after this activation, worked out as subscriber_activate does it
+        base = max(sub["expiry_date"] or date.today(), date.today())
+        new_date = renew_until(dict(sub, plan_id=plan_id), days or int(plan["validity_days"] or 30), exact=custom)
+        t = (request.args.get("t") or "").strip()
+        t = "" if time_hidden() or not TIME_RE.match(t) else t
+        shown = new_end_time(sub, plan, custom, t) or plan.get("fixed_expire_time") or "23:59"
+        out["ends"] = new_date.strftime("%d %b %Y") + " " + _clock(shown)
+        out["days"] = (new_date - base).days
+    return jsonify(out)
 
 
 def activate_one(sub, plan, days, from_balance, method, received, custom=False, custom_time="", user_note="",
@@ -471,15 +509,7 @@ def activate_one(sub, plan, days, from_balance, method, received, custom=False, 
         pay_method, auto = method, ""
     note = "; ".join(t for t in (user_note, auto) if t)
     # the payment row is the package price (revenue); extra money waits in the balance until it is used
-    # the time the new expiry ends at: the time typed with a custom date; otherwise the moment of activation, unless the
-    # account is still running (then its time is kept) or the package has its own fixed time
-    if custom:
-        new_time = custom_time or datetime.now().strftime("%H:%M")
-    elif plan.get("fixed_expire_time"):
-        new_time = None
-    else:
-        running = end_moment(sub, _plan(sub["plan_id"]))
-        new_time = sub.get("expiry_time") if running and running > datetime.now() else datetime.now().strftime("%H:%M")
+    new_time = new_end_time(sub, plan, custom, custom_time)
     new_expiry = do_renew(sub2, days, price, pay_method[:32], note, notify=notify and price > 0, exact=custom,
                           expiry_time=new_time, from_balance=-change, prev_plan_id=sub["plan_id"])
     audit("activated", sub["username"], "%s, +%d days, %.2f via %s%s" % (plan["label"] or plan["name"], days, price, pay_method,

@@ -3,12 +3,14 @@
   var form = document.getElementById("act-form");
   if (!form) return;
   var $ = function (id) { return document.getElementById(id); };
-  var user = $("act-user"), plan = $("act-plan"), list = $("act-subs"), amt = $("act-amt");
+  var user = $("act-user"), plan = $("act-plan"), amt = $("act-amt");
   var chosen = null, timer = null, seq = 0, quote = null;   // quote: {price, balance} for the chosen customer + package
   var cur = form.dataset.currency || "";
 
   function money(n) { return Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   function plural(n, w) { return n + " " + w + (n === 1 ? "" : "s"); }
+  // a date as yyyy-mm-dd in the browser's own time zone (toISOString is UTC: before 6 AM in Dhaka it gave yesterday)
+  function ymd(d) { return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); }
 
   // --- toggles
   function syncToggles() {
@@ -23,8 +25,12 @@
     $("act-pay").hidden = !paying;
     ["act-method", "act-amt", "act-note"].forEach(function (i) { $(i).disabled = !paying; });
     var fromBal = fromBalance();
+    var was = amt.disabled;
     amt.disabled = !paying || fromBal;            // paid from the balance: nothing is received
     amt.required = paying && !fromBal;
+    // the box opens again (Subscriber balance -> cash, Payment back on): the price, not a left-over 0 that would
+    // quietly take the whole price from the customer's balance
+    if (was && !amt.disabled && quote && !(Number(amt.value) > 0)) amt.value = Number(quote.price).toFixed(2);
     showMoney();
   }
   function fromBalance() { return !$("act-paytog").checked || $("act-method").value === "balance"; }
@@ -64,7 +70,7 @@
     if ($("act-info")) $("act-info").hidden = !s;
     $("inf-avatar").textContent = s ? s.username.charAt(0).toUpperCase() : "?";
     $("inf-user").textContent = s ? s.username : "—";
-    $("inf-id").textContent = s ? "@" + s.id : "";
+    $("inf-id").textContent = s ? "ID " + (s.code || s.id) : "";
     var st = $("inf-state");
     st.textContent = "";
     if (s) {
@@ -83,28 +89,39 @@
     $("pk-name").textContent = has ? o.dataset.name : "Package";
     if (!has) { $("pk-dur").textContent = "—"; $("pk-time").textContent = "—"; return; }
     var days = parseInt(o.dataset.days, 10) || 0, n = parseInt(o.dataset.dur, 10) || 0, t = o.dataset.dtype;
-    var dur;
-    if (n && (t === "month" || t === "year")) dur = plural(n, t === "year" ? "Year" : "Month");
-    else if (days >= 30 && days % 30 === 0) dur = plural(days / 30, "Month");
-    else dur = plural(days, "Day");
-    $("pk-dur").textContent = dur;
-    $("pk-time").textContent = plural(days, "Day") + " " + plural(days * 24, "Hour");
+    var words = { day: "Day", week: "Week", month: "Month", year: "Year" };
+    $("pk-dur").textContent = (n && words[t]) ? plural(n, words[t]) : plural(days, "Day");
+    showEnds();
     // the amount waits for this customer's own price (showCharge asks the server): never the package's list price, which
     // is not what a reseller's customer pays
     if (!amt.disabled && !quote) amt.value = "";
   }
+  // "New expiry": when the account ends after this activation, as the server works it out (calendar months, the
+  // package's fixed day / time, counted from the current expiry while it is still running)
+  var ends = null;
+  function showEnds() {
+    var el = $("pk-time");
+    var customOn = !!($("act-custom") && $("act-custom").checked);
+    if (!chosen) el.textContent = "Pick a subscriber";
+    else if (customOn && !$("act-exp").value) el.textContent = "Pick the expiry date";
+    else el.textContent = ends ? ends.text + " (" + plural(ends.days, "day") + ")" : "—";
+  }
   function showCharge() {
     var box = $("act-charge");
     box.hidden = true; box.classList.remove("bad");
-    quote = null; showMoney();
+    quote = null; ends = null; showMoney(); showEnds();
     if (!chosen || !plan.value) return;
     var my = ++seq;
     var custom = $("act-custom") && $("act-custom").checked && $("act-exp").value;
+    var tm = $("act-exp-time");
     fetch(form.dataset.charge + "?u=" + encodeURIComponent(chosen.username) + "&plan=" + encodeURIComponent(plan.value) +
-          (custom ? "&exp=" + encodeURIComponent($("act-exp").value) : ""), { credentials: "same-origin" })
+          (custom ? "&exp=" + encodeURIComponent($("act-exp").value) + (tm && tm.value ? "&t=" + encodeURIComponent(tm.value) : "") : ""),
+          { credentials: "same-origin" })
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (my !== seq) return;
+        ends = d.ends ? { text: d.ends, days: d.days } : null;
+        showEnds();
         if (d.price !== null && d.price !== undefined) {
           quote = { price: d.price, balance: d.balance || 0 };
           if (!amt.disabled) amt.value = Number(d.price).toFixed(2);
@@ -120,8 +137,11 @@
   }
   function minExpiry() {
     var d = new Date(); d.setDate(d.getDate() + 1);
-    if (chosen && chosen.expiry_iso) { var e = new Date(chosen.expiry_iso); e.setDate(e.getDate() + 1); if (e > d) d = e; }
-    $("act-exp").min = d.toISOString().slice(0, 10);
+    if (chosen && chosen.expiry_iso) {
+      var p = chosen.expiry_iso.split("-"), e = new Date(+p[0], +p[1] - 1, +p[2] + 1);   // local date, not UTC midnight
+      if (e > d) d = e;
+    }
+    $("act-exp").min = ymd(d);
   }
 
   function choose(s) {
@@ -193,15 +213,23 @@
   // Activate: a username that was typed in full (not picked from the list) is looked up first, then the form is sent.
   var submitting = false;
   var printing = false;
-  function send() { $("act-print").disabled = !printing; submitting = true; form.submit(); }
+  function send() {
+    $("act-print").disabled = !printing; submitting = true;
+    Array.prototype.forEach.call(form.querySelectorAll("button[type=submit]"), function (b) { b.disabled = true; b.classList.add("busy"); });
+    form.submit();
+  }
+  window.addEventListener("pageshow", function () {     // back button: the page comes back from the cache usable again
+    submitting = false;
+    Array.prototype.forEach.call(form.querySelectorAll("button[type=submit]"), function (b) { b.disabled = false; b.classList.remove("busy"); });
+  });
   function needPackage() {
     if (plan.value) return false;
     plan.setCustomValidity("Select a package."); plan.reportValidity(); return true;
   }
   plan.addEventListener("change", function () { plan.setCustomValidity(""); });
   form.addEventListener("submit", function (e) {
-    if (submitting) return;
     e.preventDefault();
+    if (submitting) return;
     printing = !!(e.submitter && e.submitter.name === "print");
     if (chosen) { if (!needPackage()) send(); return; }
     var v = user.value.trim();
@@ -217,6 +245,7 @@
   $("act-method").addEventListener("change", syncToggles);
   amt.addEventListener("input", showMoney);
   $("act-exp").addEventListener("change", showCharge);
+  if ($("act-exp-time")) $("act-exp-time").addEventListener("change", showCharge);
   if ($("act-custom")) $("act-custom").addEventListener("change", showCharge);
 
   syncToggles();
