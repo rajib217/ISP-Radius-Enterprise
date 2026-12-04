@@ -138,22 +138,33 @@ def probe_all(routers, default_community):
 
 
 # ===================================================================== health round
-UPTIME_WRAP = 2 ** 32 // 100            # SNMP sysUpTime (hundredths of a second) wraps after about 497 days
+def interim_wait(s):
+    """Seconds after a restart before its silent sessions are judged dead: one interim interval (Settings) + 2 minutes."""
+    try:
+        interim = int(s.get("interim_interval") or 600)
+    except (TypeError, ValueError):
+        interim = 600
+    return max(interim, 60) + 120
 
 
-def close_reboot_sessions(cur, nasip, uptime, old_boot):
-    """The router started again since old_boot (its uptime went back): every accounting row it had open from before that
-    start is dead, so close it now (as at its last update). Sessions started after the reboot are untouched. A 2-minute
-    margin absorbs clock jitter; an uptime counter that wrapped (497 days) is not a reboot.
-    Returns the rows closed, or None when the router did not restart."""
-    cur.execute("SELECT (NOW() - INTERVAL %s SECOND) > (%s + INTERVAL 120 SECOND) "
-                "AND %s > NOW() - INTERVAL %s SECOND AS rebooted, NOW() - INTERVAL %s SECOND AS boot",
-                (uptime, old_boot, old_boot, UPTIME_WRAP - 2 * 86400, uptime))
-    row = cur.fetchone()
-    if not row or not row["rebooted"]:
-        return None
+def close_reboot_sessions(cur, nasip, uptime, wait):
+    """Accounting rows this router left open from before its last start (now - SNMP uptime) that have sent nothing since
+    that start for longer than `wait` seconds: the sessions died with the restart, so close them (as at their last
+    update) and their customers can log in again. Only for a start within the last day.
+    SNMP uptime (sysUpTime) also goes back to 0 when only the router's SNMP service restarts: live sessions keep sending
+    interim updates then, so their last update is after that start and they are never closed. Returns rows closed."""
+    if uptime is None or uptime >= 86400 or uptime < wait:
+        return 0
+    # found with a plain read (no locks on live rows), then closed by primary key only when there are any
+    cur.execute("SELECT radacctid FROM radacct WHERE nasipaddress = %s AND acctstoptime IS NULL "
+                "AND acctstarttime < NOW() - INTERVAL %s SECOND "
+                "AND COALESCE(acctupdatetime, acctstarttime) < NOW() - INTERVAL %s SECOND LIMIT 5000", (nasip, uptime, uptime))
+    ids = [r["radacctid"] for r in cur.fetchall()]
+    if not ids:
+        return 0
     cur.execute("UPDATE radacct SET acctstoptime = COALESCE(acctupdatetime, acctstarttime), acctterminatecause = 'NAS-Reboot' "
-                "WHERE nasipaddress = %s AND acctstoptime IS NULL AND acctstarttime < %s", (nasip, row["boot"]))
+                "WHERE radacctid IN (" + ",".join(["%s"] * len(ids)) + ") AND acctstoptime IS NULL "
+                "AND COALESCE(acctupdatetime, acctstarttime) < NOW() - INTERVAL %s SECOND", ids + [uptime])
     return cur.rowcount
 
 
@@ -167,6 +178,7 @@ def health_round(conn, cur, s):
     conn.commit()        # end the read snapshot before the slow part
 
     results = probe_all(routers, s.get("noc_snmp_community", ""))
+    wait = interim_wait(s)
     try:
         limit = float(s.get("noc_cpu_alert") or 85)
     except ValueError:
@@ -193,13 +205,11 @@ def health_round(conn, cur, s):
             cpu_alerted = 0
             alerts.append("✅ CPU back to normal on %s: %.0f%%." % (label, cpu))
         uptime = res.get("uptime_s")
-        reboot_closed = None
-        if uptime is not None and p.get("boot_at"):
-            reboot_closed = close_reboot_sessions(cur, r["nasname"], uptime, p["boot_at"])
-            if reboot_closed is not None:
-                log("%s restarted: closed %d session(s) it had before" % (label, reboot_closed))
-                alerts.append("🔁 Router restarted: %s. %d old session(s) closed, so its customers can log in again at once."
-                              % (label, reboot_closed))
+        reboot_closed = close_reboot_sessions(cur, r["nasname"], uptime, wait) or None
+        if reboot_closed:
+            log("%s restarted: closed %d dead session(s) it had before" % (label, reboot_closed))
+            alerts.append("🔁 Router restarted: %s. %d dead session(s) closed, so its customers can log in again at once."
+                          % (label, reboot_closed))
         cur.execute(
             "INSERT INTO nas_health (nas_id, checked_at, reachable, rtt_ms, snmp_ok, cpu_pct, ram_pct, uptime_s, board, pppoe, "
             "error, fails, hot, down_alerted, cpu_alerted, boot_at) VALUES (%s, NOW(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "

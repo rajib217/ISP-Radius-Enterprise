@@ -313,23 +313,32 @@ QUOTA_KINDS = ("total", "daily", "weekly")
 USAGE_KEEP_DAYS = 400                 # per-day usage kept for the customer's daily and 12-month charts
 
 
+def _insert_many(cur, sql, rows, chunk=1000):
+    for k in range(0, len(rows), chunk):
+        cur.executemany(sql, rows[k:k + chunk])
+
+
+# radacct is only ever READ here with a plain SELECT (a consistent read, no locks). An INSERT ... SELECT FROM radacct
+# would put shared locks on the radacct rows it reads until the commit, and FreeRADIUS could not write a session start
+# or an interim update meanwhile (tested: "Lock wait timeout"). So the rows are read first, then written from Python.
 def _usage_day(cur, day):
     """Rewrite one day of usage_daily from radacct: per session, its counter at the day's end (the next day's mark while
     it was still open then, else its last counter) minus its counter at the day's start (that day's mark, or 0 for a
     session that began that day). A session from before the day with no mark for it adds nothing (never guessed)."""
     nxt = day + timedelta(days=1)
-    cur.execute("DELETE FROM usage_daily WHERE day = %s", (day,))
     cur.execute(
-        "INSERT INTO usage_daily (username, day, in_oct, out_oct) "
-        "SELECT a.username, %s, "
-        "SUM(GREATEST(CAST(COALESCE(e.in_oct, a.acctinputoctets) AS SIGNED) - COALESCE(m.in_oct, 0), 0)), "
-        "SUM(GREATEST(CAST(COALESCE(e.out_oct, a.acctoutputoctets) AS SIGNED) - COALESCE(m.out_oct, 0), 0)) "
+        "SELECT a.username, "
+        "SUM(GREATEST(CAST(COALESCE(e.in_oct, a.acctinputoctets) AS SIGNED) - COALESCE(m.in_oct, 0), 0)) AS i, "
+        "SUM(GREATEST(CAST(COALESCE(e.out_oct, a.acctoutputoctets) AS SIGNED) - COALESCE(m.out_oct, 0), 0)) AS o "
         "FROM radacct a "
         "LEFT JOIN quota_marks m ON m.radacctid = a.radacctid AND m.mark_date = %s "
         "LEFT JOIN quota_marks e ON e.radacctid = a.radacctid AND e.mark_date = %s "
         "WHERE a.acctstarttime < %s AND (a.acctstoptime IS NULL OR a.acctstoptime >= %s) AND a.username <> '' "
         "AND (a.acctstarttime >= %s OR m.in_oct IS NOT NULL) GROUP BY a.username",
-        (day, day, nxt, nxt, day, day))
+        (day, nxt, nxt, day, day))
+    rows = [(r["username"], day, int(r["i"] or 0), int(r["o"] or 0)) for r in cur.fetchall()]
+    cur.execute("DELETE FROM usage_daily WHERE day = %s", (day,))
+    _insert_many(cur, "INSERT INTO usage_daily (username, day, in_oct, out_oct) VALUES (%s, %s, %s, %s)", rows)
 
 
 def record_usage(conn, cur, plans, today=None):
@@ -338,21 +347,32 @@ def record_usage(conn, cur, plans, today=None):
     2. yesterday (finished now) and today so far, rewritten from the marks
     3. once, the days before this existed, filled from radacct by each session's start day (an estimate)"""
     today = today or date.today()
-    cur.execute("INSERT IGNORE INTO quota_marks (radacctid, mark_date, octets, in_oct, out_oct) "
-                "SELECT radacctid, %s, acctinputoctets + acctoutputoctets, acctinputoctets, acctoutputoctets "
-                "FROM radacct WHERE acctstoptime IS NULL AND acctstarttime < %s", (today, today))
+    cur.execute("SELECT radacctid, acctinputoctets AS i, acctoutputoctets AS o FROM radacct "
+                "WHERE acctstoptime IS NULL AND acctstarttime < %s", (today,))
+    marks = [(r["radacctid"], today, int(r["i"] or 0) + int(r["o"] or 0), int(r["i"] or 0), int(r["o"] or 0))
+             for r in cur.fetchall()]
+    _insert_many(cur, "INSERT IGNORE INTO quota_marks (radacctid, mark_date, octets, in_oct, out_oct) "
+                      "VALUES (%s, %s, %s, %s, %s)", marks)
     keep = max([8] + [int(p["validity_days"] or 0) + 1 for p in plans.values()
                       if p.get("quota_total_gb") and float(p["quota_total_gb"]) > 0])
     cur.execute("DELETE FROM quota_marks WHERE mark_date < %s", (today - timedelta(days=keep),))
+    conn.commit()
     for day in (today - timedelta(days=1), today):
         _usage_day(cur, day)
+        conn.commit()
     cur.execute("SELECT svalue FROM settings WHERE skey = 'usage_backfilled'")
     if not cur.fetchone():
-        cur.execute("INSERT IGNORE INTO usage_daily (username, day, in_oct, out_oct) "
-                    "SELECT username, DATE(acctstarttime), SUM(acctinputoctets), SUM(acctoutputoctets) FROM radacct "
-                    "WHERE acctstarttime >= %s AND acctstarttime < %s AND username <> '' "
-                    "GROUP BY username, DATE(acctstarttime)",
-                    (today - timedelta(days=USAGE_KEEP_DAYS), today - timedelta(days=1)))
+        # one month at a time, so a big radacct never fills the memory
+        end, first = today - timedelta(days=1), today - timedelta(days=USAGE_KEEP_DAYS)
+        while end > first:
+            start = max(first, end - timedelta(days=31))
+            cur.execute("SELECT username, DATE(acctstarttime) AS d, SUM(acctinputoctets) AS i, SUM(acctoutputoctets) AS o "
+                        "FROM radacct WHERE acctstarttime >= %s AND acctstarttime < %s AND username <> '' "
+                        "GROUP BY username, DATE(acctstarttime)", (start, end))
+            rows = [(r["username"], r["d"], int(r["i"] or 0), int(r["o"] or 0)) for r in cur.fetchall()]
+            _insert_many(cur, "INSERT IGNORE INTO usage_daily (username, day, in_oct, out_oct) VALUES (%s, %s, %s, %s)", rows)
+            conn.commit()
+            end = start
         db.save_setting(cur, "usage_backfilled", today.isoformat())
     cur.execute("DELETE FROM usage_daily WHERE day < %s", (today - timedelta(days=USAGE_KEEP_DAYS),))
     conn.commit()

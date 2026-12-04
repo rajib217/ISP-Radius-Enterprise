@@ -2258,32 +2258,30 @@ def check_rules(flask_app, ids):
             _rcur.close()
     run("DELETE FROM subscribers WHERE id = %s", (_qs,))
     run("DELETE FROM plans WHERE id = %s", (_qp,))
-    # ---- a router that restarted (SNMP uptime went back): the sessions it had before are closed at once
+    # ---- a router that restarted (SNMP uptime went back): only sessions silent since that start are closed
     import noc as _nocr
     run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctupdatetime) "
         "VALUES ('ci-rb1', 'ci-rb1-u', 'ci.rb.old', '10.9.77.1', '10.0.77.2', NOW() - INTERVAL 2 HOUR, NOW() - INTERVAL 10 MINUTE), "
-        "('ci-rb2', 'ci-rb2-u', 'ci.rb.new', '10.9.77.1', '10.0.77.3', NOW() - INTERVAL 1 MINUTE, NOW())")
-    _now = one("SELECT NOW() AS n")["n"]
+        "('ci-rb2', 'ci-rb2-u', 'ci.rb.new', '10.9.77.1', '10.0.77.3', NOW() - INTERVAL 1 MINUTE, NOW()), "
+        "('ci-rb3', 'ci-rb3-u', 'ci.rb.live', '10.9.77.1', '10.0.77.4', NOW() - INTERVAL 2 HOUR, NOW() - INTERVAL 1 MINUTE)")
     _cn = db.connect()
     try:
         with _cn.cursor() as _cur:
-            _rb_same = _nocr.close_reboot_sessions(_cur, "10.9.77.1", 3 * 86400, _now - timedelta(days=3))
-            _rb_wrap = _nocr.close_reboot_sessions(_cur, "10.9.77.1", 300, _now - timedelta(days=496))
-            _rb_yes = _nocr.close_reboot_sessions(_cur, "10.9.77.1", 300, _now - timedelta(days=3))
+            _rb_early = _nocr.close_reboot_sessions(_cur, "10.9.77.1", 100, 180)      # too soon after the start: wait
+            _rb_old = _nocr.close_reboot_sessions(_cur, "10.9.77.1", 2 * 86400, 180)  # started days ago: nothing new
+            _rb_yes = _nocr.close_reboot_sessions(_cur, "10.9.77.1", 300, 180)
         _cn.commit()
     finally:
         _cn.close()
     _rbo = one("SELECT acctstoptime, acctterminatecause FROM radacct WHERE acctuniqueid = 'ci-rb1-u'")
     _rbn = one("SELECT acctstoptime FROM radacct WHERE acctuniqueid = 'ci-rb2-u'")
-    _nsrc = _insp.getsource(_nocr.health_round)
-    check(_rb_same is None and _rb_wrap is None and _rb_yes == 1 and _rbo["acctstoptime"] is not None
-          and _rbo["acctterminatecause"] == "NAS-Reboot" and _rbn["acctstoptime"] is None
-          and "close_reboot_sessions(cur, r[\"nasname\"], uptime, p[\"boot_at\"])" in _nsrc
-          and one("SELECT COUNT(*) AS c FROM information_schema.columns WHERE table_schema = DATABASE() "
-                  "AND table_name = 'nas_health' AND column_name = 'boot_at'")["c"] == 1,
-          "router restart (uptime went back): its sessions from before are closed (NAS-Reboot), newer ones kept; "
-          "the same boot or a 497-day uptime wrap closes nothing")
-    run("DELETE FROM radacct WHERE acctuniqueid IN ('ci-rb1-u', 'ci-rb2-u')")
+    _rbl = one("SELECT acctstoptime FROM radacct WHERE acctuniqueid = 'ci-rb3-u'")
+    check(_rb_early == 0 and _rb_old == 0 and _rb_yes == 1 and _rbo["acctstoptime"] is not None
+          and _rbo["acctterminatecause"] == "NAS-Reboot" and _rbn["acctstoptime"] is None and _rbl["acctstoptime"] is None
+          and _nocr.interim_wait({"interim_interval": "300"}) == 420,
+          "router restart: only sessions silent since the start (for an interim interval + 2 min) are closed; newer ones "
+          "and live ones still sending updates (an SNMP-only restart) are kept")
+    run("DELETE FROM radacct WHERE acctuniqueid IN ('ci-rb1-u', 'ci-rb2-u', 'ci-rb3-u')")
     # ---- a static IP inside a dynamic IP pool is warned about (not refused)
     run("INSERT INTO ip_pools (name, ranges) VALUES ('ci-pool-warn', '10.77.0.2-10.77.0.254')")
     with flask_app.test_request_context():
@@ -2351,12 +2349,12 @@ def check_rules(flask_app, ids):
     run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctupdatetime) "
         "VALUES ('ci-rr', 'ci-rr-u', 'ci.rr', '10.9.55.1', '10.0.55.2', NOW() - INTERVAL 1 HOUR, NOW() - INTERVAL 9 MINUTE)")
     _keep_pa = _nocr.probe_all
-    _nocr.probe_all = lambda routers, comm: {r["id"]: ({"reachable": True, "snmp_ok": True, "uptime_s": 120} if r["id"] == _rnid
+    _nocr.probe_all = lambda routers, comm: {r["id"]: ({"reachable": True, "snmp_ok": True, "uptime_s": 300} if r["id"] == _rnid
                                                       else {"reachable": True}) for r in routers}
     _ch = db.connect()
     try:
         with _ch.cursor() as _cur:
-            _nocr.health_round(_ch, _cur, {"tg_on": "0"})
+            _nocr.health_round(_ch, _cur, {"tg_on": "0", "interim_interval": "60"})
     finally:
         _nocr.probe_all = _keep_pa
         _ch.close()
@@ -2431,6 +2429,119 @@ def check_rules(flask_app, ids):
           "Maintenance job card (admins only): when the job last ran, and the steps that failed with their errors")
     run("DELETE FROM maintenance_runs WHERE id = %s", (_mtr.RUN["id"],))
     _mtr.RUN.update(id=None, failed=[])
+
+    # ---- deep-search fixes: maintenance never locks radacct while it records usage (FreeRADIUS keeps writing)
+    run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctupdatetime) "
+        "VALUES ('ci-lk', 'ci-lk-u', 'ci.lock', '10.9.44.1', '10.0.44.2', NOW() - INTERVAL 2 DAY, NOW())")
+    _keep_im = _mtr._insert_many
+    _probe = {}
+
+    def _im(cur, sql, rows, chunk=1000):        # while maintenance is mid-transaction: can FreeRADIUS still write?
+        if "ok" not in _probe:
+            _pc = db.connect()
+            try:
+                with _pc.cursor() as _c:
+                    _c.execute("SET SESSION innodb_lock_wait_timeout = 2")
+                    try:
+                        _c.execute("UPDATE radacct SET acctupdatetime = NOW() WHERE acctuniqueid = 'ci-lk-u'")
+                        _c.execute("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, acctstarttime) "
+                                   "VALUES ('ci-lk2', 'ci-lk2-u', 'ci.lock2', '10.9.44.1', NOW())")
+                        _probe["ok"] = True
+                    except Exception as _e:
+                        _probe["ok"] = str(_e)
+                _pc.commit()
+            finally:
+                _pc.close()
+        return _keep_im(cur, sql, rows, chunk)
+    _mtr._insert_many = _im
+    _cl = db.connect()
+    try:
+        with _cl.cursor() as _cur:
+            _cur.execute("SELECT * FROM plans")
+            _mtr.record_usage(_cl, _cur, {p["id"]: p for p in _cur.fetchall()})
+    finally:
+        _mtr._insert_many = _keep_im
+        _cl.close()
+    _usrc = _insp.getsource(_mtr.record_usage) + _insp.getsource(_mtr._usage_day)
+    check(_probe.get("ok") is True and "INSERT IGNORE INTO quota_marks (radacctid, mark_date, octets, in_oct, out_oct) SELECT" not in _usrc
+          and "INSERT INTO usage_daily (username, day, in_oct, out_oct) SELECT" not in _usrc,
+          "recording usage reads radacct without locks: FreeRADIUS interim updates and new sessions are never held up")
+    _lkid = one("SELECT radacctid FROM radacct WHERE acctuniqueid = 'ci-lk-u'")["radacctid"]
+    run("DELETE FROM quota_marks WHERE radacctid = %s", (_lkid,))
+    run("DELETE FROM radacct WHERE acctuniqueid IN ('ci-lk-u', 'ci-lk2-u')")
+    run("DELETE FROM usage_daily WHERE username IN ('ci.lock', 'ci.lock2')")
+    # ---- Revert Last Invoice twice (another tab / a replayed request): the second refunds nothing
+    run("INSERT INTO subscribers (username, full_name, status, expiry_date, created_by, plan_id, balance) "
+        "VALUES ('ci.revert2', 'Revert twice', 'active', CURDATE() + INTERVAL 2 DAY, 'admin', %s, 300)", (_rp,))
+    _rv = one("SELECT * FROM subscribers WHERE username = 'ci.revert2'")
+    with flask_app.test_request_context():
+        import flask as _fl
+        import mod_subs as _ms3
+        import mod_extras as _mx
+        _fl.g.me = {"id": 0, "username": "admin", "role": "admin"}
+        _ms3.do_renew(_rv, 30, 500.0, "cash", "CI revert twice", notify=False)
+        core_commit = __import__("core").commit
+        core_commit()
+        _p_stale = _mx.revertable(_rv["id"])
+        _sub_stale = one("SELECT * FROM subscribers WHERE id = %s", (_rv["id"],))
+        _mx.undo_renewal(_sub_stale, _p_stale)
+        core_commit()
+        try:
+            _mx.undo_renewal(_sub_stale, _p_stale)     # the same stale page again
+            _second = "ran"
+        except ValueError as _e:
+            _second = str(_e)
+            __import__("core").get_db().rollback()
+    _rv_after = one("SELECT expiry_date, balance FROM subscribers WHERE id = %s", (_rv["id"],))
+    check(_p_stale and not _p_stale["why"] and "already reverted" in _second and float(_rv_after["balance"]) == 300
+          and _rv_after["expiry_date"] == _rv["expiry_date"],
+          "Revert Last Invoice: a second revert of the same renewal is refused (nothing refunded or changed twice)")
+    run("DELETE FROM payments WHERE subscriber_id = %s", (_rv["id"],))
+    with flask_app.app_context():
+        _rc3 = db.connect()
+        try:
+            with _rc3.cursor() as _c:
+                radius.remove_subscriber(_c, "ci.revert2")
+                _c.execute("DELETE FROM coa_queue WHERE username = 'ci.revert2'")
+            _rc3.commit()
+        finally:
+            _rc3.close()
+    # ---- a fee marked paid twice from a stale page records one payment; a collection voided twice is undone once
+    run("INSERT INTO sub_charges (subscriber_id, name, amount, paid) VALUES (%s, 'CI fee twice', 50, 0)", (_rv["id"],))
+    _fee = one("SELECT * FROM sub_charges WHERE name = 'CI fee twice'")
+    import mod_subs as _ms4
+    _keep_ch = _ms4._charge
+    _ms4._charge = lambda cid: dict(_keep_ch(cid), paid=0)      # both requests read the fee while it was unpaid
+    try:
+        adm.post("/subscribers/charges/%d/paid" % _fee["id"], data={"_csrf": "ci"})
+        adm.post("/subscribers/charges/%d/paid" % _fee["id"], data={"_csrf": "ci"})
+    finally:
+        _ms4._charge = _keep_ch
+    _fee_pays = one("SELECT COUNT(*) AS c FROM payments WHERE subscriber_id = %s AND note = 'Extra fee: CI fee twice'", (_rv["id"],))["c"]
+    _adm_id = one("SELECT id FROM panel_admins WHERE username = 'admin'")["id"]
+    run("INSERT INTO collections (receipt_no, subscriber_id, username, collector_id, amount) VALUES ('CI-VOID-2', %s, 'ci.revert2', %s, 10)",
+        (_rv["id"], _adm_id))
+    _col = one("SELECT * FROM collections WHERE receipt_no = 'CI-VOID-2'")
+    import mod_collect as _mc
+    _keep_q, _keep_undo, _undos = _mc.q, _mc._undo, []
+
+    def _stale_q(sql, args=(), one=False):
+        r = _keep_q(sql, args, one=one)
+        return dict(r, status="posted") if one and r and sql.startswith("SELECT * FROM collections WHERE id") else r
+    _mc.q, _mc._undo = _stale_q, (lambda c: _undos.append(c["id"]) or "")
+    try:
+        for _k in range(2):
+            adm.post("/collections/%d/void" % _col["id"], data={"_csrf": "ci", "reason": "CI double void"})
+    finally:
+        _mc.q, _mc._undo = _keep_q, _keep_undo
+    _col_after = one("SELECT status FROM collections WHERE id = %s", (_col["id"],))
+    check(_fee_pays == 1 and len(_undos) == 1 and _col_after["status"] == "void",
+          "a fee marked paid twice records one payment; a collection voided twice is undone only once")
+    run("DELETE FROM collections WHERE id = %s", (_col["id"],))
+    run("DELETE FROM payments WHERE subscriber_id = %s", (_rv["id"],))
+    run("DELETE FROM sub_charges WHERE subscriber_id = %s", (_rv["id"],))
+    run("DELETE FROM sub_ledger WHERE subscriber_id = %s", (_rv["id"],))
+    run("DELETE FROM subscribers WHERE id = %s", (_rv["id"],))
 
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves

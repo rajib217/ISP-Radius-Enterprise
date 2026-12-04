@@ -159,6 +159,14 @@ def undo_renewal(sub, p):
     """Undo renewal payment p (from revertable()): expiry, status and package back, money it took from the balance back,
     the reseller's cost refunded, the payment row removed, RADIUS rewritten. The caller commits.
     Returns (back to the balance, refunded to the reseller); ValueError when the balance it added was already spent."""
+    # the payment row first, locked until the commit: a second revert of the same renewal (another tab, a replayed
+    # request) waits here, then finds it gone, so the reseller is never refunded twice
+    if not q("SELECT id FROM payments WHERE id = %s FOR UPDATE", (p["id"],), one=True):
+        raise ValueError("Not reverted: this renewal was already reverted.")
+    # the customer as they are now (locked too): a payment made since the page was read is kept
+    sub = q("SELECT * FROM subscribers WHERE id = %s FOR UPDATE", (sub["id"],), one=True) or sub
+    if sub.get("expiry_date") != p["period_to"]:
+        raise ValueError("Not reverted: the customer's expiry was changed after this renewal.")
     fb = float(p["from_balance"] or 0)
     new_bal = round(float(sub["balance"] or 0) + fb, 2)
     if new_bal < 0:

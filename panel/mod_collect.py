@@ -709,13 +709,21 @@ def collection_void(cid):
     if c["status"] != "posted" or len(reason) < 3:
         flash("Write why the collection is void (a few words)." if c["status"] == "posted" else "Already void.", "error")
         return redirect(url_for("collections"))
+    # claim it first (locked until the commit): a second void of the same receipt (another tab, a replayed request)
+    # changes no row here and stops, so nothing is undone twice
+    with get_db().cursor() as cur:
+        cur.execute("UPDATE collections SET status = 'void', void_by = %s, void_reason = %s, void_at = NOW() "
+                    "WHERE id = %s AND status = 'posted'", (g.me["username"], reason, cid))
+        claimed = cur.rowcount == 1
+    if not claimed:
+        get_db().rollback()
+        flash("Already void.", "error")
+        return redirect(url_for("collections"))
     err = _undo(c)
     if err:
         get_db().rollback()
         flash("Receipt %s was not voided: %s Nothing was changed." % (c["receipt_no"], err), "error")
         return redirect(url_for("collections"))
-    x("UPDATE collections SET status = 'void', void_by = %s, void_reason = %s, void_at = NOW() WHERE id = %s AND status = 'posted'",
-      (g.me["username"], reason, cid))
     audit("collection_void", c["username"], "%s %.2f: %s" % (c["receipt_no"], float(c["amount"]), reason))
     commit()
     flash("Receipt %s is void and everything it did was undone." % c["receipt_no"], "success")

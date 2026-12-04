@@ -846,8 +846,11 @@ def _charge(cid):
 @route("/subscribers/charges/<int:cid>/paid", module="subscribers", methods=["POST"])
 def charge_paid(cid):
     row = _charge(cid)
-    if not row["paid"]:
-        x("UPDATE sub_charges SET paid = 1, paid_at = NOW() WHERE id = %s", (cid,))
+    with get_db().cursor() as cur:
+        # only the request that turns it from unpaid to paid records the payment (a double click / second tab adds none)
+        cur.execute("UPDATE sub_charges SET paid = 1, paid_at = NOW() WHERE id = %s AND paid = 0", (cid,))
+        first = cur.rowcount == 1
+    if first:
         insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by) "
                "SELECT s.id, s.username, %s, 0, 'cash', %s, %s FROM subscribers s WHERE s.id = %s",
                (row["amount"], "Extra fee: " + row["name"], g.me["username"], row["subscriber_id"]))
