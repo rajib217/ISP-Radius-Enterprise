@@ -3158,3 +3158,70 @@ dialog.modal.bal-modal { width: min(520px, 94vw); }
   .subs-panel .tbl .act .ic:hover { background: color-mix(in srgb, currentColor 10%, transparent); border-color: color-mix(in srgb, currentColor 22%, transparent); }
   .subs-panel .tbl .act .ic .i { width: 16px; height: 16px; }
 }
+
+/* ---- Subscriber profile page: light, modern look (scoped to .sub-sv; admin_view shares the base classes) ---- */
+.sv-actions.sub-sv { gap: 6px; margin-bottom: 16px; }
+.sv-actions.sub-sv .btn { height: 32px; padding: 0 12px; border-radius: 9px; font-weight: 500; font-size: 13px; }
+.sv-actions.sub-sv .btn.primary, .sv-actions.sub-sv .btn.solid-danger {
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); box-shadow: 0 1px 2px rgb(15 23 42 / .04);
+}
+.sv-actions.sub-sv .btn.primary .i { color: var(--accent); }
+.sv-actions.sub-sv .btn.primary:hover { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); filter: none; }
+.sv-actions.sub-sv .btn.solid-danger, .sv-actions.sub-sv .btn.solid-danger .i { color: var(--offline-text); }
+.sv-actions.sub-sv .btn.solid-danger:hover { background: var(--offline-soft); color: var(--offline-text); border-color: color-mix(in srgb, var(--offline) 35%, var(--border)); filter: none; }
+/* the first button (Activation, when allowed) stays solid: the main thing done on this page */
+.sv-actions.sub-sv > a.btn.primary:first-child { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 0 1px 2px rgb(37 99 235 / .25), 0 6px 14px -6px rgb(37 99 235 / .45); }
+.sv-actions.sub-sv > a.btn.primary:first-child .i { color: inherit; }
+.sv-actions.sub-sv > a.btn.primary:first-child:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--on-accent); }
+
+.sv-head.sub-sv { border-radius: var(--r-lg); overflow: visible; box-shadow: 0 1px 2px rgb(15 23 42 / .04), 0 4px 16px -8px rgb(15 23 42 / .08); }
+.sv-head.sub-sv .sv-top {
+  padding: 24px 24px 10px; align-items: center; border-radius: var(--r-lg) var(--r-lg) 0 0;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 85%, var(--surface)) 0%, var(--surface) 100%);
+}
+.sv-head.sub-sv .pavatar { width: 96px; height: 96px; border-radius: 20px; box-shadow: 0 0 0 4px var(--surface), 0 6px 18px -8px rgb(15 23 42 / .35); }
+.sv-head.sub-sv .pavatar.ph { background: var(--accent-soft); color: var(--accent); }
+.sv-head.sub-sv .pavatar.ph .i { width: 46px; height: 46px; }
+.sv-head.sub-sv .avatar-wrap .dot { right: -3px; bottom: -3px; width: 16px; height: 16px; border-width: 3px; }
+.sv-head.sub-sv .sv-id h2 { font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
+.sv-head.sub-sv .sv-id h2 small { font-size: 14px; font-family: var(--font-mono); }
+.sv-head.sub-sv .chip { padding: 3px 10px; border-color: transparent; }
+.sv-head.sub-sv .chip.mono { background: var(--surface); border-color: var(--border); }
+.sv-head.sub-sv .sv-more summary.btn.primary { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 9px; }
+.sv-head.sub-sv .sv-more summary.btn.primary:hover { background: var(--surface-2); }
+.sv-head.sub-sv .sv-more .dd-menu { border-radius: 10px; border-color: var(--border); box-shadow: var(--shadow-pop); }
+
+.sub-sv .kpis.ksv { margin: 6px 0 4px; padding: 12px 24px 6px; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.sub-sv .kpis .kpi { display: flex; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border); background: color-mix(in srgb, var(--surface-2) 40%, var(--surface)); }
+.sub-sv .kpis .kpi:hover { border-color: var(--border-strong); }
+.sub-sv .kpi small { font-size: 11.5px; font-weight: 500; letter-spacing: .01em; }
+.sub-sv .kpi b { font-size: 19px; font-weight: 700; letter-spacing: -.02em; }
+.sub-sv .ki { width: 36px; height: 36px; border-radius: 10px; }
+
+.sv-head.sub-sv .sv-tabs { gap: 4px; padding: 10px 18px 12px; margin-top: 12px; }
+.sv-head.sub-sv .sv-tabs a { padding: 7px 11px; border-radius: 8px; border-bottom: 0; font-weight: 500; font-size: 13px; }
+.sv-head.sub-sv .sv-tabs a:hover { background: var(--surface-2); color: var(--text); }
+.sv-head.sub-sv .sv-tabs a.on { background: var(--accent-soft); color: var(--accent); border-bottom: 0; font-weight: 600; }
+
+.sv-pane.sub-sv .panel { border-radius: var(--r-lg); box-shadow: 0 1px 2px rgb(15 23 42 / .04); }
+.sv-pane.sub-sv .kvc .panel-head { min-height: 0; padding: 12px 16px; border-bottom-color: color-mix(in srgb, var(--border) 70%, transparent); }
+.sv-pane.sub-sv .kvc .panel-head h2 { font-size: 14px; font-weight: 600; }
+.sv-pane.sub-sv .kvc .panel-head h2 .i { width: 26px; height: 26px; padding: 5px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); box-sizing: border-box; }
+.sv-pane.sub-sv .kvc-body { padding: 6px 16px 10px; }
+/* label left, value right, a thin line between rows */
+.sv-pane.sub-sv .kvc-body > dl { display: grid; grid-template-columns: minmax(96px, 42%) minmax(0, 1fr); gap: 0; }
+.sv-pane.sub-sv .kvc-body > dl > dt, .sv-pane.sub-sv .kvc-body > dl > dd { padding: 9px 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent); }
+.sv-pane.sub-sv .kvc-body > dl > dt { margin: 0; font-size: 12.5px; padding-right: 10px; }
+.sv-pane.sub-sv .kvc-body > dl > dd { font-weight: 500; font-size: 13.5px; color: var(--text); text-align: right; }
+.sv-pane.sub-sv .kvc-body > dl > dd.g { color: var(--online-text); } .sv-pane.sub-sv .kvc-body > dl > dd.r { color: var(--offline-text); } .sv-pane.sub-sv .kvc-body > dl > dd.v { color: var(--accent); }
+.sv-pane.sub-sv .kvc-body > dl > :nth-last-child(-n+2) { border-bottom: 0; }
+.sv-pane.sub-sv .kvc .who { padding: 10px 0 6px; margin-bottom: 4px; }
+.sv-pane.sub-sv .kvc .pavatar.sm { border-radius: 12px; }
+.sv-pane.sub-sv .kvc-body > p { margin: 10px 0 4px; }
+@media (max-width: 700px) {
+  .sv-head.sub-sv .sv-top { padding: 18px 16px 8px; }
+  .sv-head.sub-sv .pavatar { width: 76px; height: 76px; border-radius: 16px; }
+  .sub-sv .kpis.ksv { padding: 10px 16px 4px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sv-head.sub-sv .sv-tabs { flex-wrap: nowrap; overflow-x: auto; padding: 8px 12px 10px; }
+  .sv-head.sub-sv .sv-tabs a { flex: none; }
+}
