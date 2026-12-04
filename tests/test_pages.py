@@ -788,61 +788,41 @@ def check_rules(flask_app, ids):
           and 'src="/branding/favicon?v=' not in _set2,
           "Settings > General has a Logo & Favicon card: upload shows the new icon, Remove goes back to the built-in one")
 
-    # ---- dashboard: Offline ONUs (Offline + LOS), sellers only see the ONUs on their own OLTs
+    # ---- the dashboard has no Offline ONUs list any more (the owner's choice); Network > ONUs still matches customers
     run("INSERT INTO net_devices (name, kind, ip, created_by) VALUES ('CI-OLT-Admin', 'olt', '10.9.0.1', 'admin')")
     _olt_a = one("SELECT id FROM net_devices WHERE name = 'CI-OLT-Admin'")["id"]
-    run("INSERT INTO net_devices (name, kind, ip, created_by) VALUES ('CI-OLT-Karim', 'olt', '10.9.0.2', 'karim')")
-    _olt_k = one("SELECT id FROM net_devices WHERE name = 'CI-OLT-Karim'")["id"]
-    _shop_u = one("SELECT username FROM subscribers WHERE created_by = 'karim' LIMIT 1")["username"]
     run("INSERT INTO onus (olt_id, name, serial, username, pon_port, rx_dbm, status, last_seen) VALUES "
         "(%s, 'ONU-CI-LOS', 'ZTEG0001', '', '0/1', NULL, 'los', NOW() - INTERVAL 5 MINUTE), "
-        "(%s, 'ONU-CI-OFF', 'ZTEG0002', '', '0/2', -27.10, 'offline', NOW() - INTERVAL 1 HOUR), "
-        "(%s, 'ONU-CI-UP', 'ZTEG0003', '', '0/3', -20.00, 'online', NOW()), "
-        "(%s, 'ONU-CI-KARIM', 'ZTEG0004', %s, '0/1', -29.00, 'offline', NOW())",
-        (_olt_a, _olt_a, _olt_a, _olt_k, _shop_u))
+        "(%s, 'ONU-CI-OFF', 'ZTEG0002', '', '0/2', -27.10, 'offline', NOW() - INTERVAL 1 HOUR)", (_olt_a, _olt_a))
     _adm_home = adm.get("/").get_data(as_text=True)
-    _sec = _adm_home.split('id="offline-onus"', 1)[-1].split("</section>", 1)[0] if 'id="offline-onus"' in _adm_home else ""
-    check(_sec and "ONU-CI-LOS" in _sec and "ONU-CI-OFF" in _sec and "ONU-CI-KARIM" in _sec and "ONU-CI-UP" not in _sec
-          and _sec.index("ONU-CI-KARIM") < _sec.index("ONU-CI-LOS") < _sec.index("ONU-CI-OFF"),
-          "admin dashboard lists Offline and LOS ONUs (newest drop first), not the online ones")
-    # 10 a page, and the LOS / Offline filter
-    for _n in range(12):
-        run("INSERT INTO onus (olt_id, name, serial, status, last_seen) VALUES (%s, %s, '', 'offline', NOW() - INTERVAL %s DAY)",
-            (_olt_a, "ONU-CI-PG%02d" % _n, 2 + _n))
-
-    def _onu_items(html):
-        sec = html.split('id="offline-onus"', 1)[-1].split("</section>", 1)[0]
-        return re.findall(r'class="onu-off-name"[^>]*>([^<]+)<', sec), sec
-    _p1, _s1 = _onu_items(adm.get("/").get_data(as_text=True))
-    _p2, _s2 = _onu_items(adm.get("/?onu_page=2").get_data(as_text=True))
-    _pl, _sl = _onu_items(adm.get("/?onu_st=los").get_data(as_text=True))
-    check(len(_p1) == 10 and len(_p2) == 5 and not set(_p1) & set(_p2) and "1–10 of 15" in _s1 and "onu_page=2" in _s1
-          and "#offline-onus" in _s1, "Offline ONUs shows 10 a page with page links that come back to the section")
-    check(_pl == ["ONU-CI-LOS"] and 'aria-current="true"' in _sl, "the LOS filter shows only LOS ONUs")
-    _h = adm.get("/").get_data(as_text=True)
-    _at = _h.index('id="offline-onus"')
-    check(_h.count('id="offline-onus"') == 1 and _h.index("Customers by plan") < _at
-          and ("<h2>This server</h2>" not in _h or _at < _h.index("<h2>This server</h2>")),
-          "on the admin dashboard Offline ONUs sits low, just above This server (once)")
+    _adm_page2 = adm.get("/?onu_page=2&onu_st=los")
+    run("REPLACE INTO role_perms (role, module, level) VALUES ('reseller', 'network', 'view')")
+    run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller', 'onu.view', 1) ON DUPLICATE KEY UPDATE allowed = 1")
+    _res_home = client(ids["reseller"]).get("/").get_data(as_text=True)
+    run("DELETE FROM role_perms WHERE role = 'reseller' AND module = 'network'")
+    run("DELETE FROM role_funcs WHERE role = 'reseller' AND fkey = 'onu.view'")
+    check(all('id="offline-onus"' not in h and "Offline ONUs" not in h and "ONU-CI-LOS" not in h and "onu-off" not in h
+              for h in (_adm_home, _res_home)) and _adm_page2.status_code == 200,
+          "the dashboard shows no Offline ONUs list, for the admin or a reseller with ONU access (old ?onu_page links still open)")
     # which customer uses an unlinked ONU: ONU name = PPPoE username, or ONU MAC = the customer's bound MAC
     _a_sub = one("SELECT id, username FROM subscribers WHERE created_by NOT IN ('karim', 'karim_sub') ORDER BY id LIMIT 1")
     _b_sub = one("SELECT id, username FROM subscribers WHERE created_by NOT IN ('karim', 'karim_sub') ORDER BY id DESC LIMIT 1")
     run("UPDATE subscribers SET mac_bind = 'AA:BB:CC:00:11:22' WHERE id = %s", (_b_sub["id"],))
-    run("DELETE FROM onus WHERE name LIKE 'ONU-CI-PG%%'")
     run("INSERT INTO onus (olt_id, name, serial, mac, status, last_seen) VALUES "
         "(%s, %s, 'ZTEGNAME01', '', 'los', NOW()), (%s, 'ONU-CI-BYMAC', 'ZTEGMAC01', 'aa-bb-cc-00-11-22', 'offline', NOW())",
         (_olt_a, _a_sub["username"].upper(), _olt_a))
-    _h = adm.get("/").get_data(as_text=True)
-    _sec = _h.split('id="offline-onus"', 1)[-1].split("</section>", 1)[0]
-    check("auto by ONU name" in _sec and 'value="%s"' % _a_sub["username"] in _sec
-          and "auto by MAC" in _sec and 'value="%s"' % _b_sub["username"] in _sec,
-          "unlinked offline ONUs show the customer found by ONU name or MAC, with a Link button")
+    _onu_page = adm.get("/onus?olt=%d&per=100" % _olt_a).get_data(as_text=True)
+    _row_name = _onu_page.split("ZTEGNAME01", 1)[-1].split("</tr>", 1)[0]
+    _row_mac = _onu_page.split("ZTEGMAC01", 1)[-1].split("</tr>", 1)[0]
+    check('value="%s"' % _a_sub["username"] in _row_name and "auto by ONU name" in _row_name
+          and 'value="%s"' % _b_sub["username"] in _row_mac and "auto by MAC" in _row_mac,
+          "Network > ONUs shows the customer of unlinked ONUs found by ONU name or MAC, with a Link button")
     _oid = one("SELECT id FROM onus WHERE name = 'ONU-CI-BYMAC'")["id"]
-    _lk = adm.post("/onus/%d/map" % _oid, data={"_csrf": "ci", "username": _b_sub["username"], "next": "/#offline-onus"})
+    _lk = adm.post("/onus/%d/map" % _oid, data={"_csrf": "ci", "username": _b_sub["username"], "next": "/onus?olt=%d" % _olt_a})
     check(one("SELECT username FROM onus WHERE id = %s", (_oid,))["username"] == _b_sub["username"]
-          and _lk.headers.get("Location", "").endswith("/#offline-onus"), "Link saves the match and comes back to the section")
+          and _lk.headers.get("Location", "").endswith("/onus?olt=%d" % _olt_a), "Link saves the match and comes back to the list")
     run("UPDATE subscribers SET mac_bind = '' WHERE id = %s", (_b_sub["id"],))
-    # Network > ONUs: the same customer column, also for online ONUs (live PPPoE session MAC)
+    # online ONUs too, by the MAC of the customer's live PPPoE session
     _live = one("SELECT r.username, s.id FROM radacct r JOIN subscribers s ON s.username = r.username "
                 "WHERE r.acctstoptime IS NULL AND s.created_by NOT IN ('karim', 'karim_sub') LIMIT 1")
     if _live:
@@ -850,25 +830,12 @@ def check_rules(flask_app, ids):
             (_live["username"],))
         run("INSERT INTO onus (olt_id, name, serial, mac, status, last_seen) VALUES (%s, 'ONU-CI-LIVE', 'ZTEGLIVE01', "
             "'de:ad:be:ef:00:42', 'online', NOW())", (_olt_a,))
-        _onu_page = adm.get("/onus?olt=%d&per=100" % _olt_a).get_data(as_text=True)    # the list shows MAC / serial
+        _onu_page = adm.get("/onus?olt=%d&per=100" % _olt_a).get_data(as_text=True)
         _row = _onu_page.split("de:ad:be:ef:00:42", 1)[-1].split("</tr>", 1)[0]
-        _row_name = _onu_page.split("ZTEGNAME01", 1)[-1].split("</tr>", 1)[0]
-        check('value="%s"' % _live["username"] in _row and "auto by live session" in _row
-              and 'value="%s"' % _a_sub["username"] in _row_name and "auto by ONU name" in _row_name,
-              "Network > ONUs shows the customer of unlinked ONUs too (ONU name, and online ONUs by live session MAC)")
+        check('value="%s"' % _live["username"] in _row and "auto by live session" in _row,
+              "Network > ONUs matches online ONUs by the live session MAC")
         run("DELETE FROM onus WHERE name = 'ONU-CI-LIVE'")
-    _res_home = client(ids["reseller"]).get("/").get_data(as_text=True)
-    check('id="offline-onus"' not in _res_home and "ONU-CI-LOS" not in _res_home,
-          "a reseller without ONU access gets no Offline ONUs section")
-    run("REPLACE INTO role_perms (role, module, level) VALUES ('reseller', 'network', 'view')")
-    run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller', 'onu.view', 1) ON DUPLICATE KEY UPDATE allowed = 1")
-    _res_home = client(ids["reseller"]).get("/").get_data(as_text=True)
-    _rsec = _res_home.split('id="offline-onus"', 1)[-1].split("</section>", 1)[0] if 'id="offline-onus"' in _res_home else ""
-    check(_rsec and "ONU-CI-KARIM" in _rsec and "ONU-CI-LOS" not in _rsec and "ONU-CI-OFF" not in _rsec,
-          "with ONU access a reseller's dashboard shows only the offline ONUs on their own OLTs")
-    run("DELETE FROM role_perms WHERE role = 'reseller' AND module = 'network'")
-    run("DELETE FROM role_funcs WHERE role = 'reseller' AND fkey = 'onu.view'")
-    run("DELETE FROM onus WHERE name LIKE 'ONU-CI-%%'")
+    run("DELETE FROM onus WHERE olt_id = %s", (_olt_a,))
     run("DELETE FROM net_devices WHERE name LIKE 'CI-OLT-%%'")
 
     # ---- deleting an OLT deletes every ONU under it (synced and hand-added) and their history
@@ -5375,9 +5342,9 @@ def check_rules(flask_app, ids):
           and 'data-confirm="Close the ticked tickets?"' in _tick and "data-bulk-apply" in _subs,
           "bulk ticket Resolve/Close ask first (only Resolve tells the customer), and the subscriber bulk Apply names its action")
     _dash_src = open(os.path.join(ROOT, "panel", "templates", "dashboard.html"), encoding="utf-8").read()
-    check(_dash.count("data-panel-toggle") == 9 and _dash_src.count("data-panel-toggle") == 10
+    check(_dash.count("data-panel-toggle") == 8 and _dash_src.count("data-panel-toggle") == 9
           and 'aria-current="page"' in _sett and 'class="set-nav-d"' in _sett,
-          "the dashboard has a collapse toggle on every section (9 for the office, 10 in the template incl. the sellers' own list), "
+          "the dashboard has a collapse toggle on every section (8 for the office, 9 in the template incl. the sellers' own list), "
           "and Settings marks the open page and collapses its long nav on phones")
     _css = open(os.path.join(ROOT, "panel", "static", "css", "app.css"), encoding="utf-8").read()
     _cjs = open(os.path.join(ROOT, "panel", "static", "js", "charts.js"), encoding="utf-8").read()
