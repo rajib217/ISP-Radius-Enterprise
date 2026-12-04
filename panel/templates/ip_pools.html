@@ -6,12 +6,16 @@
   <div><h1>IP pools</h1><p class="sub">The address ranges your routers hand to PPPoE customers, and how full each one is.</p></div>
   {% if can('network', 'edit') %}<div class="actions"><button class="btn primary" data-open="pool-dlg" data-new>{{ icon('plus') }}New pool</button></div>{% endif %}
 </div>
+{% if full %}
+<div class="notice bad" role="alert">{{ icon('alert') }}<div><strong>{{ full|length }} pool{{ '' if full|length == 1 else 's' }} {{ full_pct }}% full or more: {{ full|map(attribute='name')|join(', ') }}</strong><p>When a pool runs out, new customers cannot get an address and cannot connect. Add a range on the router (and here), or move some plans to another pool.</p></div></div>
+{% endif %}
 {% if rows %}
 <div class="stack">
 {% for p in rows %}
 <section class="panel">
   <div class="panel-head"><h2>{{ p.name }}</h2>{% if p.router %}<span class="badge mute">{{ p.router }}</span>{% endif %}
-    <span class="aside">{{ '{:,}'.format(p.used) }} of {{ '{:,}'.format(p.size) }} in use · {{ p.plans }} plan{{ '' if p.plans == 1 else 's' }}</span>
+    {% if p.full %}<span class="badge bad">{{ icon('alert') }}Nearly full</span>{% endif %}
+    <span class="aside"><b>{{ p.pct }}%</b> · {{ '{:,}'.format(p.used) }} of {{ '{:,}'.format(p.size) }} in use · {{ p.plans }} plan{{ '' if p.plans == 1 else 's' }}</span>
     {% if can('network', 'edit') %}
     <button class="btn sm icon" data-open="pool-dlg" data-edit='{{ {"id": p.id, "name": p.name, "ranges": p.ranges, "gateway": p.gateway, "nas_id": p.nas_id or "", "note": p.note}|tojson }}' aria-label="Edit {{ p.name }}" title="Edit {{ p.name }}">{{ icon('edit') }}</button>
     <form method="post" action="{{ url_for('ip_pool_delete', pid=p.id) }}" data-confirm="Delete pool {{ p.name }}?">{{ csrf_input() }}<button class="btn sm icon danger" type="submit" aria-label="Delete {{ p.name }}" title="Delete {{ p.name }}">{{ icon('trash') }}</button></form>{% endif %}</div>

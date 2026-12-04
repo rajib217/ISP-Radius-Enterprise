@@ -137,6 +137,7 @@ STRUCTURE = [
         _i("Login attempts", "logs", none_of=["tab"], fn="log.login"),
         _i("Panel activity", "logs", args={"tab": "activity"}, fn="log.act"),
         _i("Sessions", "logs_sessions", fn="log.sess"),
+        _i("Bulk jobs", "bulk_jobs", ["bulk_jobs"]),
         _i("Payment gateway", "pgw_log", ["pgw_log"], fn="log.pgw", office=True),
         _i("Messages", "messages", none_of=["channel"], module=("sms", "email")),
     ]),

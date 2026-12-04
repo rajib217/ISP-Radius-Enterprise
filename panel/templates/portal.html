@@ -173,9 +173,16 @@
         <div class="pp-u"><small>{{ icon('activity') }}Sessions</small><b>{{ usage.n }}</b></div>
       </div>
       {% if usage.quota %}<div class="pt-meter" aria-label="{{ usage.pct }}% of the quota used"><i style="width:{{ usage.pct }}%"></i></div><p class="muted" style="margin:6px 0 14px">{{ usage.pct }}% of your {{ usage.quota|round(0)|int }} GB package volume used</p>{% endif %}
-      <span class="muted">Last 14 days (download + upload)</span>
-      <div class="pt-bars pp-bars" role="img" aria-label="Daily usage, last 14 days">{% for b in usage.bars %}<i style="height:{{ b.h }}%" title="{{ b.day }}: {{ b.v|bytes }}"></i>{% endfor %}</div>
+      <h3 class="pp-chart-h">Daily usage <span class="muted">last 30 days, download + upload</span></h3>
+      <div class="pt-bars pp-bars pp-bars-30" role="img" aria-label="Daily usage, last 30 days">{% for b in usage.bars %}<i style="height:{{ b.h }}%" tabindex="0" title="{{ b.title }}: {{ b.v|bytes }} (download {{ b.down|bytes }}, upload {{ b.up|bytes }})"></i>{% endfor %}</div>
       <div class="pp-bars-x"><span>{{ usage.bars[0].day }}</span><span>{{ usage.bars[-1].day }}</span></div>
+      <h3 class="pp-chart-h">Monthly usage <span class="muted">last 12 months</span></h3>
+      <div class="pt-bars pp-bars" role="img" aria-label="Monthly usage, last 12 months">{% for b in usage.mbars %}<i style="height:{{ b.h }}%" tabindex="0" title="{{ b.title }}: {{ b.v|bytes }} (download {{ b.down|bytes }}, upload {{ b.up|bytes }})"></i>{% endfor %}</div>
+      <div class="pp-bars-x pp-bars-m">{% for b in usage.mbars %}<span>{{ b.day }}</span>{% endfor %}</div>
+      <div class="tbl-wrap" style="margin-top:14px"><table class="tbl pp-tbl" data-cards="off"><thead><tr><th>Month</th><th class="num">Download</th><th class="num">Upload</th><th class="num">Total</th></tr></thead><tbody>
+        {% for r in usage.months if r.down or r.up %}<tr><td class="nowrap">{{ r.month.strftime('%B %Y') }}</td><td class="num">{{ r.down|bytes }}</td><td class="num">{{ r.up|bytes }}</td><td class="num"><b>{{ (r.down + r.up)|bytes }}</b></td></tr>
+        {% else %}<tr><td colspan="4" class="muted">No usage recorded yet.</td></tr>{% endfor %}
+      </tbody></table></div>
     </div>
   </section>
 </div>

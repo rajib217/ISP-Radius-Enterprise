@@ -7,6 +7,7 @@
   * closes sessions that stopped sending updates (power cut, cable pulled)
   * once a day: trims login logs, archives old accounting rows, trims history
 """
+import json
 import os
 import shutil
 import sys
@@ -309,6 +310,52 @@ def subscriber_automation(conn, cur):
 
 
 QUOTA_KINDS = ("total", "daily", "weekly")
+USAGE_KEEP_DAYS = 400                 # per-day usage kept for the customer's daily and 12-month charts
+
+
+def _usage_day(cur, day):
+    """Rewrite one day of usage_daily from radacct: per session, its counter at the day's end (the next day's mark while
+    it was still open then, else its last counter) minus its counter at the day's start (that day's mark, or 0 for a
+    session that began that day). A session from before the day with no mark for it adds nothing (never guessed)."""
+    nxt = day + timedelta(days=1)
+    cur.execute("DELETE FROM usage_daily WHERE day = %s", (day,))
+    cur.execute(
+        "INSERT INTO usage_daily (username, day, in_oct, out_oct) "
+        "SELECT a.username, %s, "
+        "SUM(GREATEST(CAST(COALESCE(e.in_oct, a.acctinputoctets) AS SIGNED) - COALESCE(m.in_oct, 0), 0)), "
+        "SUM(GREATEST(CAST(COALESCE(e.out_oct, a.acctoutputoctets) AS SIGNED) - COALESCE(m.out_oct, 0), 0)) "
+        "FROM radacct a "
+        "LEFT JOIN quota_marks m ON m.radacctid = a.radacctid AND m.mark_date = %s "
+        "LEFT JOIN quota_marks e ON e.radacctid = a.radacctid AND e.mark_date = %s "
+        "WHERE a.acctstarttime < %s AND (a.acctstoptime IS NULL OR a.acctstoptime >= %s) AND a.username <> '' "
+        "AND (a.acctstarttime >= %s OR m.in_oct IS NOT NULL) GROUP BY a.username",
+        (day, day, nxt, nxt, day, day))
+
+
+def record_usage(conn, cur, plans, today=None):
+    """Per-day download / upload of every customer (usage_daily), exact across long PPPoE sessions:
+    1. today's mark of each session open since before today (first run of the day wins; quotas use it too)
+    2. yesterday (finished now) and today so far, rewritten from the marks
+    3. once, the days before this existed, filled from radacct by each session's start day (an estimate)"""
+    today = today or date.today()
+    cur.execute("INSERT IGNORE INTO quota_marks (radacctid, mark_date, octets, in_oct, out_oct) "
+                "SELECT radacctid, %s, acctinputoctets + acctoutputoctets, acctinputoctets, acctoutputoctets "
+                "FROM radacct WHERE acctstoptime IS NULL AND acctstarttime < %s", (today, today))
+    keep = max([8] + [int(p["validity_days"] or 0) + 1 for p in plans.values()
+                      if p.get("quota_total_gb") and float(p["quota_total_gb"]) > 0])
+    cur.execute("DELETE FROM quota_marks WHERE mark_date < %s", (today - timedelta(days=keep),))
+    for day in (today - timedelta(days=1), today):
+        _usage_day(cur, day)
+    cur.execute("SELECT svalue FROM settings WHERE skey = 'usage_backfilled'")
+    if not cur.fetchone():
+        cur.execute("INSERT IGNORE INTO usage_daily (username, day, in_oct, out_oct) "
+                    "SELECT username, DATE(acctstarttime), SUM(acctinputoctets), SUM(acctoutputoctets) FROM radacct "
+                    "WHERE acctstarttime >= %s AND acctstarttime < %s AND username <> '' "
+                    "GROUP BY username, DATE(acctstarttime)",
+                    (today - timedelta(days=USAGE_KEEP_DAYS), today - timedelta(days=1)))
+        db.save_setting(cur, "usage_backfilled", today.isoformat())
+    cur.execute("DELETE FROM usage_daily WHERE day < %s", (today - timedelta(days=USAGE_KEEP_DAYS),))
+    conn.commit()
 
 
 def _resync(cur, sub, plan):
@@ -364,15 +411,11 @@ def apply_plan_states(conn, cur, s):
 
     # 2. data quotas, counted from radacct
     today = date.today()
-    if any(p["quota_%s_gb" % k] and float(p["quota_%s_gb" % k]) > 0 for p in plans.values() for k in QUOTA_KINDS):
-        # today's mark of every session that began before today (first run of the day wins); kept for the longest period
-        cur.execute("INSERT IGNORE INTO quota_marks (radacctid, mark_date, octets) SELECT radacctid, %s, "
-                    "acctinputoctets + acctoutputoctets FROM radacct WHERE acctstoptime IS NULL AND acctstarttime < %s",
-                    (today, today))
-        keep = max([8] + [int(p["validity_days"] or 0) + 1 for p in plans.values()
-                          if p["quota_total_gb"] and float(p["quota_total_gb"]) > 0])
-        cur.execute("DELETE FROM quota_marks WHERE mark_date < %s", (today - timedelta(days=keep),))
-        conn.commit()
+    try:
+        record_usage(conn, cur, plans, today)       # today's marks (the quotas below need them) and the per-day usage
+    except Exception as exc:                        # a missing table (update.sh not run yet): quotas still run
+        conn.rollback()
+        step_failed("Daily usage", exc)
     weekly_start = {}
     hits = {}
     for p in plans.values():
@@ -478,12 +521,51 @@ def bkash_sweep():
         return bkash.sweep()
 
 
+RUN = {"id": None, "failed": []}       # this run's maintenance_runs row and the steps that failed in it
+
+
+def step_failed(step, exc):
+    """A step raised: note it for the admin dashboard card (maintenance_runs) and the system log, then go on."""
+    RUN["failed"].append({"step": step, "error": str(exc)[:300]})
+    print("%s failed: %s" % (step, exc), file=sys.stderr)
+
+
+def run_start(conn, cur):
+    try:
+        cur.execute("INSERT INTO maintenance_runs (started_at) VALUES (NOW())")
+        rid = cur.lastrowid
+        cur.execute("DELETE FROM maintenance_runs WHERE started_at < NOW() - INTERVAL 14 DAY")
+        conn.commit()
+        return rid
+    except Exception:          # the table appears after update.sh has applied the schema
+        conn.rollback()
+        return None
+
+
+def run_end(rid, fatal=""):
+    """Close this run's row (on a fresh connection: the job's own may be broken). fatal: why the whole run stopped."""
+    if not rid:
+        return
+    try:
+        c = db.connect()
+        try:
+            with c.cursor() as k:
+                k.execute("UPDATE maintenance_runs SET finished_at = NOW(), failed = %s, fatal = %s WHERE id = %s",
+                          (json.dumps(RUN["failed"]) if RUN["failed"] else None, (fatal or "")[:500], rid))
+            c.commit()
+        finally:
+            c.close()
+    except Exception:
+        pass
+
+
 def main():
     conn = db.connect()
     cur = conn.cursor()
     s = db.load_settings(cur)
     import core
     core.apply_timezone(s.get("timezone"))
+    RUN["id"] = run_start(conn, cur)
 
     cur.execute("SELECT COUNT(DISTINCT username) AS c FROM radacct WHERE acctstoptime IS NULL")
     online = cur.fetchone()["c"]
@@ -495,14 +577,14 @@ def main():
         record_traffic(conn, cur)
     except Exception as exc:   # a missing table (install.sh not re-run yet) must not stop the rest of the job
         conn.rollback()
-        print("traffic sample failed: %s" % exc)
+        step_failed("Traffic sample", exc)
 
     try:
         record_server_stats(cur)
         conn.commit()
     except Exception as exc:   # a failed sample must not stop the rest of the job
         conn.rollback()
-        print("server sample failed: %s" % exc)
+        step_failed("Server sample", exc)
 
     try:
         sent = alertlib.run(conn, cur, s)
@@ -510,7 +592,7 @@ def main():
             print("sent %d Telegram alert(s)" % sent)
     except Exception as exc:   # alerts are a bonus: never let them stop the rest of the job
         conn.rollback()
-        print("alerts failed: %s" % exc)
+        step_failed("Telegram alerts", exc)
 
     try:
         n_tk = ticketlib.sla_run(conn, cur, s)
@@ -518,7 +600,7 @@ def main():
             print("tickets: Telegram alert for %d ticket(s) nobody took or past the time limit" % n_tk)
     except Exception as exc:   # a ticket alert must not stop the rest of the job
         conn.rollback()
-        print("ticket alerts failed: %s" % exc)
+        step_failed("Ticket alerts", exc)
 
     try:
         n_gone = ticketlib.purge_closed(conn, cur, s, core.DATA_DIR)
@@ -526,14 +608,14 @@ def main():
             print("tickets: removed %d ticket(s) closed before this month (their numbers are kept per month)" % n_gone)
     except Exception as exc:   # the monthly clean-up must not stop the rest of the job
         conn.rollback()
-        print("ticket clean-up failed: %s" % exc)
+        step_failed("Ticket clean-up", exc)
 
     try:
         fixed = bkash_sweep()
         if fixed:
             print("bKash: settled or closed %d stuck payment(s)" % fixed)
     except Exception as exc:   # bKash being down must not stop the rest of the job
-        print("bKash check failed: %s" % exc)
+        step_failed("bKash check", exc)
 
     try:
         n_auto = subscriber_automation(conn, cur)
@@ -541,7 +623,7 @@ def main():
             print("auto MAC lock / auto renew: %d customers" % n_auto)
     except Exception as exc:   # one broken step must not stop the rest of the job
         conn.rollback()
-        print("subscriber automation failed: %s" % exc)
+        step_failed("Auto MAC lock / auto renew", exc)
 
     try:
         done = apply_plan_states(conn, cur, s)
@@ -549,14 +631,14 @@ def main():
             print("updated %d customers for expiry / quota changes" % done)
     except Exception as exc:   # must not stop the stale-session close and the reminders below
         conn.rollback()
-        print("expiry / quota states failed: %s" % exc, file=sys.stderr)
+        step_failed("Expiry / quota states", exc)
 
     try:
         polled = poll_olts(conn, cur, s)
         if polled:
             print("read ONUs from %d OLT(s)" % polled)
     except Exception as exc:   # a broken OLT must not stop the rest of the job
-        print("OLT polling failed: %s" % exc, file=sys.stderr)
+        step_failed("OLT polling", exc)
 
     stale = int(s["stale_minutes"])
     if stale > 0:
@@ -567,17 +649,21 @@ def main():
         except ValueError:
             interim = 600
         stale = max(stale, -(-interim * 2 // 60) + 5)
-        cur.execute(
-            "UPDATE radacct SET acctstoptime = COALESCE(acctupdatetime, acctstarttime), "
-            "acctterminatecause = 'Stale-Session' "
-            "WHERE acctstoptime IS NULL "
-            "AND COALESCE(acctupdatetime, acctstarttime) < NOW() - INTERVAL %s MINUTE",
-            (stale,),
-        )
-        closed = cur.rowcount
-        conn.commit()
-        if closed:
-            print("closed %d stale sessions" % closed)
+        try:
+            cur.execute(
+                "UPDATE radacct SET acctstoptime = COALESCE(acctupdatetime, acctstarttime), "
+                "acctterminatecause = 'Stale-Session' "
+                "WHERE acctstoptime IS NULL "
+                "AND COALESCE(acctupdatetime, acctstarttime) < NOW() - INTERVAL %s MINUTE",
+                (stale,),
+            )
+            closed = cur.rowcount
+            conn.commit()
+            if closed:
+                print("closed %d stale sessions" % closed)
+        except Exception as exc:   # must not stop the clean-up and the reminders below
+            conn.rollback()
+            step_failed("Stale-session close", exc)
 
     # passwords of refused unknown usernames (Network > CoA Request Log > New PPPoE requests) are kept for 3 days only
     try:
@@ -590,37 +676,41 @@ def main():
     row = cur.fetchone()
     today = date.today().isoformat()
     if datetime.now().hour >= 3 and (not row or row["svalue"] != today):
-        n = delete_in_batches(conn, cur,
-                              "DELETE FROM radpostauth WHERE authdate < NOW() - INTERVAL %d DAY"
-                              % max(int(s["authlog_days"]), 1), ())
-        print("deleted %d old login attempts" % n)
-        cur.execute("DELETE FROM coa_log WHERE created_at < NOW() - INTERVAL 60 DAY")
-        cur.execute("DELETE FROM onu_metrics WHERE ts < NOW() - INTERVAL 8 DAY")
-        cur.execute("DELETE FROM olt_events WHERE ts < NOW() - INTERVAL 365 DAY")
-        cur.execute("DELETE FROM onu_events WHERE ts < NOW() - INTERVAL 180 DAY")
-        import pontraffic
-        pontraffic.cleanup(cur)
-        import oltalarms
-        oltalarms.cleanup(cur)
-        cur.execute("DELETE FROM stats_snapshots WHERE ts < NOW() - INTERVAL 14 DAY")
         try:
-            keep = max(int(s.get("server_stats_days") or 180), 7)
-        except ValueError:
-            keep = 180
-        cur.execute("DELETE FROM server_stats WHERE ts < NOW() - INTERVAL %d DAY" % keep)
-        cur.execute("DELETE FROM audit_log WHERE created_at < NOW() - INTERVAL 365 DAY")
-        cur.execute("DELETE FROM outbox WHERE status = 'sent' AND created_at < NOW() - INTERVAL 90 DAY")
-        conn.commit()
-        months = int(s["archive_months"])
-        if months > 0:
-            print("archived %d accounting rows" % archive_accounting(conn, cur, months))
-        db.save_setting(cur, "last_daily", today)
-        conn.commit()
-        # encrypt any secret settings still stored as plaintext (pre-encryption installs)
-        n_enc = db.encrypt_existing_secrets(cur) + oltsync.encrypt_saved_secrets(cur)
-        if n_enc:
+            n = delete_in_batches(conn, cur,
+                                  "DELETE FROM radpostauth WHERE authdate < NOW() - INTERVAL %d DAY"
+                                  % max(int(s["authlog_days"]), 1), ())
+            print("deleted %d old login attempts" % n)
+            cur.execute("DELETE FROM coa_log WHERE created_at < NOW() - INTERVAL 60 DAY")
+            cur.execute("DELETE FROM onu_metrics WHERE ts < NOW() - INTERVAL 8 DAY")
+            cur.execute("DELETE FROM olt_events WHERE ts < NOW() - INTERVAL 365 DAY")
+            cur.execute("DELETE FROM onu_events WHERE ts < NOW() - INTERVAL 180 DAY")
+            import pontraffic
+            pontraffic.cleanup(cur)
+            import oltalarms
+            oltalarms.cleanup(cur)
+            cur.execute("DELETE FROM stats_snapshots WHERE ts < NOW() - INTERVAL 14 DAY")
+            try:
+                keep = max(int(s.get("server_stats_days") or 180), 7)
+            except ValueError:
+                keep = 180
+            cur.execute("DELETE FROM server_stats WHERE ts < NOW() - INTERVAL %d DAY" % keep)
+            cur.execute("DELETE FROM audit_log WHERE created_at < NOW() - INTERVAL 365 DAY")
+            cur.execute("DELETE FROM outbox WHERE status = 'sent' AND created_at < NOW() - INTERVAL 90 DAY")
             conn.commit()
-            print("encrypted %d secret settings" % n_enc)
+            months = int(s["archive_months"])
+            if months > 0:
+                print("archived %d accounting rows" % archive_accounting(conn, cur, months))
+            db.save_setting(cur, "last_daily", today)
+            conn.commit()
+            # encrypt any secret settings still stored as plaintext (pre-encryption installs)
+            n_enc = db.encrypt_existing_secrets(cur) + oltsync.encrypt_saved_secrets(cur)
+            if n_enc:
+                conn.commit()
+                print("encrypted %d secret settings" % n_enc)
+        except Exception as exc:   # tried again on the next run (last_daily is saved only once it is done)
+            conn.rollback()
+            step_failed("Daily clean-up", exc)
     # in-app notifications for the customer portal / app: "expires in 3 / 1 / 0 days" and "expired"
     if s.get("portal_on") == "1":
         import appnotify
@@ -630,14 +720,19 @@ def main():
                 print("app notifications: %d" % made)
         except Exception as exc:          # the table appears after update.sh has applied the schema
             conn.rollback()
-            print("app notifications skipped: %s" % exc)
+            step_failed("App notifications", exc)
     # expiry reminders once a day at the configured hour (the unique key stops duplicates if it runs again)
     cur.execute("SELECT svalue FROM settings WHERE skey = 'last_reminder'")
     rem = cur.fetchone()
     if datetime.now().hour >= int(s["reminder_hour"]) and (not rem or rem["svalue"] != today):
-        print("queued %d reminders" % send_reminders(conn, cur, s))
-        db.save_setting(cur, "last_reminder", today)
-        conn.commit()
+        try:
+            print("queued %d reminders" % send_reminders(conn, cur, s))
+            db.save_setting(cur, "last_reminder", today)
+            conn.commit()
+        except Exception as exc:
+            conn.rollback()
+            step_failed("Expiry reminders", exc)
+    run_end(RUN["id"])
     conn.close()
 
 
@@ -646,4 +741,5 @@ if __name__ == "__main__":
         main()
     except Exception as exc:  # let systemd record the failure
         print("maintenance failed: %s" % exc, file=sys.stderr)
+        run_end(RUN["id"], str(exc))
         sys.exit(1)

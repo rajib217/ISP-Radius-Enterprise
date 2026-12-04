@@ -553,6 +553,41 @@ def server_info():
     return info
 
 
+MAINT_EVERY_MIN = 5        # isp-panel-maint.timer runs the job every 5 minutes
+
+
+def maint_health():
+    """The admin dashboard card: the last maintenance run (maintenance_runs), its failed steps, and the last 24 hours.
+    state: ok / failed (some steps failed) / stopped (the whole run broke off) / running / late (not run for 3 rounds) /
+    never (no run recorded yet, e.g. update.sh not run)."""
+    try:
+        last = q("SELECT id, started_at, finished_at, failed, fatal, TIMESTAMPDIFF(SECOND, started_at, NOW()) AS age, "
+                 "TIMESTAMPDIFF(SECOND, started_at, finished_at) AS took FROM maintenance_runs ORDER BY id DESC LIMIT 1",
+                 one=True)
+        day = q("SELECT COUNT(*) AS n, SUM(failed IS NOT NULL OR fatal <> '' OR finished_at IS NULL) AS bad "
+                "FROM maintenance_runs WHERE started_at >= NOW() - INTERVAL 1 DAY", one=True)
+    except Exception:          # the table appears after update.sh has applied the schema
+        return {"state": "never", "steps": [], "n": 0, "bad": 0}
+    if not last:
+        return {"state": "never", "steps": [], "n": 0, "bad": 0}
+    import json
+    try:
+        steps = json.loads(last["failed"]) if last["failed"] else []
+    except ValueError:
+        steps = []
+    age = int(last["age"] or 0)
+    if last["finished_at"] is None:
+        state = "running" if age < MAINT_EVERY_MIN * 3 * 60 else "stopped"
+    elif last["fatal"]:
+        state = "stopped"
+    else:
+        state = "failed" if steps else "ok"
+    if state in ("ok", "failed") and age > MAINT_EVERY_MIN * 3 * 60:
+        state = "late"                       # the timer stopped: its last run is older than three rounds
+    return {"state": state, "at": last["started_at"], "age_min": age // 60, "took": last["took"], "steps": steps,
+            "fatal": last["fatal"], "n": int(day["n"] or 0), "bad": int(day["bad"] or 0)}
+
+
 def _notices():
     if not core.can("notices"):
         return []
@@ -636,7 +671,7 @@ def dashboard():
                            auth_ok=n(auth.get("Access-Accept")), auth_bad=n(auth.get("Access-Reject")),
                            plans=plans, by_nas=by_nas, rejects=rejects, expiring=expiring,
                            revenue=revenue, server=server_info(), attention=core.attention(),
-                           notices=_notices(),
+                           notices=_notices(), maint=maint_health() if g.me["role"] == "admin" else None,
                            seller=False, tabs=tabs, tab=tab, td=tabdata)
 
 
@@ -1287,7 +1322,11 @@ def subscribers_bulk():
         moved, why = mod_extras.transfer(subs, request.form.get("to_user", ""))
         if why:
             flash(why, "error")
+            get_db().rollback()
+            mod_bulkjobs.record("transfer", len(subs), 0, len(subs), note=why)
+            commit()
         else:
+            mod_bulkjobs.record("transfer", len(subs), moved, len(subs) - moved, note="to " + request.form.get("to_user", ""))
             commit()
             flash("%d customer%s moved to %s." % (moved, "" if moved == 1 else "s", request.form.get("to_user")), "success")
         return redirect(back)
@@ -1353,6 +1392,8 @@ def subscribers_bulk():
                               "cash", "Mass payment")
             done += 1
         audit("bulk_renew", "%d subscribers" % done)
+        mod_bulkjobs.record("renew", len(subs), done, len(subs) - done,
+                            note=("Stopped: %s" % stopped) if stopped else ("%d skipped (no plan)" % skipped if skipped else ""))
         commit()
         flash("%d payment(s) recorded and renewed%s." % (done, ", %d skipped (no plan)" % skipped if skipped else ""),
               "success")
@@ -1402,8 +1443,8 @@ def subscribers_bulk():
     audit("bulk_" + action, "%d subscribers" % len(subs))
     commit()
     msg = "%d subscriber(s) updated." % len(subs)
+    done, retry = 0, []
     if (action == "suspend" and request.form.get("kick") == "1") or (action in ("settings", "delete") and kicked_names):
-        done, retry = 0, []
         for i, name in enumerate(kicked_names[:300]):
             k, f = kick_user(name)
             done += k
@@ -1426,6 +1467,8 @@ def subscribers_bulk():
             except Exception:      # table missing until install.sh is re-run
                 get_db().rollback()
         msg += " %d live session(s) disconnected%s." % (done, ", %d queued to retry" % len(set(retry)) if retry else "")
+    mod_bulkjobs.record(action, len(subs), len(subs), 0, kicked=done, kick_failed=retry)
+    commit()
     flash(msg, "success")
     return redirect(back)
 
@@ -1989,6 +2032,7 @@ import mod_extras  # noqa: E402,F401
 import mod_collect  # noqa: E402,F401
 import mod_pontraffic  # noqa: E402,F401
 import mod_alarms  # noqa: E402,F401
+import mod_bulkjobs  # noqa: E402,F401
 
 core.attach(app)
 

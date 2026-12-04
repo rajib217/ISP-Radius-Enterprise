@@ -115,6 +115,23 @@
 {% if not seller %}
 
 <div class="cols">
+  {% if maint %}
+  {% set mst = {'ok': ('ok', 'Running fine'), 'failed': ('warn', 'Some steps failed'), 'stopped': ('bad', 'Last run broke off'), 'running': ('mute', 'Running now'), 'late': ('bad', 'Not running'), 'never': ('mute', 'No run recorded yet')}[maint.state] %}
+  <section class="panel c-12 maint-card" id="dash-maint" aria-labelledby="maint-h">
+    <div class="panel-head"><h2 id="maint-h">{{ icon('activity') }}Maintenance job</h2><span class="badge {{ mst[0] }}">{{ mst[1] }}</span>
+      {% if maint.n %}<span class="aside">Last 24 h: {{ maint.n }} run{{ '' if maint.n == 1 else 's' }}{% if maint.bad %}, <b class="r">{{ maint.bad }} with errors</b>{% else %}, no errors{% endif %}</span>{% endif %}</div>
+    <div class="panel-body">
+      {% if maint.state == 'never' %}
+      <p class="muted" style="margin:0">The job (isp-panel-maint.timer, every 5 minutes) has not recorded a run yet. If this stays after 10 minutes, run <code>sudo bash update.sh</code> and check <code>systemctl status isp-panel-maint.timer</code>.</p>
+      {% else %}
+      <p style="margin:0">Last run <b>{{ maint.age_min }} min ago</b> <span class="muted">({{ maint.at|dt }}{% if maint.took is not none %}, took {{ maint.took }} s{% endif %})</span>.
+        {% if maint.state == 'late' %}It should run every 5 minutes: check <code>systemctl status isp-panel-maint.timer</code>. Until it runs, stale sessions are not closed and auto renew, quotas and reminders wait.{% endif %}
+        {% if maint.state == 'stopped' %}The run broke off{% if maint.fatal %}: <span class="mono">{{ maint.fatal }}</span>{% endif %}. Steps after that point did not run.{% endif %}</p>
+      {% if maint.steps %}<ul class="maint-steps">{% for st in maint.steps %}<li>{{ icon('alert') }}<b>{{ st.step }}</b> <span class="mono muted">{{ st.error }}</span></li>{% endfor %}</ul>{% endif %}
+      {% endif %}
+    </div>
+  </section>
+  {% endif %}
   <section class="panel c-5" id="dash-plan-mix">
     <div class="panel-head"><h2>Customers by plan</h2><a class="aside" href="{{ url_for('plans') }}">Manage plans</a><button type="button" class="panel-toggle" data-panel-toggle="dash-plan-mix" data-label="Customers by plan" aria-expanded="true" aria-controls="dash-plan-mix" aria-label="Collapse Customers by plan">{{ icon('chevron-down') }}</button></div>
     <div class="panel-body">

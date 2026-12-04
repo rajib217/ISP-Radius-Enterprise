@@ -102,6 +102,7 @@
       });
       card.appendChild(facts);
       if (r.board) card.appendChild(el("p", "rboard", r.board));
+      if (r.reboot) card.appendChild(el("p", "rboard", "Restarted " + r.reboot + ": " + r.reboot_closed + " old session(s) closed"));
       if (r.error && r.state !== "up") card.appendChild(el("p", "rerr", r.error));
       else if (!r.snmp && r.state === "up") card.appendChild(el("p", "rboard", "Ping only: set an SNMP community for CPU, RAM and uptime."));
       frag.appendChild(card);

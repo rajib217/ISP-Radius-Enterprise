@@ -2276,7 +2276,7 @@ def check_rules(flask_app, ids):
     _rbo = one("SELECT acctstoptime, acctterminatecause FROM radacct WHERE acctuniqueid = 'ci-rb1-u'")
     _rbn = one("SELECT acctstoptime FROM radacct WHERE acctuniqueid = 'ci-rb2-u'")
     _nsrc = _insp.getsource(_nocr.health_round)
-    check(_rb_same == 0 and _rb_wrap == 0 and _rb_yes == 1 and _rbo["acctstoptime"] is not None
+    check(_rb_same is None and _rb_wrap is None and _rb_yes == 1 and _rbo["acctstoptime"] is not None
           and _rbo["acctterminatecause"] == "NAS-Reboot" and _rbn["acctstoptime"] is None
           and "close_reboot_sessions(cur, r[\"nasname\"], uptime, p[\"boot_at\"])" in _nsrc
           and one("SELECT COUNT(*) AS c FROM information_schema.columns WHERE table_schema = DATABASE() "
@@ -2306,6 +2306,131 @@ def check_rules(flask_app, ids):
             finally:
                 _rc.close()
         run("DELETE FROM subscribers WHERE id = %s", (_sid,))
+
+    # ---- per-day usage (usage_daily): exact across a long session, from the day marks; the portal's 30-day / 12-month data
+    _GB2 = 1024 ** 3
+    _td, _yd = date.today(), date.today() - timedelta(days=1)
+    run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctupdatetime, "
+        "acctinputoctets, acctoutputoctets) VALUES ('ci-us1', 'ci-us1-u', 'ci.usage', '10.9.66.1', '10.0.66.2', "
+        "NOW() - INTERVAL 3 DAY, NOW(), %s, %s)", (3 * _GB2, 6 * _GB2))
+    run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctstoptime, "
+        "acctinputoctets, acctoutputoctets) VALUES ('ci-us2', 'ci-us2-u', 'ci.usage', '10.9.66.1', '10.0.66.2', "
+        "%s, %s, %s, %s)", (datetime.combine(_td, datetime.min.time()), datetime.combine(_td, datetime.min.time()),
+                            _GB2 // 2, _GB2 // 2))
+    _us1 = one("SELECT radacctid FROM radacct WHERE acctuniqueid = 'ci-us1-u'")["radacctid"]
+    run("INSERT INTO quota_marks (radacctid, mark_date, octets, in_oct, out_oct) VALUES (%s, %s, %s, %s, %s), (%s, %s, %s, %s, %s)",
+        (_us1, _yd, 3 * _GB2, _GB2, 2 * _GB2, _us1, _td, 6 * _GB2, 2 * _GB2, 4 * _GB2))
+    _cu = db.connect()
+    try:
+        with _cu.cursor() as _cur:
+            _cur.execute("SELECT * FROM plans")
+            _mtr.record_usage(_cu, _cur, {p["id"]: p for p in _cur.fetchall()})
+    finally:
+        _cu.close()
+    _uy = one("SELECT in_oct, out_oct FROM usage_daily WHERE username = 'ci.usage' AND day = %s", (_yd,))
+    _ut = one("SELECT in_oct, out_oct FROM usage_daily WHERE username = 'ci.usage' AND day = %s", (_td,))
+    with flask_app.test_request_context():
+        import mod_portal as _mp
+        _uc = _mp.usage_charts("ci.usage", _td)
+    _ptpl = open(os.path.join(ROOT, "panel", "templates", "portal.html"), encoding="utf-8").read()
+    check(_uy and int(_uy["in_oct"]) == _GB2 and int(_uy["out_oct"]) == 2 * _GB2
+          and _ut and int(_ut["in_oct"]) == _GB2 + _GB2 // 2 and int(_ut["out_oct"]) == 2 * _GB2 + _GB2 // 2
+          and len(_uc["bars"]) == 30 and len(_uc["mbars"]) == 12 and _uc["bars"][-1]["down"] == 2 * _GB2 + _GB2 // 2
+          and _uc["bars"][-2]["up"] == _GB2 and "Monthly usage" in _ptpl and "last 30 days" in _ptpl,
+          "per-day usage: a session up for days is split exactly by the day marks (yesterday 1+2 GB, today 1.5+2.5 GB); "
+          "the portal shows the last 30 days and 12 months from it")
+    run("DELETE FROM quota_marks WHERE radacctid = %s", (_us1,))
+    run("DELETE FROM radacct WHERE acctuniqueid IN ('ci-us1-u', 'ci-us2-u')")
+    run("DELETE FROM usage_daily WHERE username = 'ci.usage'")
+    # ---- NOC: a router restart is recorded (time, sessions closed), alerted and shown on Logs & System Health
+    run("INSERT INTO nas (nasname, shortname, type, secret, description, group_id, coa_enabled) "
+        "VALUES ('10.9.55.1', 'ci-reboot', 'other', 'x', '', 0, 1)")
+    _rnid = one("SELECT id FROM nas WHERE nasname = '10.9.55.1'")["id"]
+    run("INSERT INTO nas_health (nas_id, checked_at, reachable, uptime_s, boot_at) VALUES (%s, NOW(), 1, 259200, NOW() - INTERVAL 3 DAY)",
+        (_rnid,))
+    run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctupdatetime) "
+        "VALUES ('ci-rr', 'ci-rr-u', 'ci.rr', '10.9.55.1', '10.0.55.2', NOW() - INTERVAL 1 HOUR, NOW() - INTERVAL 9 MINUTE)")
+    _keep_pa = _nocr.probe_all
+    _nocr.probe_all = lambda routers, comm: {r["id"]: ({"reachable": True, "snmp_ok": True, "uptime_s": 120} if r["id"] == _rnid
+                                                      else {"reachable": True}) for r in routers}
+    _ch = db.connect()
+    try:
+        with _ch.cursor() as _cur:
+            _nocr.health_round(_ch, _cur, {"tg_on": "0"})
+    finally:
+        _nocr.probe_all = _keep_pa
+        _ch.close()
+    _rh = one("SELECT reboot_closed, rebooted_at FROM nas_health WHERE nas_id = %s", (_rnid,))
+    _rr = one("SELECT acctterminatecause FROM radacct WHERE acctuniqueid = 'ci-rr-u'")
+    with flask_app.test_request_context():
+        import mod_noc as _mn
+        _hl = [h for h in _mn._health() if h["id"] == _rnid]
+    _njs = open(os.path.join(ROOT, "panel", "static", "js", "noc.js"), encoding="utf-8").read()
+    check(_rh["reboot_closed"] == 1 and _rh["rebooted_at"] is not None and _rr["acctterminatecause"] == "NAS-Reboot"
+          and _hl and _hl[0]["reboot"] and _hl[0]["reboot_closed"] == 1 and "old session(s) closed" in _njs
+          and "Router restarted" in _insp.getsource(_nocr.health_round),
+          "NOC: a router restart closes its old sessions, is saved (when, how many), alerted and shown on the router card")
+    run("DELETE FROM radacct WHERE acctuniqueid = 'ci-rr-u'")
+    run("DELETE FROM nas_health WHERE nas_id = %s", (_rnid,))
+    run("DELETE FROM nas WHERE id = %s", (_rnid,))
+    # ---- IP pool 90 % full: flagged on the pool page and in the dashboard's Needs attention
+    run("INSERT INTO ip_pools (name, ranges) VALUES ('ci-pool-full', '10.66.1.1-10.66.1.10')")
+    for _k in range(1, 10):
+        run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctupdatetime) "
+            "VALUES (%s, %s, %s, '10.9.66.9', %s, NOW(), NOW())", ("ci-pf%d" % _k, "ci-pf%d-u" % _k, "ci.pf%d" % _k, "10.66.1.%d" % _k))
+    _pp = adm.get("/ip-pools").get_data(as_text=True)
+    _pd = adm.get("/").get_data(as_text=True)
+    check("Nearly full" in _pp and "ci-pool-full" in _pp and "90% full or more" in _pp and "IP pools 90%+ full: 1" in _pd,
+          "an IP pool 90% full or more is flagged on IP Pools and in the dashboard's Needs attention")
+    run("DELETE FROM radacct WHERE acctuniqueid LIKE 'ci-pf%%-u'")
+    run("DELETE FROM ip_pools WHERE name = 'ci-pool-full'")
+    # ---- Bulk jobs: a bulk action is logged with what worked and the sessions it could not disconnect (queue again)
+    run("INSERT INTO subscribers (username, full_name, status, expiry_date, created_by, plan_id) "
+        "VALUES ('ci.bulk.job', 'Bulk job', 'active', CURDATE() + INTERVAL 5 DAY, 'admin', %s)", (_rp,))
+    _bj = one("SELECT id FROM subscribers WHERE username = 'ci.bulk.job'")["id"]
+    run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctupdatetime) "
+        "VALUES ('ci-bj', 'ci-bj-u', 'ci.bulk.job', '10.9.88.7', '10.0.88.9', NOW() - INTERVAL 1 HOUR, NOW())")
+    adm.post("/subscribers/bulk", data={"_csrf": "ci", "action": "suspend", "kick": "1", "ids": str(_bj)})
+    _job = one("SELECT * FROM bulk_jobs ORDER BY id DESC LIMIT 1")
+    _jp = adm.get("/bulk-jobs").get_data(as_text=True)
+    run("DELETE FROM coa_queue WHERE username = 'ci.bulk.job'")
+    adm.post("/bulk-jobs/%d/retry" % _job["id"], data={"_csrf": "ci"})
+    _jq = one("SELECT COUNT(*) AS c FROM coa_queue WHERE username = 'ci.bulk.job' AND reason = 'retry bulk job'")["c"]
+    _nav = adm.get("/").get_data(as_text=True)
+    check(_job["action"] == "suspend" and _job["total"] == 1 and _job["ok"] == 1 and "ci.bulk.job" in (_job["kick_failed"] or "")
+          and "Bulk jobs" in _jp and "ci.bulk.job" in _jp and "Queue again" in _jp and _jq == 1 and 'href="/bulk-jobs"' in _nav,
+          "Bulk jobs: each bulk action is logged (who, how many, done, sessions not disconnected) and those can be queued again")
+    run("DELETE FROM coa_queue WHERE username = 'ci.bulk.job'")
+    run("DELETE FROM radacct WHERE acctuniqueid = 'ci-bj-u'")
+    with flask_app.app_context():
+        _rc2 = db.connect()
+        try:
+            with _rc2.cursor() as _c:
+                radius.remove_subscriber(_c, "ci.bulk.job")
+            _rc2.commit()
+        finally:
+            _rc2.close()
+    run("DELETE FROM subscribers WHERE id = %s", (_bj,))
+    # ---- Maintenance job card (administrators' dashboard): last run and the steps that failed in it
+    _mtr.RUN["failed"] = []
+    _cm = db.connect()
+    try:
+        with _cm.cursor() as _cur:
+            _mtr.RUN["id"] = _mtr.run_start(_cm, _cur)
+    finally:
+        _cm.close()
+    _mtr.step_failed("OLT polling", Exception("ci broken olt"))
+    _mtr.run_end(_mtr.RUN["id"])
+    _mrow = one("SELECT * FROM maintenance_runs WHERE id = %s", (_mtr.RUN["id"],))
+    _md = adm.get("/").get_data(as_text=True)
+    _msrc2 = _insp.getsource(_mtr.main)
+    _asrc2 = open(os.path.join(ROOT, "panel", "app.py"), encoding="utf-8").read()
+    check(_mrow["finished_at"] is not None and "ci broken olt" in (_mrow["failed"] or "") and "Maintenance job" in _md
+          and "Some steps failed" in _md and "ci broken olt" in _md and 'step_failed("Stale-session close", exc)' in _msrc2
+          and 'maint=maint_health() if g.me["role"] == "admin" else None' in _asrc2,
+          "Maintenance job card (admins only): when the job last ran, and the steps that failed with their errors")
+    run("DELETE FROM maintenance_runs WHERE id = %s", (_mtr.RUN["id"],))
+    _mtr.RUN.update(id=None, failed=[])
 
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves

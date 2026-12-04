@@ -413,6 +413,10 @@ code { font-family: var(--mono); font-size: 12.5px; }
 .attn { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; }
 .attn a { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--warn-soft); color: var(--warn); font-weight: 600; }
 .attn a:hover { text-decoration: none; filter: brightness(.96); }
+.maint-card .panel-head h2 { display: inline-flex; align-items: center; gap: 8px; }
+.maint-steps { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.maint-steps li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 8px 10px; border-radius: 8px; background: var(--warn-soft); color: var(--warn); }
+.maint-steps li .mono { word-break: break-word; font-size: 12px; }
 .pri-urgent { color: var(--bad); font-weight: 700; } .pri-high { color: var(--warn); font-weight: 600; }
 .matrix { width: 100%; border-collapse: collapse; }
 .matrix th, .matrix td { padding: 8px 10px; border-bottom: 1px solid var(--rule); text-align: left; }
@@ -1945,6 +1949,12 @@ dialog.modal.confirm-dlg { width: min(420px, calc(100vw - 24px)); }
 .pp-bars { height: 120px; margin-top: 8px; padding: 8px; border-radius: 10px; background: var(--surface-2); }
 .pp-bars i { background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 55%, transparent)); }
 .pp-bars-x { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--text-muted); margin-top: 4px; }
+.pp-chart-h { font-size: 14px; font-weight: 600; margin: 16px 0 0; }
+.pp-chart-h .muted { font-weight: 400; font-size: 12px; margin-left: 6px; }
+.pp-bars-30 { gap: 2px; }
+.pp-bars i:hover, .pp-bars i:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
+.pp-bars-m span { flex: 1; text-align: center; }
+@media (max-width: 480px) { .pp-bars-m span:nth-child(even) { visibility: hidden; } }
 .pp-page-h { display: flex; align-items: center; gap: 8px; font-size: 20px; margin: 4px 0 0; }
 .pp-page-h .i { width: 20px; height: 20px; color: var(--accent); }
 @media (max-width: 640px) {

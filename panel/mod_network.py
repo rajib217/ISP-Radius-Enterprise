@@ -54,9 +54,14 @@ def snippet(pool):
     return "\n".join(lines)
 
 
-@route("/ip-pools", module="network")
-def ip_pools():
+POOL_FULL_PCT = 90          # a pool this full (online addresses / size) is flagged on its page and on the dashboard
+
+
+def pool_usage():
+    """Every IP pool with its size, the addresses online customers hold in it now, and the share used (pct)."""
     rows = q("SELECT p.*, n.shortname AS router FROM ip_pools p LEFT JOIN nas n ON n.id = p.nas_id ORDER BY p.name")
+    if not rows:
+        return rows
     online = [int(ipaddress.IPv4Address(r["framedipaddress"])) for r in q(
         "SELECT framedipaddress FROM radacct WHERE acctstoptime IS NULL AND framedipaddress <> ''")
         if _is_ip(r["framedipaddress"])]
@@ -70,10 +75,23 @@ def ip_pools():
         r["size"] = sum(b - a + 1 for a, b in rng)
         r["used"] = sum(1 for ip in online if any(a <= ip <= b for a, b in rng))
         r["pct"] = int(100 * r["used"] / r["size"]) if r["size"] else 0
+        r["full"] = r["pct"] >= POOL_FULL_PCT
         r["plans"] = plan_count.get(r["name"], 0)
         r["snippet"] = snippet(r) if rng else ""
+    return rows
+
+
+def full_pools():
+    """Pools at or above POOL_FULL_PCT (the dashboard's Needs attention)."""
+    return [r for r in pool_usage() if r["full"]]
+
+
+@route("/ip-pools", module="network")
+def ip_pools():
+    rows = pool_usage()
     routers = q("SELECT id, shortname FROM nas ORDER BY shortname")
-    return render_template("ip_pools.html", rows=rows, routers=routers)
+    return render_template("ip_pools.html", rows=rows, routers=routers, full=[r for r in rows if r["full"]],
+                           full_pct=POOL_FULL_PCT)
 
 
 def _is_ip(text):

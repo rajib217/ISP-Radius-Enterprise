@@ -235,6 +235,41 @@ def portal_push_unsubscribe():
 
 
 # ===================================================================== the customer's page
+def _bars(points):
+    """[(label, title, download, upload)] -> bars for the portal charts (height in % of the tallest; 0 stays empty)."""
+    top = max([d + u for _, _, d, u in points] + [0]) or 1
+    return [{"day": lab, "title": title, "down": d, "up": u, "v": d + u, "h": max(2, int((d + u) * 100 / top)) if d + u else 0}
+            for lab, title, d, u in points]
+
+
+def usage_charts(user, today):
+    """The customer's usage from usage_daily (per day, exact across long sessions): this month's totals, the last
+    30 days and the last 12 months (oldest first). Download = out_oct, upload = in_oct."""
+    month0 = today.replace(day=1)
+    tot = q("SELECT COALESCE(SUM(in_oct), 0) AS up, COALESCE(SUM(out_oct), 0) AS down FROM usage_daily "
+            "WHERE username = %s AND day >= %s", (user, month0), one=True)
+    n = q("SELECT COUNT(*) AS n FROM radacct WHERE username = %s AND acctstarttime >= %s", (user, month0), one=True)
+    start = today - timedelta(days=29)
+    daily = {r["day"]: r for r in q("SELECT day, in_oct, out_oct FROM usage_daily WHERE username = %s AND day >= %s",
+                                    (user, start))}
+    days = [start + timedelta(days=i) for i in range(30)]
+    y, m = today.year, today.month
+    months = []
+    for _ in range(12):
+        months.insert(0, date(y, m, 1))
+        y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+    by_month = {(int(r["y"]), int(r["m"])): r for r in q(
+        "SELECT YEAR(day) AS y, MONTH(day) AS m, SUM(in_oct) AS up, SUM(out_oct) AS down FROM usage_daily "
+        "WHERE username = %s AND day >= %s GROUP BY YEAR(day), MONTH(day)", (user, months[0]))}
+    mrows = [{"month": d, "down": core.n(by_month.get((d.year, d.month), {}).get("down")),
+              "up": core.n(by_month.get((d.year, d.month), {}).get("up"))} for d in months]
+    return {"up": core.n(tot["up"]), "down": core.n(tot["down"]), "n": core.n(n["n"]),
+            "bars": _bars([(d.strftime("%d %b"), d.strftime("%a %d %b"), core.n(daily.get(d, {}).get("out_oct")),
+                            core.n(daily.get(d, {}).get("in_oct"))) for d in days]),
+            "mbars": _bars([(r["month"].strftime("%b"), r["month"].strftime("%B %Y"), r["down"], r["up"]) for r in mrows]),
+            "months": list(reversed(mrows))}
+
+
 @route("/portal")
 def portal():
     sub = _need()
@@ -249,20 +284,10 @@ def portal():
     user = sub["username"]
     usage = sessions = None
     if s.get("sub_see_volume") == "1":
-        month = q("SELECT COALESCE(SUM(acctinputoctets), 0) AS up, COALESCE(SUM(acctoutputoctets), 0) AS down, COUNT(*) AS n "
-                  "FROM radacct WHERE username = %s AND acctstarttime >= %s", (user, today.replace(day=1)), one=True)
-        start = today - timedelta(days=13)
-        daily = {r["d"]: r for r in q("SELECT DATE(acctstarttime) AS d, SUM(acctinputoctets) AS up, SUM(acctoutputoctets) AS down "
-                                      "FROM radacct WHERE username = %s AND acctstarttime >= %s GROUP BY DATE(acctstarttime)",
-                                      (user, start))}
-        days = [start + timedelta(days=i) for i in range(14)]
-        vals = [core.n(daily.get(d, {}).get("down")) + core.n(daily.get(d, {}).get("up")) for d in days]
-        top = max(vals) or 1
-        used = core.n(month["up"]) + core.n(month["down"])
+        usage = usage_charts(user, today)
+        used = usage["up"] + usage["down"]
         quota = float(sub["quota_total_gb"] or 0)
-        usage = {"up": core.n(month["up"]), "down": core.n(month["down"]), "n": core.n(month["n"]),
-                 "bars": [{"day": d.strftime("%d %b"), "v": v, "h": max(2, int(v * 100 / top)) if v else 0} for d, v in zip(days, vals)],
-                 "quota": quota, "pct": min(100, int(used * 100 / (quota * 1024 ** 3))) if quota else 0}
+        usage.update(quota=quota, pct=min(100, int(used * 100 / (quota * 1024 ** 3))) if quota else 0)
     online = q("SELECT acctstarttime, framedipaddress FROM radacct WHERE username = %s AND acctstoptime IS NULL "
                "ORDER BY acctstarttime DESC LIMIT 1", (user,), one=True)
     if s.get("sub_session_log") == "1":
@@ -277,8 +302,8 @@ def portal():
     due = sum(float(c["amount"] or 0) for c in charges if not c["paid"])
     used_gb = ((usage["up"] + usage["down"]) / 1024 ** 3) if usage else None
     if used_gb is None:
-        m = q("SELECT COALESCE(SUM(acctinputoctets + acctoutputoctets), 0) AS t FROM radacct WHERE username = %s "
-              "AND acctstarttime >= %s", (user, today.replace(day=1)), one=True)
+        m = q("SELECT COALESCE(SUM(in_oct + out_oct), 0) AS t FROM usage_daily WHERE username = %s AND day >= %s",
+              (user, today.replace(day=1)), one=True)
         used_gb = core.n(m["t"]) / 1024 ** 3
     uptime = None
     if online and online.get("acctstarttime"):

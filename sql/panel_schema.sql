@@ -854,6 +854,8 @@ CREATE TABLE IF NOT EXISTS nas_health (
 -- When the router last started (now - SNMP uptime), kept while it does not answer: a later start means it rebooted,
 -- and the sessions it had before are closed at once (otherwise Simultaneous-Use refuses those customers until stale).
 ALTER TABLE nas_health ADD COLUMN IF NOT EXISTS boot_at DATETIME NULL;
+ALTER TABLE nas_health ADD COLUMN IF NOT EXISTS reboot_closed INT UNSIGNED NOT NULL DEFAULT 0;
+ALTER TABLE nas_health ADD COLUMN IF NOT EXISTS rebooted_at DATETIME NULL;
 
 -- Disconnect requests the panel asks for (for example after renewing an expired customer, so the
 -- customer reconnects with the full package). The isp-panel-noc service sends them within 30 seconds.
@@ -875,6 +877,44 @@ CREATE TABLE IF NOT EXISTS quota_marks (
   octets    BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (radacctid, mark_date),
   KEY idx_date (mark_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+ALTER TABLE quota_marks ADD COLUMN IF NOT EXISTS in_oct  BIGINT NULL;
+ALTER TABLE quota_marks ADD COLUMN IF NOT EXISTS out_oct BIGINT NULL;
+
+-- Per-day usage of each customer (maintenance.record_usage): in = upload (Acct-Input), out = download (Acct-Output).
+-- Feeds the daily and monthly usage charts in the customer portal; kept 400 days.
+CREATE TABLE IF NOT EXISTS usage_daily (
+  username VARCHAR(64) NOT NULL,
+  day      DATE NOT NULL,
+  in_oct   BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  out_oct  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  PRIMARY KEY (username, day),
+  KEY idx_day (day)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Every maintenance run (admin dashboard card): when it ran and which steps failed. Kept 14 days.
+CREATE TABLE IF NOT EXISTS maintenance_runs (
+  id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  started_at  DATETIME NOT NULL,
+  finished_at DATETIME NULL,
+  failed      TEXT NULL,
+  fatal       VARCHAR(500) NOT NULL DEFAULT '',
+  KEY idx_started (started_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Bulk actions on customers (Logs > Bulk jobs): who ran what on how many, what worked and what did not.
+CREATE TABLE IF NOT EXISTS bulk_jobs (
+  id         INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  admin      VARCHAR(64) NOT NULL DEFAULT '',
+  action     VARCHAR(32) NOT NULL DEFAULT '',
+  total      INT UNSIGNED NOT NULL DEFAULT 0,
+  ok         INT UNSIGNED NOT NULL DEFAULT 0,
+  failed     INT UNSIGNED NOT NULL DEFAULT 0,
+  kicked     INT UNSIGNED NOT NULL DEFAULT 0,
+  kick_failed TEXT NULL,
+  note       VARCHAR(500) NOT NULL DEFAULT '',
+  KEY idx_admin (admin, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- bKash: every request and answer to the payment gateway (secrets and tokens removed), for audits and disputes.

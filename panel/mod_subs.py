@@ -614,6 +614,12 @@ def subscribers_mass_activate():
             other.append(sub["username"])
     audit("mass_activation", "%d subscribers" % len(done), "%s, %s" % (dict(MASS_METHODS)[mode],
                                                                          (chosen["label"] or chosen["name"]) if chosen else "current package"))
+    import mod_bulkjobs
+    mod_bulkjobs.record("mass_activation", len(subs), len(done), len(subs) - len(done), note=("Stopped: %s" % stopped)[:500]
+                        if stopped else ", ".join("%d %s" % (len(r), w) for r, w in ((low, "low balance"), (no_plan, "no package"),
+                                                                                   (not_allowed, "package not allowed"),
+                                                                                   (bad_date, "bad date"), (other, "changed meanwhile"))
+                                                  if r))
     commit()
     if done:
         flash("%d subscriber(s) activated." % len(done), "success")

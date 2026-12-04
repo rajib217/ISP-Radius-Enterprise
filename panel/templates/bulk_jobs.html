@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, pager %}
+{% block title %}Bulk jobs{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Bulk jobs</h1><p class="sub">Every bulk action on customers: who ran it, on how many, what worked, and the live sessions that could not be disconnected.</p></div>
+</div>
+<section class="panel">
+  {% if rows %}
+  <div class="tbl-wrap"><table class="tbl">
+    <thead><tr><th>When</th><th>By</th><th>Action</th><th class="num">Customers</th><th class="num">Done</th><th class="num">Not done</th><th class="num">Disconnected</th><th>Not disconnected</th><th>Note</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    <tr>
+      <td data-l="When" class="nowrap">{{ r.created_at|dt }}</td>
+      <td data-l="By">{{ r.admin }}</td>
+      <td data-l="Action"><b>{{ r.label }}</b></td>
+      <td data-l="Customers" class="num">{{ r.total }}</td>
+      <td data-l="Done" class="num"><span class="badge ok">{{ r.ok }}</span></td>
+      <td data-l="Not done" class="num">{% if r.failed %}<span class="badge bad">{{ r.failed }}</span>{% else %}0{% endif %}</td>
+      <td data-l="Disconnected" class="num">{{ r.kicked }}</td>
+      <td data-l="Not disconnected">{% if r.names %}
+        <details><summary><span class="badge warn">{{ r.names|length }}</span> queued for the NOC service</summary><div class="mono muted" style="font-size:12px;margin-top:6px;word-break:break-all">{{ r.names|join(', ') }}</div></details>
+        {% if can_retry %}<form method="post" action="{{ url_for('bulk_job_retry', jid=r.id) }}" style="margin-top:6px">{{ csrf_input() }}<button class="btn sm" type="submit">{{ icon('refresh') }}Queue again</button></form>{% endif %}
+      {% else %}<span class="muted">—</span>{% endif %}</td>
+      <td data-l="Note">{{ r.note or '' }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <div class="listbar">{{ pager(pg, {}, 'bulk_jobs') }}</div>
+  {% else %}
+  <div class="empty"><h3>No bulk jobs yet</h3><p>Bulk actions from the Subscribers list and Mass Activation appear here.</p></div>
+  {% endif %}
+</section>
+{% endblock %}

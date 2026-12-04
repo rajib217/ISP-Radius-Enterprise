@@ -747,6 +747,15 @@ def attention():
         elif can_fn("olt.module"):          # resellers: only their own OLTs
             c = q("SELECT COUNT(*) AS c FROM net_devices d WHERE d.kind = 'olt' AND d.last_status = 'down'" + sc, sp, one=True)["c"]
             rows.append({"label": "OLTs down", "c": c, "endpoint": "olts", "args": {}})
+        if my_downline() is None:           # IP pools 90 % full or more: new customers soon cannot get an address
+            c, pct = 0, 90
+            try:
+                import mod_network
+                pct = mod_network.POOL_FULL_PCT
+                c = len(mod_network.full_pools())
+            except Exception:
+                pass
+            rows.append({"label": "IP pools %d%%+ full" % pct, "c": c, "endpoint": "ip_pools", "args": {}})
     if can(("sms", "email")):
         c = q("SELECT COUNT(*) AS c FROM outbox WHERE status = 'failed' AND created_at >= NOW() - INTERVAL 1 DAY",
               one=True)["c"]

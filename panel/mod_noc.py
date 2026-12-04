@@ -4,7 +4,7 @@ The page polls /api/noc every 3 seconds and only asks for rows newer than the on
 poll is a couple of indexed queries. Router figures come from the isp-panel-noc service (noc.py, every 30 s).
 """
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from flask import abort, flash, jsonify, redirect, render_template, request, url_for
 
@@ -94,7 +94,7 @@ def _audit_rows(after):
 def _health():
     try:
         rows = q("SELECT n.id, n.shortname, n.nasname, n.snmp_community, h.checked_at, h.reachable, h.rtt_ms, h.snmp_ok, "
-                 "h.cpu_pct, h.ram_pct, h.uptime_s, h.board, h.pppoe, h.error, h.fails FROM nas n "
+                 "h.cpu_pct, h.ram_pct, h.uptime_s, h.board, h.pppoe, h.error, h.fails, h.rebooted_at, h.reboot_closed FROM nas n "
                  "LEFT JOIN nas_health h ON h.nas_id = n.id ORDER BY n.shortname LIMIT 300")
     except Exception:
         return []
@@ -107,7 +107,11 @@ def _health():
                     "ram": float(r["ram_pct"]) if r["ram_pct"] is not None else None,
                     "uptime": int(r["uptime_s"]) if r["uptime_s"] is not None else None, "board": r["board"] or "",
                     "pppoe": int(r["pppoe"] or 0), "error": r["error"] or "",
-                    "checked": r["checked_at"].strftime("%H:%M:%S") if r["checked_at"] else ""})
+                    "checked": r["checked_at"].strftime("%H:%M:%S") if r["checked_at"] else "",
+                    # a restart the NOC service saw in the last 7 days, and the dead sessions it closed then
+                    "reboot": r["rebooted_at"].strftime("%d %b %H:%M") if r["rebooted_at"] and
+                    r["rebooted_at"] >= datetime.now() - timedelta(days=7) else "",
+                    "reboot_closed": int(r["reboot_closed"] or 0)})
     return out
 
 
