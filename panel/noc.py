@@ -138,6 +138,24 @@ def probe_all(routers, default_community):
 
 
 # ===================================================================== health round
+UPTIME_WRAP = 2 ** 32 // 100            # SNMP sysUpTime (hundredths of a second) wraps after about 497 days
+
+
+def close_reboot_sessions(cur, nasip, uptime, old_boot):
+    """The router started again since old_boot (its uptime went back): every accounting row it had open from before that
+    start is dead, so close it now (as at its last update). Sessions started after the reboot are untouched. A 2-minute
+    margin absorbs clock jitter; an uptime counter that wrapped (497 days) is not a reboot. Returns rows closed."""
+    cur.execute("SELECT (NOW() - INTERVAL %s SECOND) > (%s + INTERVAL 120 SECOND) "
+                "AND %s > NOW() - INTERVAL %s SECOND AS rebooted, NOW() - INTERVAL %s SECOND AS boot",
+                (uptime, old_boot, old_boot, UPTIME_WRAP - 2 * 86400, uptime))
+    row = cur.fetchone()
+    if not row or not row["rebooted"]:
+        return 0
+    cur.execute("UPDATE radacct SET acctstoptime = COALESCE(acctupdatetime, acctstarttime), acctterminatecause = 'NAS-Reboot' "
+                "WHERE nasipaddress = %s AND acctstoptime IS NULL AND acctstarttime < %s", (nasip, row["boot"]))
+    return cur.rowcount
+
+
 def health_round(conn, cur, s):
     cur.execute("SELECT id, shortname, nasname, snmp_community, snmp_port FROM nas ORDER BY id LIMIT 500")
     routers = cur.fetchall()
@@ -173,16 +191,23 @@ def health_round(conn, cur, s):
         elif cpu_alerted and cpu is not None and cpu < limit - 10:
             cpu_alerted = 0
             alerts.append("✅ CPU back to normal on %s: %.0f%%." % (label, cpu))
+        uptime = res.get("uptime_s")
+        if uptime is not None and p.get("boot_at"):
+            reboot_closed = close_reboot_sessions(cur, r["nasname"], uptime, p["boot_at"])
+            if reboot_closed:
+                log("%s restarted: closed %d session(s) it had before" % (label, reboot_closed))
         cur.execute(
             "INSERT INTO nas_health (nas_id, checked_at, reachable, rtt_ms, snmp_ok, cpu_pct, ram_pct, uptime_s, board, pppoe, "
-            "error, fails, hot, down_alerted, cpu_alerted) VALUES (%s, NOW(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            "error, fails, hot, down_alerted, cpu_alerted, boot_at) VALUES (%s, NOW(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+            "%s, %s, %s, IF(%s IS NULL, NULL, NOW() - INTERVAL %s SECOND)) "
             "ON DUPLICATE KEY UPDATE checked_at = NOW(), reachable = VALUES(reachable), rtt_ms = VALUES(rtt_ms), "
+            "boot_at = COALESCE(VALUES(boot_at), boot_at), "
             "snmp_ok = VALUES(snmp_ok), cpu_pct = VALUES(cpu_pct), ram_pct = VALUES(ram_pct), uptime_s = VALUES(uptime_s), "
             "board = IF(VALUES(board) = '', board, VALUES(board)), pppoe = VALUES(pppoe), error = VALUES(error), "
             "fails = VALUES(fails), hot = VALUES(hot), down_alerted = VALUES(down_alerted), cpu_alerted = VALUES(cpu_alerted)",
             (r["id"], 1 if up else 0, res.get("rtt_ms"), 1 if res.get("snmp_ok") else 0, cpu, res.get("ram_pct"),
              res.get("uptime_s"), res.get("board") or "", ppp.get(r["nasname"], 0), (res.get("error") or "")[:255],
-             fails, hot, down_alerted, cpu_alerted))
+             fails, hot, down_alerted, cpu_alerted, uptime, uptime or 0))
         # the Routers page shows the same state; "down" only after the same 3 rounds, so one lost reply does not flap it
         if up or fails >= DOWN_ROUNDS:
             cur.execute("UPDATE nas SET last_status = %s, last_checked = NOW() WHERE id = %s", ("up" if up else "down", r["id"]))

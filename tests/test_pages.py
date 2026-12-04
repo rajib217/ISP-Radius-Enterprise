@@ -2158,6 +2158,155 @@ def check_rules(flask_app, ids):
           and 'style="grid-template-columns' not in _tpl("import.html") and 'class="stat3 four"' in _tpl("import.html"),
           "Notices uses the panel table (phone cards), the Import result is a 2 x 2 grid on phones")
 
+    # ---- RADIUS audit: auto renew never overwrites a payment / renewal made while its batch runs
+    import maintenance as _mtr
+    _rp = one("SELECT id FROM plans WHERE validity_days > 0 ORDER BY id LIMIT 1")["id"]
+    for _u in ("ci.race.a", "ci.race.b"):
+        run("INSERT INTO subscribers (username, full_name, status, expiry_date, created_by, plan_id, balance, auto_renew, net_disabled) "
+            "VALUES (%s, 'Race test', 'active', CURDATE() - INTERVAL 1 DAY, 'admin', %s, 5000, 1, 0)", (_u, _rp))
+    _ra = one("SELECT id FROM subscribers WHERE username = 'ci.race.a'")["id"]
+    _rb = one("SELECT id FROM subscribers WHERE username = 'ci.race.b'")["id"]
+    _rprice = round(float(one("SELECT " + db.CUSTOMER_PRICE + " AS p FROM subscribers s WHERE s.id = %s", (_rb,))["p"] or 0), 2)
+    _keep_bl = _mtr.db.blocked_usernames
+
+    def _meanwhile(*a, **k):       # runs after the batch was read, before it is worked through: another payment lands
+        run("UPDATE subscribers SET expiry_date = CURDATE() + INTERVAL 20 DAY, balance = balance + 100 WHERE id = %s", (_ra,))
+        run("UPDATE subscribers SET balance = balance + 700 WHERE id = %s", (_rb,))
+        return _keep_bl(*a, **k)
+    _mtr.db.blocked_usernames = _meanwhile
+    _cr = db.connect()
+    try:
+        with _cr.cursor() as _cur:
+            _mtr.subscriber_automation(_cr, _cur)
+    finally:
+        _mtr.db.blocked_usernames = _keep_bl
+        _cr.close()
+    _rra = one("SELECT balance, expiry_date FROM subscribers WHERE id = %s", (_ra,))
+    _rrb = one("SELECT balance, expiry_date FROM subscribers WHERE id = %s", (_rb,))
+    _rpa = one("SELECT COUNT(*) AS c FROM payments WHERE subscriber_id = %s", (_ra,))["c"]
+    _rpb = one("SELECT COUNT(*) AS c FROM payments WHERE subscriber_id = %s", (_rb,))["c"]
+    import inspect as _insp
+    _msrc = _insp.getsource(_mtr.main)
+    check(float(_rra["balance"]) == 5100 and _rra["expiry_date"] == date.today() + timedelta(days=20) and _rpa == 0
+          and abs(float(_rrb["balance"]) - (5700 - _rprice)) < 0.01 and _rrb["expiry_date"] > date.today() and _rpb == 1
+          and "try:\n        done = apply_plan_states(conn, cur, s)" in _msrc,
+          "auto renew works on each customer's row as it is now: a renewal made meanwhile is not renewed again, a payment "
+          "made meanwhile is kept; a failing expiry / quota step no longer stops the stale-session close")
+    for _sid in (_ra, _rb):
+        for _tb in ("payments", "sub_ledger"):
+            run("DELETE FROM " + _tb + " WHERE subscriber_id = %s", (_sid,))
+    # ---- bulk delete disconnects the deleted customers (a router that cannot be reached: queued for the NOC service)
+    run("INSERT INTO subscribers (username, full_name, status, expiry_date, created_by, plan_id) "
+        "VALUES ('ci.bulk.del', 'Bulk del', 'active', CURDATE() + INTERVAL 5 DAY, 'admin', %s)", (_rp,))
+    _bd = one("SELECT id FROM subscribers WHERE username = 'ci.bulk.del'")["id"]
+    run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctupdatetime) "
+        "VALUES ('ci-bd', 'ci-bd-u', 'ci.bulk.del', '10.9.88.1', '10.0.88.2', NOW() - INTERVAL 1 HOUR, NOW())")
+    adm.post("/subscribers/bulk", data={"_csrf": "ci", "action": "delete", "ids": str(_bd)})
+    _bdq = one("SELECT COUNT(*) AS c FROM coa_queue WHERE username = 'ci.bulk.del' AND reason = 'bulk delete'")["c"]
+    _bdg = one("SELECT COUNT(*) AS c FROM subscribers WHERE id = %s", (_bd,))["c"]
+    check(_bdg == 0 and _bdq == 1, "bulk delete disconnects the deleted customers' live sessions (or queues them to retry)")
+    run("DELETE FROM coa_queue WHERE username = 'ci.bulk.del'")
+    run("DELETE FROM radacct WHERE acctuniqueid = 'ci-bd-u'")
+    # ---- daily quota counts what a long PPPoE session used today (its counter minus today's first mark)
+    _src_plan = one("SELECT * FROM plans WHERE id = %s", (_rp,))
+    _cols = [c for c in _src_plan if c != "id"]
+    _vals = dict(_src_plan, name="ci-quota-long", quota_daily_gb=1, quota_weekly_gb=None, quota_total_gb=None,
+                 expired_policy="", policy_group="")
+    if "label" in _vals:
+        _vals["label"] = "CI quota long"
+    run("INSERT INTO plans (" + ", ".join(_cols) + ") VALUES (" + ", ".join(["%s"] * len(_cols)) + ")", [_vals[c] for c in _cols])
+    _qp = one("SELECT id FROM plans WHERE name = 'ci-quota-long'")["id"]
+    run("INSERT INTO subscribers (username, full_name, status, expiry_date, created_by, plan_id) "
+        "VALUES ('ci.quota.long', 'Quota', 'active', CURDATE() + INTERVAL 5 DAY, 'admin', %s)", (_qp,))
+    _qs = one("SELECT id FROM subscribers WHERE username = 'ci.quota.long'")["id"]
+    _GB = 1024 ** 3
+    run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctupdatetime, "
+        "acctinputoctets, acctoutputoctets) VALUES ('ci-ql', 'ci-ql-u', 'ci.quota.long', '10.9.88.1', '10.0.88.3', "
+        "NOW() - INTERVAL 3 DAY, NOW(), %s, %s)", (_GB // 2, 4 * _GB))
+    _qacct = one("SELECT radacctid FROM radacct WHERE acctuniqueid = 'ci-ql-u'")["radacctid"]
+    run("INSERT INTO quota_marks (radacctid, mark_date, octets) VALUES (%s, %s, %s)", (_qacct, date.today(), 4 * _GB))
+
+    def _states():
+        _cq = db.connect()
+        try:
+            with _cq.cursor() as _cur:
+                _cur.execute("SELECT skey, svalue FROM settings")
+                _mtr.apply_plan_states(_cq, _cur, {r["skey"]: r["svalue"] for r in _cur.fetchall()})
+        finally:
+            _cq.close()
+        return one("SELECT quota_hit FROM subscribers WHERE id = %s", (_qs,))["quota_hit"]
+    _q_under = _states()                                   # 0.5 GB used today: under the 1 GB
+    run("UPDATE radacct SET acctoutputoctets = acctoutputoctets + %s WHERE radacctid = %s", (_GB, _qacct))
+    _q_over = _states()                                    # 1.5 GB today: over
+    run("DELETE FROM quota_marks WHERE radacctid = %s", (_qacct,))
+    run("UPDATE radacct SET acctstarttime = NOW() - INTERVAL 3 DAY WHERE radacctid = %s", (_qacct,))
+    _q_nomark = _states()                                  # no mark: counts nothing, nobody cut by mistake
+    _q_marked = one("SELECT COUNT(*) AS c FROM quota_marks WHERE radacctid = %s AND mark_date = %s", (_qacct, date.today()))["c"]
+    check(_q_under == "" and _q_over == "daily" and _q_nomark == "" and _q_marked == 1,
+          "daily quota: a PPPoE session up for days counts what it used today (counter minus today's mark); without a "
+          "mark it adds nothing; every open older session gets today's mark")
+    run("DELETE FROM quota_marks WHERE radacctid = %s", (_qacct,))
+    run("DELETE FROM radacct WHERE radacctid = %s", (_qacct,))
+    run("DELETE FROM coa_queue WHERE username = 'ci.quota.long'")
+    with flask_app.app_context():
+        _rcur = db.connect()
+        try:
+            with _rcur.cursor() as _c:
+                radius.remove_subscriber(_c, "ci.quota.long")
+            _rcur.commit()
+        finally:
+            _rcur.close()
+    run("DELETE FROM subscribers WHERE id = %s", (_qs,))
+    run("DELETE FROM plans WHERE id = %s", (_qp,))
+    # ---- a router that restarted (SNMP uptime went back): the sessions it had before are closed at once
+    import noc as _nocr
+    run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctupdatetime) "
+        "VALUES ('ci-rb1', 'ci-rb1-u', 'ci.rb.old', '10.9.77.1', '10.0.77.2', NOW() - INTERVAL 2 HOUR, NOW() - INTERVAL 10 MINUTE), "
+        "('ci-rb2', 'ci-rb2-u', 'ci.rb.new', '10.9.77.1', '10.0.77.3', NOW() - INTERVAL 1 MINUTE, NOW())")
+    _now = one("SELECT NOW() AS n")["n"]
+    _cn = db.connect()
+    try:
+        with _cn.cursor() as _cur:
+            _rb_same = _nocr.close_reboot_sessions(_cur, "10.9.77.1", 3 * 86400, _now - timedelta(days=3))
+            _rb_wrap = _nocr.close_reboot_sessions(_cur, "10.9.77.1", 300, _now - timedelta(days=496))
+            _rb_yes = _nocr.close_reboot_sessions(_cur, "10.9.77.1", 300, _now - timedelta(days=3))
+        _cn.commit()
+    finally:
+        _cn.close()
+    _rbo = one("SELECT acctstoptime, acctterminatecause FROM radacct WHERE acctuniqueid = 'ci-rb1-u'")
+    _rbn = one("SELECT acctstoptime FROM radacct WHERE acctuniqueid = 'ci-rb2-u'")
+    _nsrc = _insp.getsource(_nocr.health_round)
+    check(_rb_same == 0 and _rb_wrap == 0 and _rb_yes == 1 and _rbo["acctstoptime"] is not None
+          and _rbo["acctterminatecause"] == "NAS-Reboot" and _rbn["acctstoptime"] is None
+          and "close_reboot_sessions(cur, r[\"nasname\"], uptime, p[\"boot_at\"])" in _nsrc
+          and one("SELECT COUNT(*) AS c FROM information_schema.columns WHERE table_schema = DATABASE() "
+                  "AND table_name = 'nas_health' AND column_name = 'boot_at'")["c"] == 1,
+          "router restart (uptime went back): its sessions from before are closed (NAS-Reboot), newer ones kept; "
+          "the same boot or a 497-day uptime wrap closes nothing")
+    run("DELETE FROM radacct WHERE acctuniqueid IN ('ci-rb1-u', 'ci-rb2-u')")
+    # ---- a static IP inside a dynamic IP pool is warned about (not refused)
+    run("INSERT INTO ip_pools (name, ranges) VALUES ('ci-pool-warn', '10.77.0.2-10.77.0.254')")
+    with flask_app.test_request_context():
+        import app as _appm
+        _w_in = _appm.static_ip_pool_warning("10.77.0.9")
+        _w_out = _appm.static_ip_pool_warning("10.78.0.9")
+    run("DELETE FROM ip_pools WHERE name = 'ci-pool-warn'")
+    _asrc = open(os.path.join(ROOT, "panel", "app.py"), encoding="utf-8").read()
+    check("ci-pool-warn" in _w_in and _w_out == "" and _asrc.count('flash(form["ip_warn"], "warn")') == 2,
+          "a static IP inside an IP pool shows a conflict warning when the customer is saved (new or edit)")
+    for _sid in (_ra, _rb):
+        with flask_app.app_context():
+            _u = one("SELECT username FROM subscribers WHERE id = %s", (_sid,))["username"]
+            _rc = db.connect()
+            try:
+                with _rc.cursor() as _c:
+                    radius.remove_subscriber(_c, _u)
+                    _c.execute("DELETE FROM coa_queue WHERE username = %s", (_u,))
+                _rc.commit()
+            finally:
+                _rc.close()
+        run("DELETE FROM subscribers WHERE id = %s", (_sid,))
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]

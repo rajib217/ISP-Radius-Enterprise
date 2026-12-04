@@ -218,10 +218,17 @@ def subscriber_automation(conn, cur):
     cur.execute("SELECT id, username, role, parent_id FROM panel_admins")
     blocked = db.blocked_usernames(cur.fetchall(), cfgs)
     for s in renew_rows:
+        # each renewal is its own transaction, on the customer's row as it is NOW (locked until the commit): a payment,
+        # an activation by hand or a bKash renewal made after the batch was read is never overwritten or renewed twice
+        conn.commit()
+        cur.execute("SELECT * FROM subscribers WHERE id = %s FOR UPDATE", (s["id"],))
+        s = cur.fetchone()
+        if not s or s["status"] != "active" or s["net_disabled"] or not s["expiry_date"] or s["expiry_date"] > date.today():
+            continue                  # renewed, suspended or deleted meanwhile
         if s.get("created_by") in blocked:
             continue
         plan = plans.get(s["plan_id"])
-        if not plan or not plan.get("validity_days"):
+        if not plan or not plan.get("validity_days") or not (s.get("auto_renew") or plan.get("auto_renew")):
             continue
         # what the customer pays, as when they are activated by hand (mod_subs.customer_price): their reseller's price
         # (with the subscriber profit) for a reseller's customer, else the package price; plus the package's taxes / fees
@@ -279,8 +286,9 @@ def subscriber_automation(conn, cur):
         left = round(have - amount, 2)
         # with a package Fixed Expire Time the renewal ends at that time (as an activation by hand), not the old own time
         new_time = None if plan.get("fixed_expire_time") else s.get("expiry_time")
-        cur.execute("UPDATE subscribers SET balance = %s, expiry_date = %s, expiry_time = %s WHERE id = %s",
-                    (left, new_expiry, new_time, s["id"]))
+        # relative to the balance in the database (the row is locked, so this equals `left`)
+        cur.execute("UPDATE subscribers SET balance = balance - %s, expiry_date = %s, expiry_time = %s WHERE id = %s",
+                    (amount, new_expiry, new_time, s["id"]))
         # prev_* and from_balance: what this renewal changed, so Revert Last Invoice can undo it (as for one made by hand)
         # cost_paid = 0: the reseller's package price was not taken from them (Revert does not refund it)
         cur.execute("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, period_to, received_by, "
@@ -356,6 +364,15 @@ def apply_plan_states(conn, cur, s):
 
     # 2. data quotas, counted from radacct
     today = date.today()
+    if any(p["quota_%s_gb" % k] and float(p["quota_%s_gb" % k]) > 0 for p in plans.values() for k in QUOTA_KINDS):
+        # today's mark of every session that began before today (first run of the day wins); kept for the longest period
+        cur.execute("INSERT IGNORE INTO quota_marks (radacctid, mark_date, octets) SELECT radacctid, %s, "
+                    "acctinputoctets + acctoutputoctets FROM radacct WHERE acctstoptime IS NULL AND acctstarttime < %s",
+                    (today, today))
+        keep = max([8] + [int(p["validity_days"] or 0) + 1 for p in plans.values()
+                          if p["quota_total_gb"] and float(p["quota_total_gb"]) > 0])
+        cur.execute("DELETE FROM quota_marks WHERE mark_date < %s", (today - timedelta(days=keep),))
+        conn.commit()
     weekly_start = {}
     hits = {}
     for p in plans.values():
@@ -365,23 +382,27 @@ def apply_plan_states(conn, cur, s):
                 continue
             limit = int(float(gb) * 1024 ** 3)
             if kind == "total":
-                cur.execute(
-                    "SELECT s.id, s.username FROM subscribers s JOIN radacct a ON a.username = s.username "
-                    "AND a.acctstarttime >= (s.expiry_date - INTERVAL %s DAY) WHERE s.plan_id = %s "
-                    "AND s.status = 'active' GROUP BY s.id, s.username "
-                    "HAVING SUM(a.acctinputoctets + a.acctoutputoctets) >= %s",
-                    (int(p["validity_days"]), p["id"], limit))
+                start_sql, start_args = "(s.expiry_date - INTERVAL %s DAY)", [int(p["validity_days"])]
             else:
                 if kind == "daily":
                     start = today
                 else:
                     back = (today.weekday() + 1 - int(p["quota_weekly_reset"])) % 7   # 0 = Sunday
                     start = today - timedelta(days=back)
-                cur.execute(
-                    "SELECT s.id, s.username FROM subscribers s JOIN radacct a ON a.username = s.username "
-                    "AND a.acctstarttime >= %s WHERE s.plan_id = %s AND s.status = 'active' "
-                    "GROUP BY s.id, s.username HAVING SUM(a.acctinputoctets + a.acctoutputoctets) >= %s",
-                    (start, p["id"], limit))
+                start_sql, start_args = "%s", [start]
+            # used in the period = sessions started in it, plus what longer sessions (a PPPoE session stays up for
+            # days) used since it began: their counter minus the mark taken on the period's first day. A session with
+            # no mark (e.g. open since before this was installed) adds nothing, so nobody is cut by mistake
+            cur.execute(
+                "SELECT s.id, s.username FROM subscribers s WHERE s.plan_id = %s AND s.status = 'active' AND "
+                "COALESCE((SELECT SUM(a.acctinputoctets + a.acctoutputoctets) FROM radacct a "
+                "WHERE a.username = s.username AND a.acctstarttime >= " + start_sql + "), 0) + "
+                "COALESCE((SELECT SUM(GREATEST(CAST(a.acctinputoctets + a.acctoutputoctets AS SIGNED) - m.octets, 0)) FROM radacct a "
+                "JOIN quota_marks m ON m.radacctid = a.radacctid AND m.mark_date = (SELECT MIN(m2.mark_date) "
+                "FROM quota_marks m2 WHERE m2.radacctid = a.radacctid AND m2.mark_date >= " + start_sql + ") "
+                "WHERE a.username = s.username AND a.acctstarttime < " + start_sql + " "
+                "AND (a.acctstoptime IS NULL OR a.acctstoptime >= " + start_sql + ")), 0) >= %s",
+                [p["id"]] + start_args * 4 + [limit])
             for r in cur.fetchall():
                 hits.setdefault(r["id"], kind)
     cur.execute("SELECT id, quota_hit, plan_id, username FROM subscribers WHERE quota_hit <> ''")
@@ -522,9 +543,13 @@ def main():
         conn.rollback()
         print("subscriber automation failed: %s" % exc)
 
-    done = apply_plan_states(conn, cur, s)
-    if done:
-        print("updated %d customers for expiry / quota changes" % done)
+    try:
+        done = apply_plan_states(conn, cur, s)
+        if done:
+            print("updated %d customers for expiry / quota changes" % done)
+    except Exception as exc:   # must not stop the stale-session close and the reminders below
+        conn.rollback()
+        print("expiry / quota states failed: %s" % exc, file=sys.stderr)
 
     try:
         polled = poll_olts(conn, cur, s)

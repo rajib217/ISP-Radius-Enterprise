@@ -138,6 +138,11 @@ def do_renew(sub, days, amount, method="cash", note="", notify=True, exact=False
     exact=True uses a date the person typed as it is (no whole-month or fixed-day rounding).
     expiry_time: "HH:MM" (or None for the package's time / end of day) to store with the new expiry; left out, the
     subscriber's stored time is kept."""
+    # the expiry as it is in the database now, locked until the commit: an auto renew (or a second payment) that ran
+    # since this customer was read is counted from, never overwritten
+    fresh = q("SELECT expiry_date, expiry_time, status FROM subscribers WHERE id = %s FOR UPDATE", (sub["id"],), one=True)
+    if fresh:
+        sub = dict(sub, **fresh)
     base = max(sub["expiry_date"] or date.today(), date.today())
     plan = _plan(sub["plan_id"])
     new_expiry = renew_until(sub, days, exact)

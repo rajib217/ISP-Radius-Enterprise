@@ -851,6 +851,9 @@ CREATE TABLE IF NOT EXISTS nas_health (
   down_alerted  TINYINT(1) NOT NULL DEFAULT 0,
   cpu_alerted   TINYINT(1) NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+-- When the router last started (now - SNMP uptime), kept while it does not answer: a later start means it rebooted,
+-- and the sessions it had before are closed at once (otherwise Simultaneous-Use refuses those customers until stale).
+ALTER TABLE nas_health ADD COLUMN IF NOT EXISTS boot_at DATETIME NULL;
 
 -- Disconnect requests the panel asks for (for example after renewing an expired customer, so the
 -- customer reconnects with the full package). The isp-panel-noc service sends them within 30 seconds.
@@ -861,6 +864,17 @@ CREATE TABLE IF NOT EXISTS coa_queue (
   created_by VARCHAR(64) NOT NULL DEFAULT '',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_user (username)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Data quotas: a session's byte counter on the first maintenance run of each day it is open (started before that day).
+-- What a long PPPoE session used inside a daily / weekly / package quota period = its counter now minus the mark at
+-- the period's start. Kept only as long as the longest quota period needs.
+CREATE TABLE IF NOT EXISTS quota_marks (
+  radacctid BIGINT UNSIGNED NOT NULL,
+  mark_date DATE NOT NULL,
+  octets    BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (radacctid, mark_date),
+  KEY idx_date (mark_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- bKash: every request and answer to the payment gateway (secrets and tokens removed), for audits and disputes.

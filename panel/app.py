@@ -750,6 +750,26 @@ def get_plan(plan_id):
 
 
 
+def static_ip_pool_warning(ip):
+    """A static IP inside a dynamic pool (Network > IP Pools) can be handed to another customer by the router as well:
+    an IP conflict. A warning, not an error: the pool may be one kept only for static customers."""
+    import mod_network
+    try:
+        n = int(ipaddress.IPv4Address(ip))
+    except ValueError:
+        return ""
+    for pool in q("SELECT name, ranges FROM ip_pools ORDER BY name"):
+        try:
+            rng = mod_network.parse_ranges(pool["ranges"])
+        except ValueError:
+            continue
+        if any(a <= n <= b for a, b in rng):
+            return ("Static IP %s is inside the IP pool %s: the router may also give it to another customer (IP conflict). "
+                    "Use an address outside the pool, or take it out of the pool's ranges on the router and on Network > "
+                    "IP Pools." % (ip, pool["name"]))
+    return ""
+
+
 def read_sub_form(form, creating, sub_id=0):
     data = {k: form.get(k, "").strip() for k in
             ("username", "password", "full_name", "phone", "email", "address", "area",
@@ -834,6 +854,11 @@ def read_sub_form(form, creating, sub_id=0):
                       (data["static_ip"], sub_id), one=True)
             if taken:
                 errors["static_ip"] = "Already assigned to %s." % taken["username"]
+            else:
+                old_ip = None if creating else (q("SELECT static_ip FROM subscribers WHERE id = %s", (sub_id,), one=True)
+                                                or {}).get("static_ip")
+                if data["static_ip"] != old_ip:
+                    data["ip_warn"] = static_ip_pool_warning(data["static_ip"])
         except ValueError:
             errors["static_ip"] = "Enter an IPv4 address like 10.20.0.15."
     if len(data["notes"]) > 2000:
@@ -899,6 +924,8 @@ def subscriber_new():
             audit("subscriber_created", form["username"])
             commit()
             flash("Subscriber %s created." % form["username"], "success")
+            if form.get("ip_warn"):
+                flash(form["ip_warn"], "warn")
             return redirect(url_for("subscriber_view", sid=sid))
         flash("Please fix the highlighted fields.", "error")
     return render_template("subscriber_form.html", mode="new", plans=plans, form=form, errors=errors, sub=None,
@@ -968,6 +995,8 @@ def subscriber_edit(sid):
             else:
                 flash("Changes saved%s." % (" and the live session was disconnected, so it reconnects with them"
                                             if kicked else ""), "success")
+            if form.get("ip_warn"):
+                flash(form["ip_warn"], "warn")
             return redirect(url_for("subscriber_view", sid=sid))
         flash("Please fix the highlighted fields.", "error")
     return render_template("subscriber_form.html", mode="edit", plans=plans, form=form, errors=errors, sub=sub,
@@ -1337,6 +1366,7 @@ def subscribers_bulk():
             if action == "delete":
                 radius.remove_subscriber(cur, s["username"])
                 cur.execute("DELETE FROM subscribers WHERE id = %s", (s["id"],))
+                kicked_names.append(s["username"])   # as a single delete: a deleted customer must not stay online
                 continue
             if action == "suspend":
                 status = "suspended"
@@ -1372,15 +1402,30 @@ def subscribers_bulk():
     audit("bulk_" + action, "%d subscribers" % len(subs))
     commit()
     msg = "%d subscriber(s) updated." % len(subs)
-    if (action == "suspend" and request.form.get("kick") == "1") or (action == "settings" and kicked_names):
-        done = 0
-        for name in kicked_names[:300]:
+    if (action == "suspend" and request.form.get("kick") == "1") or (action in ("settings", "delete") and kicked_names):
+        done, retry = 0, []
+        for i, name in enumerate(kicked_names[:300]):
             k, f = kick_user(name)
             done += k
             failures += f
+            if f:
+                retry.append(name)
             if failures >= 5 and not done:
+                retry += kicked_names[i + 1:]
                 break
-        msg += " %d live session(s) disconnected." % done
+        else:
+            retry += kicked_names[300:]
+        if retry:
+            # not sent now (router busy / refused, or past the 300 done here): the NOC service retries them from the
+            # queue, so a suspended or deleted customer never silently stays online
+            try:
+                with get_db().cursor() as cur:
+                    cur.executemany("INSERT INTO coa_queue (username, reason, created_by) VALUES (%s, %s, %s)",
+                                    [(n, "bulk " + action, g.me["username"]) for n in dict.fromkeys(retry)])
+                commit()
+            except Exception:      # table missing until install.sh is re-run
+                get_db().rollback()
+        msg += " %d live session(s) disconnected%s." % (done, ", %d queued to retry" % len(set(retry)) if retry else "")
     flash(msg, "success")
     return redirect(back)
 
