@@ -709,7 +709,8 @@ def admin_view(aid):
     allowed = [r["plan_id"] for r in q("SELECT plan_id FROM user_plans WHERE user_id = %s", (aid,))]
     all_plans = q("SELECT id, label, name, price, download_mbps, upload_mbps, bandwidth_value, bandwidth_type, "
                   "validity_days, duration, duration_type FROM plans ORDER BY download_mbps, label")
-    shown = [p for p in all_plans if (not allowed or p["id"] in allowed)] if u["role"] != "admin" else all_plans
+    seller = u["role"] in core.SELLER_ROLES
+    shown = [p for p in all_plans if ((not allowed and not seller) or p["id"] in allowed)] if u["role"] != "admin" else all_plans
     for p in shown:
         p["rate"] = core.bw_text(p)
     kids = {r["role"]: r["c"] for r in q("SELECT role, COUNT(*) AS c FROM panel_admins WHERE parent_id = %s GROUP BY role", (aid,))}
@@ -757,7 +758,7 @@ def admin_view(aid):
     sellers = q("SELECT id, username, role FROM panel_admins WHERE role IN ('reseller', 'subreseller') ORDER BY username")
     return render_template("admin_view.html", methods=BALANCE_METHODS, wallet=wallet, open_balance=bool(request.args.get("balance")), u=u, kids=kids, subs_n=subs_n, subs=subs, rep=rep, ledger=ledger,
                            dfrom=dfrom, dto=dto, sums=sums, ledger_limit=limit,
-                           shown=shown, restricted=bool(allowed) and u["role"] != "admin", all_count=len(all_plans),
+                           shown=shown, restricted=(bool(allowed) or seller) and u["role"] != "admin", all_count=len(all_plans),
                            allowed=allowed, roles=core.role_list(), role_opts=[r for r in core.role_list() if r[0] not in off and _within_mine(r[0])],
                            depts=depts, zones=zones, plans=plans, sellers=sellers, group="", default_role="support",
                            gtitle="Users", isp=core.cfg().get("isp_name", ""))
@@ -956,21 +957,21 @@ def admin_balance():
         abort(404)
     _reach_or_403(row)
     aid = row["id"]
+    back = core.safe_next(request.form.get("next")) or url_for("admin_view", aid=aid)
     method = request.form.get("method", "")
     if method not in dict(BALANCE_METHODS):
         flash("Choose the payment method.", "error")
-        return redirect(core.safe_next(request.form.get("next")) or url_for("admin_view", aid=aid))
+        return redirect(back)
     try:
         amount = round(float(request.form.get("amount", "0")), 2)
         assert amount != 0 and abs(amount) < 10 ** 8
     except (ValueError, AssertionError):
         flash("Enter an amount (use a minus sign to take balance away).", "error")
-        return redirect(url_for("admin_view", aid=aid))
+        return redirect(back)
     new = round(float(row.get("balance") or 0) + amount, 2)
     if new < 0:
         flash("The balance cannot go below zero (it is %.2f)." % float(row.get("balance") or 0), "error")
-        return redirect(url_for("admin_view", aid=aid))
-    back = core.safe_next(request.form.get("next")) or url_for("admin_view", aid=aid)
+        return redirect(back)
     # "Take it from <reseller>'s balance": a sub-reseller / retailer gets it from the seller right above them, as when that
     # seller gives it themselves (so it is not company income); unticked, it is the company's money as before
     parent = None

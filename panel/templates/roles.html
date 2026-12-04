@@ -1,6 +1,29 @@
 {% extends "base.html" %}
 {% from "_macros.html" import icon %}
-{% block title %}Roles<dialog class="modal" id="role-dlg" aria-labelledby="role-title">
+{% block title %}Roles{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Roles</h1><p class="sub"><a href="{{ url_for('dashboard') }}">Home</a> &middot; Roles &middot; each role decides what a person can open and change. Administrators always have full access.</p></div>
+  <div class="page-actions">{% if can_fn('usr.role_add') or can_fn('usr.role_copy') %}<button class="btn primary" type="button" data-open="role-dlg">{{ icon('plus') }}Add Role</button>{% endif %}</div></div>
+<section class="panel xpanel lt-panel">
+  <div class="listbar">
+    <div class="row-gap"><div class="seg" role="group" aria-label="Export">
+      <button type="button" data-xt="print">Print</button><button type="button" data-xt="copy">Copy</button><button type="button" data-xt="pdf">PDF</button><button type="button" data-xt="excel">Excel</button><button type="button" data-xt="csv">CSV</button></div></div>
+    <div class="row-gap"><label class="muted" for="roleq">Search:</label><input id="roleq" type="search" placeholder="Role name…" class="w-220" data-filter="#roleTbl"></div>
+  </div>
+  {% if rows %}<div class="tbl-wrap"><table class="tbl xtable" id="roleTbl">
+    <thead><tr><th>ID</th><th>Role Name</th><th>Role Type</th><th>Parent Role</th><th>Permission</th><th>User</th><th>Created By</th><th>Created At</th><th class="no-x">Actions</th></tr></thead>
+    <tbody>{% for r in rows %}<tr>
+      <td class="muted mono" data-card="hide">{{ loop.index }}</td><td data-card="title"><strong>{{ r.name }}</strong></td><td data-card="key"><span class="pill rt-{{ r.type|lower }}">{{ r.type }}</span></td><td>{{ r.parent or '—' }}</td>
+      <td>{% if r.role == 'admin' %}<span class="muted">Full access</span>{% else %}<a class="btn sm perm-link" href="{{ url_for('role_permissions', role=r.role) }}">{{ 'Set Permission' if can_fn('usr.role_edit') else 'View Permission' }}</a>{% endif %}</td>
+      <td data-card="key">{% if r.users and (g.me.role == 'admin' or can_fn('usr.module')) %}<a href="{{ url_for('admins', role=r.role) }}" title="Show these users">{{ r.users }}</a>{% else %}{{ r.users }}{% endif %}</td><td class="muted">{{ r.by }}</td><td class="muted nowrap">{{ r.at }}</td>
+      <td class="no-x act" data-card="actions">{% if r.role != 'admin' %}{% if r.custom %}{% if can_fn('usr.role_edit') %}<button type="button" class="btn sm" data-open="rename-dlg" data-fill='{{ {"name": r.name, "action": url_for("role_rename", role=r.role)}|tojson }}'>Rename</button>{% endif %}
+        {% if can_fn('usr.role_delete') %}<form method="post" action="{{ url_for('role_delete', role=r.role) }}" style="display:inline" data-confirm="Delete the role {{ r.name }}?">{{ csrf_input() }}<button class="btn sm danger">Delete</button></form>{% endif %}{% else %}<span class="muted">Built in</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<div class="empty"><h3>No roles</h3><p>Create a role above, or copy one to get started.</p></div>{% endif %}
+  <div class="listbar"><span class="muted">Showing {{ rows|length }} of {{ rows|length }} roles</span></div>
+</section>
+<dialog class="modal" id="role-dlg" aria-labelledby="role-title">
   <form method="post" action="{{ url_for('role_add') }}" autocomplete="off">
     {{ csrf_input() }}
     <div class="modal-head"><h2 id="role-title">Add Role</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
@@ -20,28 +43,4 @@
   </form>
 </dialog>
 <script>(function(){var d=document.getElementById("rename-dlg");if(!d)return;d.addEventListener("opened",function(){var f=document.getElementById("rename-form");f.action=f.elements.action.value;});})();</script>
-{% endblock %}
-{% block content %}
-<div class="page-head"><div><h1>Role</h1><p class="sub">Each role decides what a person can open and change. Administrators always have full access.</p></div>
-  <div class="page-actions">{% if can_fn('usr.role_add') or can_fn('usr.role_copy') %}<button class="btn primary" type="button" data-open="role-dlg">{{ icon('plus') }}Add Role</button>{% endif %}</div></div>
-<section class="panel xpanel">
-  <div class="listbar">
-    <div class="row-gap"><div class="seg" role="group" aria-label="Export">
-      <button type="button" data-xt="print">Print</button><button type="button" data-xt="copy">Copy</button><button type="button" data-xt="pdf">PDF</button><button type="button" data-xt="excel">Excel</button><button type="button" data-xt="csv">CSV</button></div></div>
-    <div class="row-gap"><label class="muted" for="roleq">Search:</label><input id="roleq" type="search" placeholder="Type & Search" class="w-220" data-filter="#roleTbl"></div>
-  </div>
-  {% if rows %}<div class="tbl-wrap"><table class="tbl xtable" id="roleTbl">
-    <thead><tr><th>ID</th><th>Role Name</th><th>Role Type</th><th>Parent Role</th><th>Permission</th><th>User</th><th>Created By</th><th>Created At</th><th class="no-x">Actions</th></tr></thead>
-    <tbody>{% for r in rows %}<tr>
-      <td>{{ loop.index }}</td><td><strong>{{ r.name }}</strong></td><td>{{ r.type }}</td><td>{{ r.parent or '—' }}</td>
-      <td>{% if r.role == 'admin' %}<span class="muted">Full access</span>{% else %}<a class="btn sm primary" href="{{ url_for('role_permissions', role=r.role) }}">{{ 'Set Permission' if can_fn('usr.role_edit') else 'View Permission' }}</a>{% endif %}</td>
-      <td>{{ r.users }}</td><td>{{ r.by }}</td><td>{{ r.at }}</td>
-      <td class="no-x">{% if r.role != 'admin' %}{% if can_fn('usr.role_edit') %}<a class="btn sm" href="{{ url_for('role_permissions', role=r.role) }}">Edit</a>{% endif %}
-        {% if r.custom %}{% if can_fn('usr.role_edit') %}<button type="button" class="btn sm" data-open="rename-dlg" data-fill='{{ {"name": r.name, "action": url_for("role_rename", role=r.role)}|tojson }}'>Rename</button>{% endif %}
-        {% if can_fn('usr.role_delete') %}<form method="post" action="{{ url_for('role_delete', role=r.role) }}" style="display:inline" data-confirm="Delete the role {{ r.name }}?">{{ csrf_input() }}<button class="btn sm danger">Delete</button></form>{% endif %}{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
-    </tr>{% endfor %}</tbody>
-  </table></div>
-  {% else %}<div class="empty"><h3>No roles</h3><p>Create a role above, or copy one to get started.</p></div>{% endif %}
-  <div class="listbar"><span class="muted">Showing {{ rows|length }} of {{ rows|length }} roles</span></div>
-</section>
 {% endblock %}

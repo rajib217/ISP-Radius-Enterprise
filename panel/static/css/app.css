@@ -3225,3 +3225,95 @@ dialog.modal.bal-modal { width: min(520px, 94vw); }
   .sv-head.sub-sv .sv-tabs { flex-wrap: nowrap; overflow-x: auto; padding: 8px 12px 10px; }
   .sv-head.sub-sv .sv-tabs a { flex: none; }
 }
+
+/* ---- Users menu (Users, Staffs, Resellers, Sub-resellers, Retailers, Roles, Permissions): light, modern look ---- */
+.lt-tools { gap: 8px; margin-bottom: 16px; }
+.lt-tools .btn { height: 36px; padding: 0 14px; border-radius: 10px; font-weight: 500; }
+.lt-tools .btn.primary[data-new] { box-shadow: 0 1px 2px rgb(37 99 235 / .25), 0 6px 14px -6px rgb(37 99 235 / .45); }
+.lt-tools .btn.primary:not([data-new]), .lt-tools .btn:not(.primary) {
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); box-shadow: 0 1px 2px rgb(15 23 42 / .04);
+}
+.lt-tools .btn.primary:not([data-new]) .i { color: var(--accent); }
+.lt-tools .btn.primary:not([data-new]):hover { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
+.lt-tools .btn:not(.primary) { color: var(--expiring-text); }
+.lt-tools .btn:not(.primary):hover { background: var(--expiring-soft); }
+.lt-tools #uCompactBtn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.page-head .page-actions .btn.primary { height: 36px; border-radius: 10px; box-shadow: 0 1px 2px rgb(37 99 235 / .25), 0 6px 14px -6px rgb(37 99 235 / .45); }
+
+.lt-panel { border-radius: var(--r-lg); box-shadow: 0 1px 2px rgb(15 23 42 / .04), 0 4px 16px -8px rgb(15 23 42 / .08); }
+.lt-panel > .panel-head h2 { display: flex; align-items: center; gap: 8px; font-size: 16px; color: var(--text); }
+.lt-panel > .panel-head h2 > .i { width: 18px; height: 18px; color: var(--accent); }
+.lt-panel > .panel-head h2 b { font-size: 12px; font-weight: 600; color: var(--accent); background: var(--accent-soft); padding: 2px 10px; border-radius: 99px; }
+.lt-panel > .panel-head .aside { font-size: 12.5px; }
+.lt-panel .listbar { padding: 12px 18px 8px; }
+.lt-panel .listbar + .listbar { padding-top: 2px; }
+.lt-panel .listbar select { height: 34px; border-radius: 8px; }
+.lt-panel input[type="search"] {
+  height: 36px; border-radius: 10px; padding-left: 34px;
+  background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2394A3B8' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") no-repeat 11px center / 15px;
+}
+.lt-panel .listbar .seg { background: transparent; border: 1px solid var(--border); border-radius: 10px; padding: 2px; gap: 2px; }
+.lt-panel .listbar .seg button { padding: 6px 11px; font-size: 12.5px; font-weight: 500; color: var(--text-muted); border-radius: 7px; }
+.lt-panel .listbar .seg button:hover { background: var(--surface-2); color: var(--text); }
+.lt-panel #uFilter { background: color-mix(in srgb, var(--surface-2) 45%, var(--surface)); border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+/* the short pager: ‹ 1 … 4 5 6 … 20 › */
+.lt-panel .pager { display: inline-flex; align-items: center; gap: 4px; }
+.lt-panel .pager .btn.sm { min-width: 30px; height: 30px; padding: 0 8px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); color: var(--text-muted); }
+.lt-panel .pager .btn.sm:hover { color: var(--text); background: var(--surface-2); }
+.lt-panel .pager .btn.sm.on { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); font-weight: 600; }
+.lt-panel .pager .gap { color: var(--text-muted); padding: 0 2px; }
+
+.lt-panel .tbl th { background: color-mix(in srgb, var(--surface-2) 60%, var(--surface)); font-size: 11px; letter-spacing: .05em; }
+.lt-panel .tbl td { border-bottom-color: color-mix(in srgb, var(--border) 70%, transparent); }
+.lt-panel .tbl tbody tr:hover { background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface)); }
+.lt-panel .tbl .num { font-family: var(--font-mono); font-weight: 500; }
+.lt-panel .lwho b { color: var(--text); font-weight: 600; }
+.lt-panel .lwho small { color: var(--text-muted); font-size: 12px; }
+.lt-panel .lwho:hover b { color: var(--accent); }
+.lt-panel .lav:not(.img) { background: var(--accent-soft); color: var(--accent); }
+.lt-panel .tbl td .pill { border-radius: 99px; }
+/* the chain (Admin / Reseller / Subreseller) and the role: quiet chips instead of green boxes */
+.lt-panel td[data-uc="admin"] .pill, .lt-panel td[data-uc="reseller"] .pill, .lt-panel td[data-uc="subreseller"] .pill {
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); font-weight: 500;
+}
+.lt-panel td[data-uc="role"] .pill { background: none; padding: 0; color: var(--text-muted); font-weight: 500; }
+.lt-panel .pill.rt-administrator { background: var(--accent-soft); color: var(--info-text); }
+.lt-panel .pill.rt-partner { background: var(--tone-violet-soft); color: var(--tone-violet); }
+.lt-panel .pill.rt-staff { background: var(--neutral-soft); color: var(--neutral-text); }
+.lt-panel .act .dd summary.btn { height: 30px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); color: var(--text); font-weight: 500; }
+.lt-panel .act .dd summary.btn:hover { background: var(--surface-2); }
+.lt-panel .act .dd-menu { border-radius: 10px; border-color: var(--border); box-shadow: var(--shadow-pop); }
+.lt-panel .wallet-ic { border: 1px solid transparent; }
+.lt-panel .wallet-ic:hover { border-color: color-mix(in srgb, var(--online) 30%, transparent); }
+.lt-panel .btn.perm-link { height: 30px; border-radius: 8px; color: var(--accent); background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); font-weight: 500; }
+.lt-panel .btn.perm-link:hover { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); }
+.lt-panel .act .btn.sm { height: 30px; border-radius: 8px; }
+
+/* Permissions: the ticks sit in one card, light tabs, the Save bar stays in view at the bottom */
+.perm-title { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.perm-role { font-size: 13px; font-weight: 600; color: var(--accent); background: var(--accent-soft); padding: 3px 12px; border-radius: 99px; letter-spacing: 0; }
+.lt-perm { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: 0 1px 2px rgb(15 23 42 / .04), 0 4px 16px -8px rgb(15 23 42 / .08); }
+.lt-perm .permtabs { gap: 6px; padding: 14px 18px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--surface-2) 45%, var(--surface)); border-radius: var(--r-lg) var(--r-lg) 0 0; }
+.lt-perm .ptab { background: var(--surface); color: var(--text-muted); border: 1px solid var(--border); border-radius: 9px; padding: 7px 13px; font-weight: 500; font-size: 13px; box-shadow: none; }
+.lt-perm .ptab .i { color: var(--accent); }
+.lt-perm .ptab:hover { background: var(--surface-2); color: var(--text); }
+.lt-perm .ptab.on { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); font-weight: 600; box-shadow: none; }
+.lt-perm .pfpane { padding: 20px 22px 6px; }
+.lt-perm .pfgroups { gap: 18px; }
+.lt-perm .pfgroup { border: 1px solid color-mix(in srgb, var(--border) 80%, transparent); border-radius: 12px; padding: 14px 16px 8px; background: var(--surface); }
+.lt-perm .pfgroup h3 { font-size: 13.5px; font-weight: 600; margin-bottom: 8px; padding-bottom: 8px; border-bottom-color: color-mix(in srgb, var(--border) 70%, transparent); }
+.lt-perm .pfitem { padding: 6px 6px; margin: 0 -6px; border-radius: 8px; }
+.lt-perm .pfitem:hover { background: color-mix(in srgb, var(--accent-soft) 60%, transparent); }
+.lt-perm .pfitem i { border: 1px solid var(--border-strong); background: var(--surface); }
+.lt-perm .pfitem input:checked + i { border-color: var(--accent); }
+.lt-perm .pfitem input:disabled + i { opacity: .5; }
+.lt-perm .pffoot {
+  position: sticky; bottom: 0; z-index: 5; padding: 12px 22px; border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter: blur(6px); border-radius: 0 0 var(--r-lg) var(--r-lg);
+}
+.lt-perm .pfsel { height: 36px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); color: var(--text); font-size: 13px; font-weight: 500; }
+.lt-perm .pfsel:hover { background: var(--surface-2); }
+.lt-perm .pfsave { height: 36px; min-width: 120px; border-radius: 10px; background: var(--accent); border-color: var(--accent); font-size: 13px;
+  box-shadow: 0 1px 2px rgb(37 99 235 / .25), 0 6px 14px -6px rgb(37 99 235 / .45); }
+.lt-perm .pfsave:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
+@media (max-width: 900px) { .lt-perm .pfpane { padding: 14px; } .lt-perm .permtabs { flex-wrap: nowrap; overflow-x: auto; } .lt-perm .ptab { flex: none; } }

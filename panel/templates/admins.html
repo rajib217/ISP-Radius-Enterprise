@@ -5,15 +5,15 @@
 <div class="page-head">
   <div><h1>{{ gtitle }}</h1><p class="sub"><a href="{{ url_for('dashboard') }}">Home</a> &middot; All {{ gtitle }}</p></div>
 </div>
-<div class="toolbtns">
+<div class="toolbtns lt-tools">
   {% if can_fn('usr.add') %}<button class="btn primary" data-open="admin-dlg" data-new data-fill='{{ {"role": default_role}|tojson }}'>{{ icon('plus') }}Add {{ gtitle|lower if group else 'user' }}</button>{% endif %}
   {% if can_fn('usr.role') or can_fn('usr.ptype') %}<button class="btn primary" type="button" data-open="role-dlg">{{ icon('edit') }}Change Role</button>{% endif %}
   {% if g.me.role == 'admin' and misplaced_n %}<a class="btn" href="{{ url_for('admin_hierarchy') }}">{{ icon('alert') }}{{ misplaced_n }} in the wrong place: fix</a>{% endif %}
   <button class="btn primary" type="button" id="uFilterBtn">{{ icon('search') }}Filter</button>
   <button class="btn primary" type="button" id="uCompactBtn" aria-pressed="false">{{ icon('layers') }}Compact View</button>
 </div>
-<section class="panel xpanel" id="uPanel">
-  <div class="panel-head"><h2>{{ icon('users') }}{{ gtitle }}</h2></div>
+<section class="panel xpanel lt-panel" id="uPanel">
+  <div class="panel-head"><h2>{{ icon('users') }}{{ gtitle }} <b>({{ rows|length }})</b></h2>{% if ghelp %}<span class="aside">{{ ghelp }}</span>{% endif %}</div>
   <form method="get" class="listbar hide" id="uFilter">
     {% if group %}<input type="hidden" name="group" value="{{ group }}">{% endif %}
     <div class="row-gap"><label class="muted" for="f-role">Role</label><select id="f-role" name="role" class="w-auto"><option value="">All roles</option>{% for k, label in roles %}<option value="{{ k }}" {{ 'selected' if flt_role == k }}>{{ label }}</option>{% endfor %}</select>
@@ -30,7 +30,7 @@
       </div>{% else %}<div class="seg" role="group" aria-label="Columns"><span class="viewmenu"><button type="button" id="uViewBtn" aria-haspopup="true">View &#9662;</button>
           <div class="viewpop hide" id="uViewPop">{% for key, name in (('balance','Balance'),('packages','Packages'),('subs','Subscribers'),('resellers','Resellers'),('role','Role & Permission'),('admin','Admin'),('reseller','Reseller'),('subreseller','Subreseller'),('status','Status'),('login','Last sign-in')) %}<label><input type="checkbox" data-ucol="{{ key }}" {{ 'checked' if key not in ('status','login') }}> {{ name }}</label>{% endfor %}</div></span></div>{% endif %}
     </div>
-    <div class="row-gap"><label class="muted" for="uq">Search:</label><input id="uq" type="search" placeholder="Type & Search" class="w-220" data-filter="#uTbl"></div>
+    <div class="row-gap"><label class="muted" for="uq">Search:</label><input id="uq" type="search" placeholder="Name, username, role…" class="w-220"></div>
   </div>
   <div class="listbar"><span class="muted" id="uInfo"></span><span class="grow"></span><div class="pager" id="uPager"></div></div>
   {% if rows %}<div class="tbl-wrap"><table class="tbl xtable" id="uTbl">
@@ -38,8 +38,8 @@
     <tbody>
     {% for a in rows %}
       <tr>
-        <td>{{ a.id }}</td>
-        <td class="act no-x">
+        <td class="muted mono" data-card="hide">{{ a.id }}</td>
+        <td class="act no-x" data-card="actions">
           {% if a.can_act and can_fn('usr.balance') %}<button type="button" class="wallet-ic" data-open="bal-dlg" data-fill='{{ {"user_id": a.id, "user_label": a.username, "parent_name": a.parent_name if a.parent_role in ('reseller', 'subreseller', 'retailer') else "", "cur_balance": "%.2f"|format(a.balance or 0), "parent_balance": "%.2f"|format(a.parent_balance or 0)}|tojson }}' title="Add balance" aria-label="Add balance to {{ a.username }}">{{ icon('wallet') }}</button>{% endif %}
           <details class="dd"><summary class="btn sm">Actions &#9662;</summary><div class="dd-menu">
             {% if can_fn('usr.view') %}<a href="{{ url_for('admin_view', aid=a.id) }}">View profile</a>{% endif %}
@@ -51,11 +51,11 @@
             {% if can_fn('usr.delete') %}<form method="post" action="{{ url_for('admin_delete', aid=a.id) }}" data-confirm="Delete {{ a.username }}?">{{ csrf_input() }}<input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}"><button type="submit" class="danger-text">Delete</button></form>{% endif %}
             {% endif %}
           </div></details></td>
-        <td>{% if can_fn('usr.view') %}<a class="lwho" href="{{ url_for('admin_view', aid=a.id) }}">{% else %}<span class="lwho">{% endif %}{% if a.photo and can_fn('usr.view') %}<img class="lav img" src="{{ url_for('admin_photo', aid=a.id, v=a.photo) }}" alt="" loading="lazy">{% else %}<span class="lav">{{ icon('user') }}</span>{% endif %}<span><b>{{ a.full_name or a.username }}</b><small>{{ a.username }}</small></span>{{ '</a>'|safe if can_fn('usr.view') else '</span>'|safe }}</td>
-        <td><span class="pill pt-{{ a.ptype|lower }}">{{ a.ptype }}</span></td>
-        <td data-uc="balance"><span class="pill ok">{{ '{:,.2f}'.format(a.balance|float) }}</span></td>
-        <td data-uc="packages">{{ a.plan_ids|length if a.plan_ids and a.role != 'admin' else total_plans }}</td>
-        <td data-uc="subs">{{ '{:,}'.format(a.subs) }}</td>
+        <td data-card="title">{% if can_fn('usr.view') %}<a class="lwho" href="{{ url_for('admin_view', aid=a.id) }}">{% else %}<span class="lwho">{% endif %}{% if a.photo and can_fn('usr.view') %}<img class="lav img" src="{{ url_for('admin_photo', aid=a.id, v=a.photo) }}" alt="" loading="lazy">{% else %}<span class="lav">{{ icon('user') }}</span>{% endif %}<span><b>{{ a.full_name or a.username }}</b><small>{{ a.username }}</small></span>{{ '</a>'|safe if can_fn('usr.view') else '</span>'|safe }}</td>
+        <td data-card="key"><span class="pill pt-{{ a.ptype|lower }}">{{ a.ptype }}</span></td>
+        <td data-uc="balance" data-card="key">{% if a.role in ('reseller', 'subreseller', 'retailer') %}<span class="num">{{ '{:,.2f}'.format(a.balance|float) }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td data-uc="packages">{% if a.role == 'admin' %}{{ total_plans }}{% elif a.plan_ids %}{{ a.plan_ids|length }}{% elif a.role in ('reseller', 'subreseller', 'retailer') %}<span class="pill warn" title="Nothing allocated: this account cannot sell any package">0</span>{% else %}{{ total_plans }}{% endif %}</td>
+        <td data-uc="subs" data-card="key">{{ '{:,}'.format(a.subs) }}</td>
         <td data-uc="resellers">{{ a.kids }}</td>
         <td data-uc="role"><span class="pill mute">{{ a.role_full }}</span></td>
         <td data-uc="admin">{% if a.up_admin %}<span class="pill ok">{{ a.up_admin }}</span>{% endif %}</td>
@@ -92,11 +92,14 @@ var tbl=document.getElementById("uTbl");if(!tbl)return;
 var rows=q("tbody tr",tbl),per=document.getElementById("uPer"),info=document.getElementById("uInfo"),pager=document.getElementById("uPager"),page=1,off=["status","login"];
 try{var sv=st("users.cols");if(sv)off=JSON.parse(sv);}catch(e){}
 function cols(){q("[data-uc]",tbl).forEach(function(c){c.classList.toggle("hide",off.indexOf(c.dataset.uc)>=0);});q("[data-ucol]").forEach(function(i){i.checked=off.indexOf(i.dataset.ucol)<0;});}
-function draw(){var t=(document.getElementById("uq").value||"").toLowerCase(),n=parseInt(per.value,10),m=rows.filter(function(r){return !t||r.textContent.toLowerCase().indexOf(t)>=0;});
+function txt(r){return q("td:not(.act)",r).map(function(c){return c.textContent;}).join(" ").toLowerCase();}
+rows.forEach(function(r){r._t=txt(r);});
+function pbtn(label,go,on){var b=document.createElement(go?"button":"span");if(go){b.type="button";b.onclick=function(){page=go;draw();};}b.className=go?"btn sm"+(on?" on":""):"gap";if(on)b.setAttribute("aria-current","page");b.textContent=label;pager.appendChild(b);}
+function draw(){var t=(document.getElementById("uq").value||"").toLowerCase().trim(),n=parseInt(per.value,10),m=rows.filter(function(r){return !t||r._t.indexOf(t)>=0;});
 var pages=n?Math.max(1,Math.ceil(m.length/n)):1;if(page>pages)page=pages;var from=n?(page-1)*n:0,to=n?from+n:m.length;
 rows.forEach(function(r){r.style.display="none";});m.slice(from,to).forEach(function(r){r.style.display="";});
 info.textContent="Showing "+(m.length?from+1:0)+" to "+Math.min(to,m.length)+" of "+m.length+" records";
-pager.innerHTML="";if(pages>1){for(var i=1;i<=pages;i++){var b=document.createElement("button");b.type="button";b.className="btn sm"+(i===page?" primary":"");b.textContent=i;(function(i){b.onclick=function(){page=i;draw();};})(i);pager.appendChild(b);}}}
+pager.innerHTML="";if(pages>1){if(page>1)pbtn("\u2039",page-1);var last=0;for(var i=1;i<=pages;i++){if(i===1||i===pages||Math.abs(i-page)<=2){if(last&&i-last>1)pbtn("\u2026");pbtn(String(i),i,i===page);last=i;}}if(page<pages)pbtn("\u203a",page+1);}}
 document.getElementById("uq").addEventListener("input",function(){page=1;draw();});per.addEventListener("change",function(){page=1;draw();});
 document.getElementById("uFilterBtn").onclick=function(){document.getElementById("uFilter").classList.toggle("hide");};
 var cb=document.getElementById("uCompactBtn");cb.onclick=function(){var on=!tbl.classList.contains("compact");tbl.classList.toggle("compact",on);cb.setAttribute("aria-pressed",on);st("users.compact",on?"1":"0");};if(st("users.compact")==="1")cb.onclick();

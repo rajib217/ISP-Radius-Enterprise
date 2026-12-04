@@ -1,11 +1,12 @@
 {% extends "base.html" %}
-{% block title %}Permissions{% endblock %}
+{% from "_macros.html" import icon %}
+{% block title %}Permissions · {{ label }}{% endblock %}
 {% block content %}
-<h1 class="perm-title">Modules &amp; Permissions (Role: {{ label }})</h1>
+<div class="page-head"><div><h1 class="perm-title">Modules &amp; Permissions <span class="perm-role">{{ label }}</span></h1><p class="sub"><a href="{{ url_for('dashboard') }}">Home</a> &middot; {% if can_fn('usr.role_module') or g.me.role == 'admin' %}<a href="{{ url_for('roles') }}">Roles</a>{% else %}Roles{% endif %} &middot; {{ label }}</p></div></div>
 {% if own_role %}<p class="muted">This is your own role. Only an administrator, or someone with another role, can change it.</p>
 {% elif not can_save %}<p class="muted">You can see this role's permissions. Changing them needs the User Role &gt; Edit tick.</p>
 {% elif locked %}<p class="muted">Greyed ticks can't be changed here: your own role doesn't have them, this role can never use them, or the feature isn't built yet (each one says which).</p>{% endif %}
-<form method="post" class="permform" id="permForm">
+<form method="post" class="permform lt-perm" id="permForm">
   {{ csrf_input() }}<input type="hidden" name="tab" id="permTab" value="{{ tab }}">
   <div class="permtabs" role="tablist">
     {% for t in tabs %}<button type="button" class="ptab {{ 'on' if (tab == loop.index0|string) or (not tab and loop.first) }}" data-ptab="{{ loop.index0 }}" role="tab">{{ icon(t.icon) }}{{ t.title }}</button>{% endfor %}

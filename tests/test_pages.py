@@ -2114,6 +2114,36 @@ def check_rules(flask_app, ids):
           and "e.preventDefault();\n    if (submitting) return;" in _xjs,
           "the Activation window: New expiry (no hours count), local dates for the minimum, and no double post on a second click")
 
+    # ---- Users menu: Roles' Add / Rename popups sit in the page (they were inside <title>), the users list search reads
+    #      only the facts (not the Actions menu), a reseller with no package allocated shows 0, balance errors go back
+    _rl_html = adm.get("/roles").get_data(as_text=True)
+    _rl_head = _rl_html.split("</title>", 1)[0]
+    check("<dialog" not in _rl_head and 'id="role-dlg"' in _rl_html.split("</title>", 1)[1]
+          and 'id="rename-dlg"' in _rl_html and "<title>Roles · " in _rl_html,
+          "Roles: the Add Role and Rename popups are in the page body, not inside the browser title")
+    _ul_html = adm.get("/admins?group=reseller").get_data(as_text=True)
+    check('id="uq"' in _ul_html and 'data-filter="#uTbl"' not in _ul_html and 'td:not(.act)' in _ul_html
+          and 'class="panel xpanel lt-panel"' in _ul_html,
+          "Users: one search (the list's own, with paging), reading the cells but not the Actions menu")
+    _rs_id = ids["reseller"]
+    _rs_plans = run_q("SELECT * FROM user_plans WHERE user_id = %s", (_rs_id,))     # whole rows (price too)
+    run("DELETE FROM user_plans WHERE user_id = %s", (_rs_id,))
+    _ul0 = adm.get("/admins?group=reseller").get_data(as_text=True)
+    _av0 = adm.get("/admins/%d" % _rs_id).get_data(as_text=True)
+    for _row in _rs_plans:
+        run("INSERT INTO user_plans (%s) VALUES (%s)" % (", ".join(_row), ", ".join(["%s"] * len(_row))), list(_row.values()))
+    _tp = one("SELECT COUNT(*) AS c FROM plans")["c"]
+    check('title="Nothing allocated: this account cannot sell any package">0<' in _ul0
+          and ("0 of %d packages" % _tp) in _av0,
+          "a reseller with no package allocated shows 0 (it can sell none), not every package")
+    _bb = adm.post("/admins/balance", data={"_csrf": "ci", "user_id": _rs_id, "method": "", "amount": "10",
+                                            "next": "/admins?group=reseller"})
+    check(_bb.status_code == 302 and _bb.headers.get("Location", "").endswith("/admins?group=reseller"),
+          "Add balance refused (no method) goes back to the list it was opened from")
+    _rp_html = adm.get("/roles/support/permissions").get_data(as_text=True)
+    check('href="/roles"' in _rp_html and 'class="permform lt-perm"' in _rp_html and 'class="perm-role"' in _rp_html,
+          "Permissions page: the role in the title and a way back to Roles")
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]
