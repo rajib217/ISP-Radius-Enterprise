@@ -3095,3 +3095,66 @@ dialog.modal.bal-modal { width: min(520px, 94vw); }
 .bal-sum b { font-variant-numeric: tabular-nums; }
 .bal-sum b.bad { color: var(--bad); }
 @media (max-width: 640px) { dialog.modal.bal-modal { width: calc(100vw - 16px); } }
+
+/* ---- Subscribers page: light, modern look (scoped to .subs-tools / .subs-panel) ---- */
+.subs-tools { gap: 8px; margin-bottom: 16px; }
+.subs-tools .btn { height: 36px; padding: 0 14px; border-radius: 10px; font-weight: 500; }
+.subs-tools .btn.sm.icon { width: 36px; padding: 0; }
+.subs-tools [data-open="add-drawer"] { box-shadow: 0 1px 2px rgb(37 99 235 / .25), 0 6px 14px -6px rgb(37 99 235 / .45); }
+.subs-tools .btn.primary:not([data-open="add-drawer"]) {
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); box-shadow: 0 1px 2px rgb(15 23 42 / .04);
+}
+.subs-tools .btn.primary:not([data-open="add-drawer"]) .i { color: var(--accent); }
+.subs-tools .btn.primary:not([data-open="add-drawer"]):hover {
+  background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+}
+.subs-tools .btn.primary.red, .subs-tools .btn.primary.red .i { color: var(--offline-text); }
+.subs-tools .btn.primary.red:hover { background: var(--offline-soft); color: var(--offline-text); border-color: color-mix(in srgb, var(--offline) 35%, var(--border)); }
+.subs-tools #compactBtn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+
+.subs-panel { border-radius: var(--r-lg); box-shadow: 0 1px 2px rgb(15 23 42 / .04), 0 4px 16px -8px rgb(15 23 42 / .08); }
+.subs-panel .list-title h2 { color: var(--text); font-size: 16px; }
+.subs-panel .list-title h2 > .i { color: var(--accent); }
+.subs-panel .list-title h2 b { font-size: 12px; font-weight: 600; color: var(--accent); background: var(--accent-soft); padding: 2px 10px; border-radius: 99px; }
+.subs-panel .list-title .reload { width: 28px; height: 28px; border-radius: 8px; align-items: center; justify-content: center; }
+.subs-panel .list-title .reload:hover { background: var(--surface-2); color: var(--accent); }
+.subs-panel .quickbar { padding: 12px 18px; background: color-mix(in srgb, var(--surface-2) 45%, var(--surface)); }
+.subs-panel .listbar { padding: 12px 18px 8px; }
+.subs-panel .listbar + .listbar { padding-top: 2px; }
+.subs-panel .listbar select, .subs-panel .quickbar select { height: 34px; border-radius: 8px; }
+.subs-panel #subq {
+  height: 36px; border-radius: 10px; padding-left: 34px;
+  background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2394A3B8' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") no-repeat 11px center / 15px;
+}
+.subs-panel .listbar .seg { background: transparent; border: 1px solid var(--border); border-radius: 10px; padding: 2px; gap: 2px; }
+.subs-panel .listbar .seg button { padding: 6px 11px; font-size: 12.5px; font-weight: 500; color: var(--text-muted); border-radius: 7px; }
+.subs-panel .listbar .seg button:hover { background: var(--surface-2); color: var(--text); }
+
+.subs-panel .tbl th { background: color-mix(in srgb, var(--surface-2) 60%, var(--surface)); font-size: 11px; letter-spacing: .05em; }
+.subs-panel .tbl th a.sorted { color: var(--accent); }
+.subs-panel .tbl td { border-bottom-color: color-mix(in srgb, var(--border) 70%, transparent); }
+.subs-panel .tbl tbody tr:hover { background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface)); }
+.subs-panel .tbl tbody tr:has(.sel input:checked) { background: var(--accent-soft); }
+.subs-panel .who-cell b { color: var(--text); }
+.subs-panel .who-cell .uname { font-size: 12px; color: var(--text-muted); }
+.subs-panel .who-cell a:hover b, .subs-panel .who-cell .uname:hover { color: var(--accent); }
+.subs-panel .lavatar.ph { background: var(--accent-soft); color: var(--accent); }
+.subs-panel .tbl td .pill { border-radius: 99px; }
+/* quieter cells: plain text where a coloured box adds nothing */
+.subs-panel td[data-c="password"] .pill, .subs-panel td[data-c="balance"] .pill,
+.subs-panel td[data-c="due"] .pill.ok, .subs-panel td[data-c="seller"] .pill { background: none; padding: 0; color: var(--text); font-weight: 500; }
+.subs-panel td[data-c="password"] .pill, .subs-panel td[data-c="due"] .pill.ok { color: var(--text-muted); }
+.subs-panel td[data-c="plan"] .pill.info { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+/* expiry: date as text, a coloured dot shows the state (green running, amber ending soon, red ended) */
+.subs-panel td.nowrap[data-card="key"]:not([data-c]) .pill { background: none; padding: 0; }
+.subs-panel td.nowrap[data-card="key"]:not([data-c]) .pill.ok { color: var(--text); }
+.subs-panel td.nowrap[data-card="key"]:not([data-c]) .pill::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; background: currentColor;
+}
+.subs-panel td.nowrap[data-card="key"]:not([data-c]) .pill.ok::before { background: var(--online); }
+.subs-panel .exp-time { color: var(--text-muted); }
+@media (min-width: 768px) {
+  .subs-panel .tbl .act .ic { width: 30px; height: 30px; border-radius: 8px; border: 1px solid transparent; }
+  .subs-panel .tbl .act .ic:hover { background: color-mix(in srgb, currentColor 10%, transparent); border-color: color-mix(in srgb, currentColor 22%, transparent); }
+  .subs-panel .tbl .act .ic .i { width: 16px; height: 16px; }
+}

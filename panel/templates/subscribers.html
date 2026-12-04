@@ -19,7 +19,7 @@
   <div><h1>Subscribers</h1><p class="sub"><a href="{{ url_for('dashboard') }}">Home</a> &middot; {{ label }} Subscribers</p></div>
 </div>
 
-<div class="toolbtns">
+<div class="toolbtns subs-tools">
   {% if can('subscribers', 'edit') %}
   {% if can_fn('sub.add') %}<button class="btn primary" type="button" data-open="add-drawer">{{ icon('plus') }}Add Subscriber</button>{% endif %}
   {% if can('subscribers', 'edit') and (can_fn('sub.activation') or can_fn('sub.mass_activation')) %}<a class="btn primary" href="{{ url_for('subscriber_activation', next=request.full_path.rstrip('?')) }}">{{ icon('bolt') }}Activation</a>{% endif %}
@@ -37,7 +37,7 @@
   <button class="btn sm icon info" type="button" data-open="legend-dlg" aria-label="What do the lists mean?" title="What do the lists mean?">{{ icon('info') }}</button>
 </div>
 
-<section class="panel">
+<section class="panel subs-panel">
   <div class="panel-head list-title"><h2>{{ icon('users3') }} Subscribers <a class="reload" href="{{ request.full_path.rstrip('?') }}" title="Reload" aria-label="Reload">{{ icon('refresh') }}</a> <b>({{ '{:,}'.format(pg.total) }})</b></h2></div>
 
   <form id="bulkForm" method="post" action="{{ url_for('subscribers_bulk') }}" class="bulkbar" data-bulkbar>
