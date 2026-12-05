@@ -5,7 +5,7 @@
 {% set seller = u.role in ('reseller', 'subreseller', 'retailer') %}
 <div class="page-head"><div><h1>Users</h1><p class="sub"><a href="{{ url_for('dashboard') }}">Home</a>{% if can_fn('usr.module') %} &middot; <a href="{{ url_for('admins') }}">All Users</a>{% endif %} &middot; {{ u.username }}</p></div></div>
 {% set act = u.can_act %}
-<div class="sv-actions">
+<div class="sv-actions sub-sv usr-sv">
   {% if act and can_fn('usr.edit') %}<button class="btn sm primary" data-open="admin-dlg" data-edit='{{ {"id": u.id, "username": u.username, "full_name": u.full_name, "role": u.role, "phone": u.phone, "email": u.email, "is_active": 1 if u.is_active else 0, "sms_on": 1 if u.sms_on else 0, "email_on": 1 if u.email_on else 0, "identity": u.identity, "country": u.country, "province": u.province, "city": u.city, "address": u.address, "department_id": u.department_id or "", "zone_id": u.zone_id or "", "parent_id": u.parent_id or "", "max_children": u.max_children if u.max_children is not none else "", "max_subs": u.max_subs if u.max_subs is not none else "", "plans": allowed}|tojson }}'>{{ icon('edit') }}Edit Profile</button>{% endif %}
   {% if act and can_fn('usr.settings') %}<button class="btn sm primary" data-open="ps-dlg">{{ icon('sliders') }}Profile Settings</button>{% endif %}
   {% if u.role != 'admin' and act and (can_fn('usr.pkg_module') or can_fn('usr.pkg_assign')) %}<a class="btn sm primary" href="{{ url_for('admin_packages', aid=u.id) }}">{{ icon('package') }}Assign Packages</a>{% endif %}
@@ -19,11 +19,12 @@
   {% if u.role != 'admin' and u.is_active and can_fn('usr.switch') %}<form method="post" action="{{ url_for('admin_switch', aid=u.id) }}" data-confirm="Sign in as {{ u.username }}? You can switch back from the yellow bar.">{{ csrf_input() }}<button class="btn sm primary" type="submit">{{ icon('swap') }}Switch Profile</button></form>{% endif %}{% endif %}
 </div>
 
-<section class="panel sv-head">
+<section class="panel sv-head sub-sv usr-sv">
   <div class="sv-top">
     <div class="avatar-wrap">{% if u.photo %}<img class="pavatar img" src="{{ url_for('admin_photo', aid=u.id, v=u.photo) }}" alt="">{% else %}<span class="pavatar ph">{{ icon('user') }}</span>{% endif %}</div>
     <div class="sv-id">
       <h2>{{ u.full_name or u.username }} <span class="pill pt-{{ u.ptype|lower }}">{{ u.ptype }}</span></h2>
+      <div class="usr-meta"><span class="mono">@{{ u.username }}</span>{% if u.phone %}<span>{{ icon('phone') }}{{ u.phone }}</span>{% endif %}<span>{{ icon('activity') }}{{ 'Last login ' ~ (u.last_login|dt) if u.last_login else 'Never signed in' }}</span></div>
       <div class="chips"><span class="chip blue">{{ icon('user') }}{{ u.role_label }}</span>{% if u.parent_name %}<span class="chip violet">{{ icon('user') }}{{ u.parent_name }}</span>{% endif %}<span class="chip {{ 'green' if u.is_active else 'gray' }}">{{ 'Active' if u.is_active else 'Disabled' }}</span></div>
     </div>
     <details class="dd sv-more"><summary class="btn sm primary">Actions &#9662;</summary>
@@ -38,14 +39,14 @@
     <div class="kpi"><div><small>Subscribers</small><b>{{ subs_n }}</b></div><i class="ki green">{{ icon('users3') }}</i></div>
     <div class="kpi"><div><small>Subresellers</small><b>{{ kids.get('subreseller', 0) }}</b></div><i class="ki red">{{ icon('users') }}</i></div>
     <div class="kpi"><div><small>Retailers</small><b>{{ kids.get('retailer', 0) }}</b></div><i class="ki amber">{{ icon('briefcase') }}</i></div>
-    <div class="kpi"><div><small>Balance</small><b style="color:var(--fiber)">{{ '{:,.2f}'.format(u.balance|float) }}</b></div><i class="ki violet">{{ icon('wallet') }}</i></div>
+    <div class="kpi"><div><small>Balance</small><b class="usr-bal">{{ '{:,.2f}'.format(u.balance|float) }}</b></div><i class="ki violet">{{ icon('wallet') }}</i></div>
   </div>
   <nav class="sv-tabs" aria-label="Sections">
     {% for key, label, ic in [('profile','Profile','user'),('reports','Reports','chart'),('packages','Packages','package'),('ledgers','Ledgers','file'),('subscribers','Subscribers','users')] %}<a href="#{{ key }}" data-tab="{{ key }}">{{ icon(ic) }}{{ label }}</a>{% endfor %}
   </nav>
 </section>
 
-<div class="sv-pane" id="tab-profile">
+<div class="sv-pane sub-sv usr-sv" id="tab-profile">
 <div class="cards3">
   <section class="panel kvc"><div class="panel-head"><h2>{{ icon('briefcase') }}Organization</h2></div>
     <div class="kvc-body"><dl><dt>ISP</dt><dd>{{ isp or '—' }}</dd><dt>Department</dt><dd>{{ u.dept or '—' }}</dd><dt>Zone</dt><dd>{{ u.zone or '—' }}</dd><dt>Belongs To</dt><dd>{{ u.parent_name or '—' }}</dd></dl></div></section>
@@ -64,12 +65,12 @@
 </div>
 </div>
 
-<div class="sv-pane" id="tab-reports" hidden>
-  <section class="panel"><div class="panel-head"><h2>Collections</h2></div>
-    <div class="panel-body"><div class="kpis"><div class="kpi"><div><small>Today</small><b>{{ rep.today_total|money }}</b></div></div><div class="kpi"><div><small>This month</small><b>{{ rep.month_total|money }}</b></div></div><div class="kpi"><div><small>All time</small><b>{{ rep.all_total|money }}</b></div></div><div class="kpi"><div><small>Payments</small><b>{{ rep.payments }}</b></div></div></div></div></section>
+<div class="sv-pane sub-sv usr-sv" id="tab-reports" hidden>
+  <section class="panel kvc"><div class="panel-head"><h2>{{ icon('chart') }}Collections</h2><span class="aside">Payments received by {{ u.username }}</span></div>
+    <div class="panel-body"><div class="kpis usr-rep"><div class="kpi"><div><small>Today</small><b>{{ currency }} {{ rep.today_total|money }}</b></div><i class="ki green">{{ icon('wallet') }}</i></div><div class="kpi"><div><small>This month</small><b>{{ currency }} {{ rep.month_total|money }}</b></div><i class="ki violet">{{ icon('chart') }}</i></div><div class="kpi"><div><small>All time</small><b>{{ currency }} {{ rep.all_total|money }}</b></div><i class="ki amber">{{ icon('briefcase') }}</i></div><div class="kpi"><div><small>Payments</small><b>{{ '{:,}'.format(rep.payments) }}</b></div><i class="ki red">{{ icon('file') }}</i></div></div></div></section>
 </div>
 
-<div class="sv-pane" id="tab-packages" hidden>
+<div class="sv-pane sub-sv usr-sv" id="tab-packages" hidden>
   {% set cols = 6 if has_down else 5 %}{% set link = can('subscribers', 'view') %}
   <div class="avp-sum">
     <div class="avp-stat"><small>Packages</small><b>{{ shown|length }}</b></div>
@@ -96,27 +97,27 @@
   </table></div></section>
 </div>
 
-<div class="sv-pane" id="tab-ledgers" hidden>
-  <section class="panel"><form class="filters panel-body ldg-dates" method="get" action="{{ url_for('admin_view', aid=u.id) }}#ledgers" style="margin:0">
-    <label class="lbl" for="ldg-from" style="margin:0">From</label><input id="ldg-from" type="date" name="from" value="{{ dfrom.isoformat() if dfrom else '' }}">
-    <label class="lbl" for="ldg-to" style="margin:0">To</label><input id="ldg-to" type="date" name="to" value="{{ dto.isoformat() if dto else '' }}">
+<div class="sv-pane sub-sv usr-sv" id="tab-ledgers" hidden>
+  <section class="panel usr-dates"><form class="filters panel-body ldg-dates" method="get" action="{{ url_for('admin_view', aid=u.id) }}#ledgers">
+    <label class="lbl" for="ldg-from">From</label><input id="ldg-from" type="date" name="from" value="{{ dfrom.isoformat() if dfrom else '' }}">
+    <label class="lbl" for="ldg-to">To</label><input id="ldg-to" type="date" name="to" value="{{ dto.isoformat() if dto else '' }}">
     <button class="btn primary" type="submit">Show</button>
     {% if dfrom or dto %}<a class="btn" href="{{ url_for('admin_view', aid=u.id) }}#ledgers">Clear</a>{% endif %}
   </form></section>
-  <section class="panel"><div class="panel-head"><h2>Balance ledger</h2></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Date</th><th>Method</th><th class="num">Amount</th><th class="num">Balance after</th><th>Note</th><th>By</th></tr></thead><tbody>
-    {% for w in wallet %}<tr><td>{{ w.created_at|dt }}</td><td>{{ w.method|capitalize if w.method else '—' }}</td><td class="num {{ 'g' if w.amount > 0 else 'r' }}">{{ '{:+,.2f}'.format(w.amount|float) }}</td><td class="num">{{ '{:,.2f}'.format(w.balance_after|float) }}</td><td>{{ w.note or '' }}</td><td>{{ w.created_by }}</td></tr>
+  <section class="panel kvc usr-tbl"><div class="panel-head"><h2>{{ icon('wallet') }}Balance ledger</h2><span class="aside">Balance {{ '{:,.2f}'.format(u.balance|float) }}</span></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Date</th><th>Method</th><th class="num">Amount</th><th class="num">Balance after</th><th>Note</th><th>By</th></tr></thead><tbody>
+    {% for w in wallet %}<tr><td>{{ w.created_at|dt }}</td><td>{% if w.method %}<span class="usr-tag">{{ w.method|capitalize }}</span>{% else %}<span class="muted">—</span>{% endif %}</td><td class="num {{ 'g' if w.amount > 0 else 'r' }}">{{ '{:+,.2f}'.format(w.amount|float) }}</td><td class="num">{{ '{:,.2f}'.format(w.balance_after|float) }}</td><td>{{ w.note or '' }}</td><td>{{ w.created_by }}</td></tr>
     {% else %}<tr><td colspan="6" class="muted">{{ 'No balance changes in these dates.' if sums else 'No balance changes yet.' }}</td></tr>{% endfor %}</tbody></table></div>
     {% if sums %}<div class="panel-body muted">{{ sums.wallet.n }} change{{ '' if sums.wallet.n == 1 else 's' }} · added {{ '{:,.2f}'.format(sums.wallet.added|float) }} · taken {{ '{:,.2f}'.format(sums.wallet.taken|float) }}{% if sums.wallet.n > ledger_limit %} · showing the latest {{ ledger_limit }}{% endif %}</div>{% endif %}</section>
-  <section class="panel"><div class="panel-head"><h2>Payments received</h2></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Date</th><th>Subscriber</th><th>Method</th><th class="num">Days</th><th class="num">Amount</th><th>Note</th></tr></thead><tbody>
-    {% for l in ledger %}<tr><td>{{ l.paid_at|dt }}</td><td>{{ l.username }}</td><td>{{ l.method }}</td><td class="num">{{ l.days_added }}</td><td class="num">{{ currency }} {{ l.amount|money }}</td><td>{{ l.note or '' }}</td></tr>
+  <section class="panel kvc usr-tbl"><div class="panel-head"><h2>{{ icon('file') }}Payments received</h2></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Date</th><th>Subscriber</th><th>Method</th><th class="num">Days</th><th class="num">Amount</th><th>Note</th></tr></thead><tbody>
+    {% for l in ledger %}<tr><td>{{ l.paid_at|dt }}</td><td class="mono">{{ l.username }}</td><td>{% if l.method %}<span class="usr-tag">{{ l.method|capitalize }}</span>{% else %}<span class="muted">—</span>{% endif %}</td><td class="num">{{ l.days_added }}</td><td class="num">{{ currency }} {{ l.amount|money }}</td><td>{{ l.note or '' }}</td></tr>
     {% else %}<tr><td colspan="6" class="muted">{{ 'No payments received in these dates.' if sums else 'No payments received yet.' }}</td></tr>{% endfor %}</tbody></table></div>
     {% if sums %}<div class="panel-body muted">{{ sums.pay.n }} payment{{ '' if sums.pay.n == 1 else 's' }} received by {{ u.username }} · total {{ currency }} {{ sums.pay.total|money }}{% if sums.pay.n > ledger_limit %} · showing the latest {{ ledger_limit }}{% endif %}</div>
     {% else %}<div class="panel-body muted">Latest 50 payments received by {{ u.username }}. Pick dates above to see more.</div>{% endif %}</section>
 </div>
 
-<div class="sv-pane" id="tab-subscribers" hidden>
-  <section class="panel"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Username</th><th>Name</th><th>Phone</th><th>Package</th><th>Expiry</th><th>Status</th></tr></thead><tbody>
-    {% for s in subs %}<tr><td><a href="{{ url_for('subscriber_view', sid=s.id) }}">{{ s.username }}</a></td><td>{{ s.full_name or '—' }}</td><td>{{ s.phone or '—' }}</td><td>{{ s.plan_label or '—' }}</td><td>{{ s.expiry_date|d if s.expiry_date else '—' }}</td><td><span class="badge {{ 'ok' if s.status == 'active' else 'bad' }}">{{ s.status|capitalize }}</span></td></tr>
+<div class="sv-pane sub-sv usr-sv" id="tab-subscribers" hidden>
+  <section class="panel kvc usr-tbl"><div class="panel-head"><h2>{{ icon('users') }}Subscribers</h2><span class="aside">{{ '{:,}'.format(subs_n) }} added by {{ u.username }}</span></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Username</th><th>Name</th><th>Phone</th><th>Package</th><th>Expiry</th><th>Status</th></tr></thead><tbody>
+    {% for s in subs %}<tr><td><a class="mono" href="{{ url_for('subscriber_view', sid=s.id) }}">{{ s.username }}</a></td><td>{{ s.full_name or '—' }}</td><td class="mono">{{ s.phone or '—' }}</td><td>{% if s.plan_label %}<span class="pk-chip">{{ s.plan_label }}</span>{% else %}<span class="muted">—</span>{% endif %}</td><td>{{ s.expiry_date|d if s.expiry_date else '—' }}</td><td><span class="badge {{ 'ok' if s.status == 'active' else 'bad' }}">{{ s.status|capitalize }}</span></td></tr>
     {% else %}<tr><td colspan="6" class="muted">No subscribers yet.</td></tr>{% endfor %}</tbody></table></div>
     <div class="panel-body"><a class="btn sm" href="{{ url_for('subscribers', seller=u.username) }}">Open the full list</a>{% if subs_n > 100 %} <span class="muted">Showing the latest 100 of {{ subs_n }}.</span>{% endif %}</div></section>
 </div>

@@ -2635,12 +2635,34 @@ def check_rules(flask_app, ids):
     check(len(_pkrow) == 1 and "199.00" in _pkrow[0] and ("plan=%d" % _pkp[0]["id"]) in _pkrow[0] and "seller=ci.pkr" in _pkrow[0]
           and '>1</a>' in _pkrow[0] and '"pk-count">2<' in _pkrow[0]
           and "Their price" in _pkpane and "With users below" in _pkpane and "Other packages" in _pkpane
-          and '<th class="num">1</th><th class="num">3</th>' in _pkpane and 'class="avp-sum"' in _pkpane,
+          and '<th class="num">1</th><th class="num">3</th>' in _pkpane and 'class="avp-sum"' in _pkpane
+          and 'class="panel sv-head sub-sv usr-sv"' in _pkhtml and _pkhtml.count('class="sv-pane sub-sv usr-sv"') == 5
+          and 'class="usr-meta"' in _pkhtml and "@ci.pkr" in _pkhtml and 'style="color:var(--fiber)"' not in _pkhtml,
           "Users > profile > Packages: the reseller's own price, own customers per package (a link to them) and with the "
-          "users below them; customers on other packages counted so the totals add up")
+          "users below them; customers on other packages counted so the totals add up; the whole profile page wears the "
+          "modern profile look (header, actions, tabs, every pane)")
     run("DELETE FROM subscribers WHERE username IN ('ci.pk1', 'ci.pk2', 'ci.pk3')")
     run("DELETE FROM user_plans WHERE user_id = %s", (_pkr,))
     run("DELETE FROM panel_admins WHERE username IN ('ci.pks', 'ci.pkr')")
+
+    # ---- Users > Roles: every role but Administrator has one Actions menu (Edit, Copy, Delete); a built-in role cannot be
+    #      deleted (greyed), a reseller tier cannot be copied, a custom role can be renamed and deleted; Copy fills Add Role
+    adm.post("/roles/add", data={"_csrf": "ci", "name": "CI Menu Role", "start": "support"})
+    _crk = one("SELECT role_key FROM custom_roles WHERE name = 'CI Menu Role'")["role_key"]
+    _rlh = adm.get("/roles").get_data(as_text=True)
+    _rrows = {}
+    for _tr in _rlh.split("<tbody>", 1)[1].split("</tbody>", 1)[0].split("<tr>")[1:]:
+        _rrows[_tr.split("<strong>", 1)[1].split("</strong>", 1)[0]] = _tr
+    _sup, _resl, _cus, _adm_r = _rrows.get("Support", ""), _rrows.get("Reseller", ""), _rrows.get("CI Menu Role", ""), _rrows.get("Administrator", "")
+    check('class="dd role-dd"' in _sup and 'disabled title="A built-in role cannot be deleted"' in _sup
+          and '&#34;start&#34;: &#34;support&#34;' in _sup.replace('"start": "support"', '&#34;start&#34;: &#34;support&#34;')
+          and 'disabled title="Reseller tiers cannot be copied' in _resl
+          and 'data-open="rename-dlg"' in _cus and ("/roles/%s/delete" % _crk) in _cus and "disabled" not in _cus
+          and "role-dd" not in _adm_r and "Built in</span>" not in _rlh.split("<tbody>", 1)[1],
+          "Roles: one Actions menu per role (Edit, Copy, Delete); built-in roles cannot be deleted, reseller tiers cannot "
+          "be copied, a custom role is renamed and deleted from the menu")
+    adm.post("/roles/%s/delete" % _crk, data={"_csrf": "ci"})
+    check(not one("SELECT 1 AS x FROM custom_roles WHERE role_key = %s", (_crk,)), "Roles: Delete in the menu removes a custom role")
 
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves

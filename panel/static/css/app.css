@@ -3402,3 +3402,46 @@ img, video, iframe { max-width: 100%; }
 .avp-other td { background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
 .avp-pk tfoot th { border-top: 2px solid var(--border); font-weight: 700; font-variant-numeric: tabular-nums; }
 @media (max-width: 640px) { .avp-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); } .avp-stat b { font-size: 17px; } }
+
+/* ---- Users > user profile: the subscriber profile's modern look (.sub-sv) plus the bits only this page has ---- */
+/* the first button (Edit Profile) stays solid: the main thing done on this page; Delete stays red text */
+.sv-actions.usr-sv > .btn.primary:first-child { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 0 1px 2px rgb(37 99 235 / .25), 0 6px 14px -6px rgb(37 99 235 / .45); }
+.sv-actions.usr-sv > .btn.primary:first-child .i { color: inherit; }
+.sv-actions.usr-sv > .btn.primary:first-child:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--on-accent); }
+.sv-head.usr-sv .sv-id h2 { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
+.sv-head.usr-sv .sv-id h2 .pill { font-size: 11.5px; font-weight: 600; letter-spacing: 0; }
+.usr-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 0 0 10px; color: var(--muted); font-size: 13px; }
+.usr-meta > span { display: inline-flex; align-items: center; gap: 5px; }
+.usr-meta .i { width: 13px; height: 13px; }
+.usr-meta .mono { color: var(--text); font-weight: 500; }
+.usr-bal { color: var(--accent); font-variant-numeric: tabular-nums; }
+.usr-sv .kpi b { font-variant-numeric: tabular-nums; }
+.sv-pane.usr-sv { margin-top: 18px; }
+.sv-pane.usr-sv .cards3 > .panel { margin-bottom: 16px; }
+.sv-pane.usr-sv .kvc .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.sv-pane.usr-sv .kvc .panel-head .aside { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.usr-rep { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.usr-rep .kpi { padding: 14px 16px; border-radius: 12px; border: 1px solid var(--border); background: color-mix(in srgb, var(--surface-2) 40%, var(--surface)); }
+.usr-dates .ldg-dates { margin: 0; align-items: center; gap: 8px 10px; }
+.usr-dates .ldg-dates .lbl { margin: 0; }
+.usr-dates .ldg-dates input[type=date] { height: 36px; border-radius: 9px; }
+.usr-dates .ldg-dates .btn { height: 36px; border-radius: 9px; }
+.usr-tbl .tbl th { font-size: 11.5px; letter-spacing: .04em; }
+.usr-tbl .tbl td { padding-top: 10px; padding-bottom: 10px; }
+.usr-tbl .tbl tbody tr:hover td { background: var(--surface-2); }
+.usr-tbl .tbl td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usr-tbl .tbl td.mono, .usr-tbl .tbl a.mono { font-size: 12.5px; }
+.usr-tbl > .panel-body { border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); font-size: 12.5px; }
+.usr-tag { display: inline-block; padding: 2px 9px; border-radius: 6px; background: var(--surface-2); color: var(--text); font-size: 12px; font-weight: 600; }
+.sv-pane.usr-sv .avp-pk, .sv-pane.usr-sv .avp-stat { border-radius: var(--r-lg); box-shadow: 0 1px 2px rgb(15 23 42 / .04); }
+@media (max-width: 700px) {
+  .usr-meta { gap: 4px 10px; font-size: 12.5px; }
+  .usr-rep { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Users > Roles: one Actions menu per row (Edit, Copy, Delete); what a built-in role cannot do shows greyed */
+.role-dd .dd-menu { min-width: 160px; }
+.role-dd .dd-menu a, .role-dd .dd-menu button { display: flex; align-items: center; gap: 8px; }
+.role-dd .dd-menu .i { width: 14px; height: 14px; color: var(--muted); }
+.role-dd .dd-menu .danger-text .i { color: inherit; }
+.role-dd .dd-menu button:disabled { color: var(--muted); opacity: .55; cursor: not-allowed; background: none; }

@@ -1491,7 +1491,7 @@ def roles():
                  users=counts.get(k, 0), custom=k in custom, by=custom[k]["created_by"] if k in custom else "System",
                  at=str(custom[k]["created_at"])[:16] if k in custom else "Built in") for k, label in core.role_list()]
     starts = [(k, l) for k, l in core.role_list() if k in core.staff_roles()]
-    return render_template("roles.html", rows=rows, starts=starts)
+    return render_template("roles.html", rows=rows, starts=starts, copyable={k for k, _l in starts})
 
 
 def _role_key(name):
