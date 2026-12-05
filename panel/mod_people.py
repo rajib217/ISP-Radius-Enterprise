@@ -711,8 +711,29 @@ def admin_view(aid):
                   "validity_days, duration, duration_type FROM plans ORDER BY download_mbps, label")
     seller = u["role"] in core.SELLER_ROLES
     shown = [p for p in all_plans if ((not allowed and not seller) or p["id"] in allowed)] if u["role"] != "admin" else all_plans
+    # Packages tab: this user's own price (a seller buys at their own price; others see the list price) and how many
+    # customers are on each package: their own, and with everyone below them (sub-resellers / retailers)
+    names = core.downline_of(aid, u["username"])
+    counts = {r["plan_id"]: r for r in q(
+        "SELECT plan_id, SUM(created_by = %s) AS own, COUNT(*) AS total FROM subscribers WHERE created_by IN (" +
+        ",".join(["%s"] * len(names)) + ") GROUP BY plan_id", [u["username"]] + names)}
+    own_price = {r["plan_id"]: r["price"] for r in q("SELECT plan_id, price FROM user_plans WHERE user_id = %s AND price IS NOT NULL",
+                                                      (aid,))} if seller else {}
+    pk_tot = {"own": 0, "total": 0, "used": 0}
     for p in shown:
         p["rate"] = core.bw_text(p)
+        if not p["rate"] and p.get("download_mbps"):
+            p["rate"] = "%g / %g Mbps" % (float(p["download_mbps"]), float(p.get("upload_mbps") or p["download_mbps"]))
+        p["my_price"] = own_price.get(p["id"], p["price"])
+        c = counts.pop(p["id"], None) or {}
+        p["own"], p["total"] = int(c.get("own") or 0), int(c.get("total") or 0)
+        pk_tot["own"] += p["own"]
+        pk_tot["total"] += p["total"]
+        pk_tot["used"] += 1 if p["total"] else 0
+    # customers on packages this user can no longer sell (or with none): listed once so the totals add up
+    pk_other = {"own": sum(int(c["own"] or 0) for c in counts.values()), "total": sum(int(c["total"] or 0) for c in counts.values())}
+    pk_tot["own"] += pk_other["own"]
+    pk_tot["total"] += pk_other["total"]
     kids = {r["role"]: r["c"] for r in q("SELECT role, COUNT(*) AS c FROM panel_admins WHERE parent_id = %s GROUP BY role", (aid,))}
     subs_n = q("SELECT COUNT(*) AS c FROM subscribers WHERE created_by = %s", (u["username"],), one=True)["c"]
     subs = q("SELECT s.id, s.username, s.full_name, s.phone, s.status, s.expiry_date, p.label AS plan_label "
@@ -758,7 +779,7 @@ def admin_view(aid):
     sellers = q("SELECT id, username, role FROM panel_admins WHERE role IN ('reseller', 'subreseller') ORDER BY username")
     return render_template("admin_view.html", methods=BALANCE_METHODS, wallet=wallet, open_balance=bool(request.args.get("balance")), u=u, kids=kids, subs_n=subs_n, subs=subs, rep=rep, ledger=ledger,
                            dfrom=dfrom, dto=dto, sums=sums, ledger_limit=limit,
-                           shown=shown, restricted=(bool(allowed) or seller) and u["role"] != "admin", all_count=len(all_plans),
+                           shown=shown, pk_tot=pk_tot, pk_other=pk_other, has_down=len(names) > 1, restricted=(bool(allowed) or seller) and u["role"] != "admin", all_count=len(all_plans),
                            allowed=allowed, roles=core.role_list(), role_opts=[r for r in core.role_list() if r[0] not in off and _within_mine(r[0])],
                            depts=depts, zones=zones, plans=plans, sellers=sellers, group="", default_role="support",
                            gtitle="Users", isp=core.cfg().get("isp_name", ""))

@@ -2613,6 +2613,35 @@ def check_rules(flask_app, ids):
           "locked, and a live session stays open " + repr((_spc.probe, _sclosed, _s_old, _s_live)))
     run("DELETE FROM radacct WHERE acctuniqueid IN ('ci-stl-u', 'ci-sto-u')")
 
+    # ---- Users > profile > Packages: the user's own price and how many customers are on each package (own, and with
+    #      the sub-resellers below them); customers on a package no longer assigned are listed once so totals add up
+    _pkp = run_q("SELECT id, label FROM plans ORDER BY id LIMIT 3")
+    _pkh = run_q("SELECT password_hash FROM panel_admins WHERE id = %s", (ids["reseller"],))[0]["password_hash"]
+    run("INSERT INTO panel_admins (username, full_name, password_hash, role, balance, parent_id, created_by) "
+        "VALUES ('ci.pkr', 'Pk Reseller', %s, 'reseller', 0, %s, 'admin')", (_pkh, ids["admin"]))
+    _pkr = one("SELECT id FROM panel_admins WHERE username = 'ci.pkr'")["id"]
+    run("INSERT INTO panel_admins (username, full_name, password_hash, role, balance, parent_id, created_by) "
+        "VALUES ('ci.pks', 'Pk Sub', %s, 'subreseller', 0, %s, 'ci.pkr')", (_pkh, _pkr))
+    run("INSERT INTO user_plans (user_id, plan_id, price) VALUES (%s, %s, 199), (%s, %s, NULL)",
+        (_pkr, _pkp[0]["id"], _pkr, _pkp[1]["id"]))
+    run("INSERT INTO subscribers (username, full_name, status, expiry_date, created_by, plan_id) VALUES "
+        "('ci.pk1', 'Pk One', 'active', CURDATE() + INTERVAL 5 DAY, 'ci.pkr', %s), "
+        "('ci.pk2', 'Pk Two', 'active', CURDATE() + INTERVAL 5 DAY, 'ci.pks', %s), "
+        "('ci.pk3', 'Pk Three', 'active', CURDATE() + INTERVAL 5 DAY, 'ci.pks', %s)",
+        (_pkp[0]["id"], _pkp[0]["id"], _pkp[2]["id"]))
+    _pkhtml = adm.get("/admins/%d" % _pkr).get_data(as_text=True)
+    _pkpane = _pkhtml.split('id="tab-packages"', 1)[1].split('id="tab-ledgers"', 1)[0]
+    _pkrow = [r for r in _pkpane.split("<tr") if ">%s<" % _pkp[0]["label"] in r]
+    check(len(_pkrow) == 1 and "199.00" in _pkrow[0] and ("plan=%d" % _pkp[0]["id"]) in _pkrow[0] and "seller=ci.pkr" in _pkrow[0]
+          and '>1</a>' in _pkrow[0] and '"pk-count">2<' in _pkrow[0]
+          and "Their price" in _pkpane and "With users below" in _pkpane and "Other packages" in _pkpane
+          and '<th class="num">1</th><th class="num">3</th>' in _pkpane and 'class="avp-sum"' in _pkpane,
+          "Users > profile > Packages: the reseller's own price, own customers per package (a link to them) and with the "
+          "users below them; customers on other packages counted so the totals add up")
+    run("DELETE FROM subscribers WHERE username IN ('ci.pk1', 'ci.pk2', 'ci.pk3')")
+    run("DELETE FROM user_plans WHERE user_id = %s", (_pkr,))
+    run("DELETE FROM panel_admins WHERE username IN ('ci.pks', 'ci.pkr')")
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]

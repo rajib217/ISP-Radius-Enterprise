@@ -70,9 +70,30 @@
 </div>
 
 <div class="sv-pane" id="tab-packages" hidden>
-  <section class="panel"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Package</th><th>Bandwidth</th><th>Duration</th><th class="num">Price</th></tr></thead><tbody>
-    {% for p in shown %}<tr><td><b>{{ p.label or p.name }}</b></td><td>{{ p.rate }}</td><td>{{ p.duration or p.validity_days }} {{ p.duration_type or 'day' }}{{ '' if (p.duration or p.validity_days) == 1 else 's' }}</td><td class="num">{{ currency }} {{ p.price|money }}</td></tr>
-    {% else %}<tr><td colspan="4" class="muted">No packages yet.</td></tr>{% endfor %}</tbody></table></div></section>
+  {% set cols = 6 if has_down else 5 %}{% set link = can('subscribers', 'view') %}
+  <div class="avp-sum">
+    <div class="avp-stat"><small>Packages</small><b>{{ shown|length }}</b></div>
+    <div class="avp-stat"><small>In use</small><b>{{ pk_tot.used }}</b></div>
+    <div class="avp-stat"><small>Own customers</small><b>{{ '{:,}'.format(pk_tot.own) }}</b></div>
+    {% if has_down %}<div class="avp-stat"><small>With users below</small><b>{{ '{:,}'.format(pk_tot.total) }}</b></div>{% endif %}
+  </div>
+  <section class="panel avp-pk"><div class="tbl-wrap"><table class="tbl pk-tbl">
+    <thead><tr><th>Package</th><th>Bandwidth</th><th>Duration</th><th class="num">{{ 'Their price' if seller else 'Price' }}</th><th class="num" title="Customers this user added">Own customers</th>{% if has_down %}<th class="num" title="Their own customers plus those of the sub-resellers / retailers below them">With users below</th>{% endif %}</tr></thead>
+    <tbody>
+    {% for p in shown %}{% set d = p.duration or p.validity_days %}<tr class="{{ '' if p.total else 'avp-idle' }}">
+      <td data-l="Package"><span class="avp-name"><span class="avp-ic">{{ icon('package') }}</span><b>{{ p.label or p.name }}</b></span></td>
+      <td data-l="Bandwidth">{% if p.rate %}<span class="pk-chip">{{ p.rate }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td data-l="Duration"><span class="pk-tag pk-dur">{{ d }} {{ p.duration_type or 'day' }}{{ '' if d == 1 else 's' }}</span></td>
+      <td data-l="{{ 'Their price' if seller else 'Price' }}" class="num avp-price">{{ currency }} {{ p.my_price|money }}</td>
+      <td data-l="Own customers" class="num">{% if p.own and link %}<a class="pk-count" href="{{ url_for('subscribers', plan=p.id, seller=u.username) }}" title="Open these customers">{{ '{:,}'.format(p.own) }}</a>{% else %}<span class="pk-count{{ ' avp-zero' if not p.own }}">{{ '{:,}'.format(p.own) }}</span>{% endif %}</td>
+      {% if has_down %}<td data-l="With users below" class="num"><span class="pk-count{{ ' avp-zero' if not p.total }}">{{ '{:,}'.format(p.total) }}</span></td>{% endif %}
+    </tr>
+    {% else %}<tr><td colspan="{{ cols }}" class="muted">No packages yet.</td></tr>{% endfor %}
+    {% if pk_other.total %}<tr class="avp-other"><td data-l="Package" colspan="4"><span class="muted">Other packages (no longer assigned to this user)</span></td>
+      <td data-l="Own customers" class="num"><span class="pk-count">{{ '{:,}'.format(pk_other.own) }}</span></td>{% if has_down %}<td data-l="With users below" class="num"><span class="pk-count">{{ '{:,}'.format(pk_other.total) }}</span></td>{% endif %}</tr>{% endif %}
+    </tbody>
+    {% if shown %}<tfoot><tr><th colspan="4">Total</th><th class="num">{{ '{:,}'.format(pk_tot.own) }}</th>{% if has_down %}<th class="num">{{ '{:,}'.format(pk_tot.total) }}</th>{% endif %}</tr></tfoot>{% endif %}
+  </table></div></section>
 </div>
 
 <div class="sv-pane" id="tab-ledgers" hidden>
