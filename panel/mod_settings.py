@@ -353,6 +353,11 @@ def settings_software():
         except ValueError:
             flash("One of the numbers is out of range. Nothing was saved.", "error")
             return redirect(url_for("settings_software"))
+        # every router reports every few seconds below a minute: thousands of database writes a second at 20,000
+        # customers. 0 keeps the router's own interim setting
+        if 0 < int(new["interim_interval"]) < 60:
+            flash("Usage update: 0 (the router's own setting) or 60 seconds or more. Nothing was saved.", "error")
+            return redirect(url_for("settings_software"))
         for key in ("phone_format", "identity_format"):
             spec = f.get(key, "").strip()
             if not core.format_range(spec):
@@ -370,7 +375,11 @@ def settings_software():
             flash("The Google Maps API key has odd characters. Copy it again from the Google console.", "error")
             return redirect(url_for("settings_software"))
         import radius
-        old = cfg()["interim_interval"]
+        before = cfg()
+        old = before["interim_interval"]
+        # what changed, for the audit log (a secret is never written: only that it changed)
+        changed = ["%s %s" % (k, "changed") if k in db.SECRET_KEYS else "%s %s -> %s" % (k, before.get(k, "") or "''", v or "''")
+                   for k, v in new.items() if str(before.get(k, "")) != str(v)]
         with get_db().cursor() as cur:
             for k, v in new.items():
                 db.save_setting(cur, k, v)
@@ -378,7 +387,7 @@ def settings_software():
                 cur.execute("SELECT * FROM plans")
                 for plan in cur.fetchall():
                     radius.sync_plan(cur, plan, new["interim_interval"])
-        audit("settings_saved", "software")
+        audit("settings_saved", "software", "; ".join(changed) or "nothing changed")
         commit()
         flash("Settings saved.", "success")
         return redirect(url_for("settings_software"))

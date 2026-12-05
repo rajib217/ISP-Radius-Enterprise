@@ -2664,6 +2664,44 @@ def check_rules(flask_app, ids):
     adm.post("/roles/%s/delete" % _crk, data={"_csrf": "ci"})
     check(not one("SELECT 1 AS x FROM custom_roles WHERE role_key = %s", (_crk,)), "Roles: Delete in the menu removes a custom role")
 
+    # ---- Settings > Software: usage update is 0 (the router's own) or 60+ seconds; a save writes what changed to the
+    #      audit log (a secret only as "changed"); the help texts say what the code does
+    _sw0 = {r["skey"]: r["svalue"] for r in run_q("SELECT skey, svalue FROM settings WHERE skey IN ('interim_interval', "
+                                                    "'gmap_key', 'stale_minutes', 'coa_port')")}
+    _swc = adm.get("/settings/software").get_data(as_text=True)
+
+    def _swform(**kw):
+        import re as _re
+        f = {"_csrf": "ci"}
+        for _n, _v in _re.findall(r'<input id="[^"]*" name="([a-z_]+)"[^>]*value="([^"]*)"', _swc):
+            f[_n] = _v
+        for _n in _re.findall(r'<input type="checkbox" name="([a-z_]+)" checked', _swc):
+            f[_n] = "1"
+        _sel = _re.search(r'name="online_refresh">.*?<option value="(\d+)" selected', _swc)
+        f["online_refresh"] = _sel.group(1) if _sel else "30"
+        _mac = _re.search(r'name="mac_lock_mode" value="([a-z]+)" checked', _swc)
+        f["mac_lock_mode"] = _mac.group(1) if _mac else "off"
+        f.update(kw)
+        return f
+    _old_int = _swform()["interim_interval"]
+    _r30 = adm.post("/settings/software", data=_swform(interim_interval="30"), follow_redirects=True).get_data(as_text=True)
+    _after30 = one("SELECT svalue FROM settings WHERE skey = 'interim_interval'")
+    _new_int = "660" if _old_int != "660" else "720"
+    adm.post("/settings/software", data=_swform(interim_interval=_new_int, gmap_key="CiMapKey123"))
+    _swa = one("SELECT detail FROM audit_log WHERE action = 'settings_saved' AND target = 'software' ORDER BY id DESC LIMIT 1")
+    adm.post("/settings/software", data=_swform(interim_interval="0"))
+    _zero = one("SELECT svalue FROM settings WHERE skey = 'interim_interval'")["svalue"]
+    adm.post("/settings/software", data=_swform(interim_interval=_old_int))
+    for _k, _v in _sw0.items():
+        run("UPDATE settings SET svalue = %s WHERE skey = %s", (_v, _k))
+    _swt = open(os.path.join(ROOT, "panel", "templates", "settings_software.html"), encoding="utf-8").read()
+    check("60 seconds or more. Nothing was saved." in _r30 and (_after30 or {}).get("svalue", _old_int) == _old_int
+          and ("interim_interval %s -> %s" % (_old_int, _new_int)) in (_swa or {}).get("detail", "")
+          and "gmap_key changed" in _swa["detail"] and "CiMapKey123" not in _swa["detail"] and _zero == "0"
+          and "I will build" not in _swt and "3× the update interval" not in _swt and "or 0 to keep each router's own" in _swt,
+          "Settings > Software: usage update below 60 seconds is refused (0 = the router's own is kept); a save logs what "
+          "changed, a secret only as changed; help texts match the code " + repr((_after30, _swa, _zero)))
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]
