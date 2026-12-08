@@ -465,6 +465,30 @@
     });
   })();
 
+  /* Page exports shared by the subscriber list and the .xpanel tables.
+     xSafe: text starting with = + - @ (not a number) gets a leading ' so Excel never runs it as a formula (as core._SafeCsv).
+     Excel: every cell is text (mso-number-format "@"), so 01712... phones and 0012 passwords keep their leading zeros.
+     The file is an HTML table named .xls: Excel may say the format and extension do not match; Yes opens it. */
+  function xSafe(v) { return /^[=+\-@\t\r]/.test(v) && !/^-?[0-9]/.test(v) ? "'" + v : v; }
+  function xSave(name, type, text) {
+    var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: type })); a.download = name; a.click();
+  }
+  function tableExport(b, k, g, base) {
+    g[0] = g[0].map(function (h) { return h.replace(/\s*[\u2191\u2193]$/, ""); });      /* no sort arrow in the headings */
+    if (k === "print" || k === "pdf") return window.print();
+    var o = b.dataset.label || b.textContent; b.dataset.label = o;
+    var flash = function (t) { b.textContent = t; setTimeout(function () { b.textContent = o; }, 1500); };
+    if (k === "copy") {
+      var txt = g.map(function (r) { return r.join("\t"); }).join("\n");
+      try { navigator.clipboard.writeText(txt).then(function () { flash("Copied"); }, function () { flash("Not copied"); }); } catch (e) { flash("Not copied"); }
+      return;
+    }
+    if (k === "csv") return xSave(base + ".csv", "text/csv", "\ufeff" + g.map(function (r) { return r.map(function (v) { return '"' + xSafe(v).replace(/"/g, '""') + '"'; }).join(","); }).join("\r\n"));
+    var esc = function (v) { return v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); };
+    xSave(base + ".xls", "application/vnd.ms-excel", "<html><head><meta charset='utf-8'><style>td{mso-number-format:\"\\@\";}</style></head><body><table>" +
+      g.map(function (r) { return "<tr>" + r.map(function (v) { return "<td>" + esc(xSafe(v)) + "</td>"; }).join("") + "</tr>"; }).join("") + "</table></body></html>");
+  }
+
   /* Subscribers list: toolbar shortcuts, compact view, column picker, page exports */
   (function () {
     var tbl = $("#subsTable"); if (!tbl) return;
@@ -536,18 +560,8 @@
       });
       return rows;
     };
-    var save = function (name, type, text) {
-      var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: type })); a.download = name; a.click();
-    };
     $$("[data-tx]").forEach(function (b) {
-      b.addEventListener("click", function () {
-        var k = b.dataset.tx, g = grid();
-        if (k === "print" || k === "pdf") return window.print();
-        if (k === "copy") { try { navigator.clipboard.writeText(g.map(function (r) { return r.join("\t"); }).join("\n")); var o = b.textContent; b.textContent = "Copied"; setTimeout(function () { b.textContent = o; }, 1200); } catch (e) {} return; }
-        if (k === "csv") return save("subscribers-page.csv", "text/csv", "\ufeff" + g.map(function (r) { return r.map(function (v) { return '"' + v.replace(/"/g, '""') + '"'; }).join(","); }).join("\n"));
-        var esc = function (v) { return v.replace(/&/g, "&amp;").replace(/</g, "&lt;"); };
-        save("subscribers-page.xls", "application/vnd.ms-excel", "<html><meta charset='utf-8'><table>" + g.map(function (r) { return "<tr>" + r.map(function (v) { return "<td>" + esc(v) + "</td>"; }).join("") + "</tr>"; }).join("") + "</table></html>");
-      });
+      b.addEventListener("click", function () { tableExport(b, b.dataset.tx, grid(), "subscribers-page"); });
     });
   })();
 
@@ -561,16 +575,8 @@
         var pick = function (cells) { return cells.filter(function (c, i) { return skip.indexOf(i) < 0; }).map(function (c) { return c.textContent.replace(/\s+/g, " ").trim(); }); };
         return [pick(head)].concat($$("tbody tr", tbl).map(function (r) { return pick($$("td", r)); }));
       };
-      var save = function (name, type, text) { var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: type })); a.download = name; a.click(); };
       $$("[data-xt]", panel).forEach(function (b) {
-        b.addEventListener("click", function () {
-          var k = b.dataset.xt, g = grid();
-          if (k === "print" || k === "pdf") return window.print();
-          if (k === "copy") { try { navigator.clipboard.writeText(g.map(function (r) { return r.join("\t"); }).join("\n")); var o = b.textContent; b.textContent = "Copied"; setTimeout(function () { b.textContent = o; }, 1200); } catch (e) {} return; }
-          if (k === "csv") return save("export.csv", "text/csv", "\ufeff" + g.map(function (r) { return r.map(function (v) { return '"' + v.replace(/"/g, '""') + '"'; }).join(","); }).join("\n"));
-          var esc = function (v) { return v.replace(/&/g, "&amp;").replace(/</g, "&lt;"); };
-          save("export.xls", "application/vnd.ms-excel", "<html><meta charset='utf-8'><table>" + g.map(function (r) { return "<tr>" + r.map(function (v) { return "<td>" + esc(v) + "</td>"; }).join("") + "</tr>"; }).join("") + "</table></html>");
-        });
+        b.addEventListener("click", function () { tableExport(b, b.dataset.xt, grid(), "export"); });
       });
     });
     document.addEventListener("click", function (e) {

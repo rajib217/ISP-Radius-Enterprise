@@ -89,9 +89,9 @@
         </select>
       </form>
       <div class="seg" role="group" aria-label="Export this page">
-        <button type="button" data-tx="print">Print</button><button type="button" data-tx="copy">Copy</button>
-        <button type="button" data-tx="pdf">PDF</button><button type="button" data-tx="excel">Excel</button>
-        <button type="button" data-tx="csv">CSV</button>
+        <button type="button" data-tx="print" title="Print the {{ rows|length }} rows on this page">Print</button><button type="button" data-tx="copy" title="Copy the {{ rows|length }} rows on this page">Copy</button>
+        <button type="button" data-tx="pdf" title="Opens Print: choose Save as PDF there">PDF</button><button type="button" data-tx="excel" title="The {{ rows|length }} rows on this page (Export above has every customer)">Excel</button>
+        <button type="button" data-tx="csv" title="The {{ rows|length }} rows on this page (Export above has every customer)">CSV</button>
         <span class="viewmenu"><button type="button" id="viewBtn" aria-haspopup="true">View &#9662;</button>
           <div class="viewpop hide" id="viewPop">
             {% for key, name in (('password', 'Password'), ('plan', 'Packages'), ('mac', 'IP / MAC'), ('seller', 'Salesperson'), ('balance', 'Balance'), ('due', 'Due'), ('area', 'Area'), ('phone', 'Phone')) %}
@@ -116,12 +116,12 @@
       <thead><tr>
         {{ th('id', 'ID') }}
         <th class="sel"><input type="checkbox" data-check-all aria-label="Select all on this page"></th>
-        <th>Actions</th>
+        <th class="act-h">Actions</th>
         {{ th('username', 'Profile') }}
         <th>Profile Status</th><th>C.Status</th>
         {{ th('expiry', 'Expiration') }}
         <th data-c="password">Password</th>
-        {{ th('plan', 'Packages') }}
+        {{ th('plan', 'Packages', '', 'plan') }}
         <th data-c="mac">IP / MAC</th>
         <th data-c="seller">Salesperson</th><th data-c="balance">Balance</th><th data-c="due">Due</th>
         {{ th('area', 'Area', '', 'area') }}<th data-c="phone">Phone</th>

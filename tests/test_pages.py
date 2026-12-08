@@ -2702,6 +2702,19 @@ def check_rules(flask_app, ids):
           "Settings > Software: usage update below 60 seconds is refused (0 = the router's own is kept); a save logs what "
           "changed, a secret only as changed; help texts match the code " + repr((_after30, _swa, _zero)))
 
+    # ---- Subscribers page exports: the Packages heading hides with its column, Excel keeps text (leading zeros) and
+    #      never runs a formula, no sort arrow in the headings, Copy says when it failed, Actions are not printed
+    _sp = adm.get("/subscribers?per=25").get_data(as_text=True)
+    _js = open(os.path.join(ROOT, "panel", "static", "js", "app.js"), encoding="utf-8").read()
+    _css = open(os.path.join(ROOT, "panel", "static", "css", "app.css"), encoding="utf-8").read()
+    check(re.search(r'<th class=""? data-c="plan"><a[^>]*>Packages', _sp) is not None and '<th class="act-h">Actions</th>' in _sp
+          and 'title="Opens Print: choose Save as PDF there"' in _sp
+          and _js.count("tableExport(b, b.dataset.") == 2 and "mso-number-format" in _js and "function xSafe" in _js
+          and "esc(xSafe(v))" in _js and "xSafe(v).replace" in _js and "Not copied" in _js and "\\u2191\\u2193" in _js
+          and ".tbl.subs th.act-h" in _css,
+          "Subscribers page exports: Packages heading hides with its column, Excel keeps leading zeros and defuses "
+          "formulas, no sort arrows, Copy reports failure, Actions not printed")
+
     # ---- Pick on map: the customer form and profile carry the free OpenStreetMap picker (the saved pin shown), and the
     #      "lat, lng" it writes is what the location box saves
     _lm_sid = one("SELECT id FROM subscribers WHERE username = 'uttara.shop'")["id"]

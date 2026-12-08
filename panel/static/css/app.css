@@ -3445,3 +3445,6 @@ img, video, iframe { max-width: 100%; }
 .role-dd .dd-menu .i { width: 14px; height: 14px; color: var(--muted); }
 .role-dd .dd-menu .danger-text .i { color: inherit; }
 .role-dd .dd-menu button:disabled { color: var(--muted); opacity: .55; cursor: not-allowed; background: none; }
+
+/* Subscriber list on paper: no Actions icons or tick boxes */
+@media print { .tbl.subs .sel, .tbl.subs .act, .tbl.subs th.act-h { display: none !important; } }
