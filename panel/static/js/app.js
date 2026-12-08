@@ -551,7 +551,8 @@
     }
     var grid = function () {
       var head = $$("thead th", tbl), keep = [];
-      head.forEach(function (h, i) { if (i > 2 && !h.classList.contains("col-off")) keep.push(i); });
+      /* the columns on screen, plus Phone always: it is hidden on screen by default, but a file needs the mobile number */
+      head.forEach(function (h, i) { if (i > 2 && (!h.classList.contains("col-off") || h.dataset.c === "phone")) keep.push(i); });
       keep.unshift(0);
       var rows = [keep.map(function (i) { return head[i].textContent.trim(); })];
       $$("tbody tr", tbl).forEach(function (r) {

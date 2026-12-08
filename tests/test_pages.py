@@ -2711,7 +2711,7 @@ def check_rules(flask_app, ids):
           and 'title="Opens Print: choose Save as PDF there"' in _sp
           and _js.count("tableExport(b, b.dataset.") == 2 and "mso-number-format" in _js and "function xSafe" in _js
           and "esc(xSafe(v))" in _js and "xSafe(v).replace" in _js and "Not copied" in _js and "\\u2191\\u2193" in _js
-          and ".tbl.subs th.act-h" in _css,
+          and ".tbl.subs th.act-h" in _css and '|| h.dataset.c === "phone"' in _js and '<th data-c="phone">Phone</th>' in _sp,
           "Subscribers page exports: Packages heading hides with its column, Excel keeps leading zeros and defuses "
           "formulas, no sort arrows, Copy reports failure, Actions not printed")
 
