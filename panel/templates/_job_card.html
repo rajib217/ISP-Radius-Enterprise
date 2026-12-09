@@ -20,7 +20,7 @@
   </div>
   {% if t.sid %}
   <div class="job-who">
-    <a href="{{ url_for('subscriber_view', sid=t.sid) }}"><b>{{ t.sub_name or t.username }}</b></a> <span class="mono muted">{{ t.sid|subid }}</span>
+    <a href="{{ url_for('subscriber_view', sid=t.sid) }}"><b>{{ t.sub_name or t.username }}</b></a> <span class="mono sid muted">{{ t.sid|subid }}</span>
     {% if t.sub_address or t.sub_area %}<div class="muted">{{ icon('pin') }} {{ t.sub_address }}{% if t.sub_area %}{{ ', ' if t.sub_address }}{{ t.sub_area }}{% endif %}</div>{% endif %}
   </div>
   {% endif %}

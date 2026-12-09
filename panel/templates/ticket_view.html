@@ -45,7 +45,7 @@
   </div>
   <div class="stack">
     <section class="panel"><div class="panel-head"><h2>Customer</h2></div><div class="panel-body">
-      {% if t.sid %}<a href="{{ url_for('subscriber_view', sid=t.sid) }}"><b>{{ t.sub_name or t.username }}</b></a><div class="mono muted">{{ t.sid|subid }} · {{ t.username }}</div>
+      {% if t.sid %}<a href="{{ url_for('subscriber_view', sid=t.sid) }}"><b>{{ t.sub_name or t.username }}</b></a><div class="mono sid muted">{{ t.sid|subid }} · {{ t.username }}</div>
         {% if t.sub_phone %}<div><a href="tel:{{ t.sub_phone }}">{{ t.sub_phone }}</a></div>{% endif %}{% if t.sub_address or t.sub_area %}<div class="muted">{{ t.sub_address }}{% if t.sub_area %}{{ ', ' if t.sub_address }}{{ t.sub_area }}{% endif %}</div>{% endif %}
       {% elif t.kind == 'seller' %}<span class="muted">Request from the reseller <b>{{ t.seller }}</b>.</span>
       {% else %}<span class="muted">General ticket, no customer.</span>{% endif %}</div></section>

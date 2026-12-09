@@ -3448,3 +3448,10 @@ img, video, iframe { max-width: 100%; }
 
 /* Subscriber list on paper: no Actions icons or tick boxes */
 @media print { .tbl.subs .sel, .tbl.subs .act, .tbl.subs th.act-h { display: none !important; } }
+
+/* Subscriber ID (RN4008): the UI font, not mono. The mono zero has a dot inside, and small and grey it read as 8 */
+.tbl.subs td.sub-id { font-family: var(--font-ui); font-size: 13px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums lining-nums; letter-spacing: .02em; }
+
+/* Subscriber ID everywhere else (profile chip, job card, ticket report, customer portal): the same clear UI font.
+   .sid comes after .mono, so it keeps .mono's size and spacing and only changes the letters. */
+.sid { font-family: var(--font-ui); font-weight: 500; font-variant-numeric: tabular-nums lining-nums; letter-spacing: .02em; }

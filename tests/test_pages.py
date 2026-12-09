@@ -2711,7 +2711,13 @@ def check_rules(flask_app, ids):
           and 'title="Opens Print: choose Save as PDF there"' in _sp
           and _js.count("tableExport(b, b.dataset.") == 2 and "mso-number-format" in _js and "function xSafe" in _js
           and "esc(xSafe(v))" in _js and "xSafe(v).replace" in _js and "Not copied" in _js and "\\u2191\\u2193" in _js
-          and ".tbl.subs th.act-h" in _css and '|| h.dataset.c === "phone"' in _js and '<th data-c="phone">Phone</th>' in _sp,
+          and ".tbl.subs th.act-h" in _css and '|| h.dataset.c === "phone"' in _js and '<th data-c="phone">Phone</th>' in _sp
+          and '<td class="sub-id nowrap"' in _sp and '<td class="muted mono" data-card="hide">' not in _sp
+          and re.search(r"\.tbl\.subs td\.sub-id \{ font-family: var\(--font-ui\)", _css) is not None
+          and _css.rfind(".sid { font-family: var(--font-ui)") > _css.rfind(".mono, code, kbd")
+          and all(re.search(r'class="[^"]*\bmono\b(?![^"]*\bsid\b)[^"]*"[^>]*>\{\{ [^}]*\|subid', open(os.path.join(ROOT, "panel", "templates", _f), encoding="utf-8").read()) is None
+                  for _f in os.listdir(os.path.join(ROOT, "panel", "templates")) if _f.endswith(".html"))
+          and ".mono.sid { font-family: inherit" in open(os.path.join(ROOT, "panel", "templates", "expired_notice.html"), encoding="utf-8").read(),
           "Subscribers page exports: Packages heading hides with its column, Excel keeps leading zeros and defuses "
           "formulas, no sort arrows, Copy reports failure, Actions not printed")
 
@@ -3640,7 +3646,7 @@ def check_rules(flask_app, ids):
           and _r5.get("status") == "renewed" and abs((_rbal1 - _rbal0) - (5000 - _cost)) < 0.01
           and _res_page == 403 and 'href="/settings/bkash-sms"' in _bs_html
           and one("SELECT username FROM sms_payments WHERE trx_id = 'CIBK000001'")["username"] == _a["username"]
-          and ('Subscriber ID</dt><dd class="mono">RN%02d<' % ids["portal_sub"]) in _portal_html
+          and ('Subscriber ID</dt><dd class="mono sid">RN%02d<' % ids["portal_sub"]) in _portal_html
           and all(k in _portal_html for k in ('class="ph-hero', 'class="ph-ring', 'data-copy-text="RN%02d"' % ids["portal_sub"],
                                                ">Connection<", ">My package<", ">Billing<", ">My account<", "Next bill",
                                                "Customer since", 'data-tab="account"', "data-lr-down", "data-pp-photo")),
