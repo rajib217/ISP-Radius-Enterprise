@@ -46,9 +46,6 @@
       <button class="btn icon burger" data-nav-toggle aria-label="Open menu" title="Open menu">{{ icon('menu') }}</button>
       <button type="button" class="btn icon side-toggle" data-side-toggle aria-label="Collapse or expand the menu" title="Collapse / expand menu ( [ )">{{ icon('chevrons-left') }}</button>
       <span class="topbar-title">{{ self.title() }}</span>
-      {% if can('subscribers') %}<form class="search topbar-search" method="get" action="{{ url_for('subscribers') }}" role="search">
-        {{ icon('search') }}<input type="search" name="q" data-global-search placeholder="Search username, phone, IP…" aria-label="Search subscribers" autocomplete="off">
-      </form>{% endif %}
       <span class="grow"></span>
       {% if me.role in ('reseller', 'subreseller', 'retailer') %}{% set bal = me.balance|float %}
       <a class="bal-box{{ ' low' if bal <= 0 }}" href="{{ url_for('add_balance') }}" title="Your balance · Add Balance">

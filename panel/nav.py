@@ -140,6 +140,8 @@ STRUCTURE = [
         _i("Bulk jobs", "bulk_jobs", ["bulk_jobs"]),
         _i("Payment gateway", "pgw_log", ["pgw_log"], fn="log.pgw", office=True),
         _i("Messages", "messages", none_of=["channel"], module=("sms", "email")),
+        # the office bKash number's SMS (with its balance): administrators only, like Settings > bKash SMS
+        _i("Modem SMS log", "gsm_log", admin=True),
     ]),
     _g("notes", "Notes", "note", endpoint="notes", module="notes"),
     _g("notices", "Notices", "alert", endpoint="notices", module="notices", match=["notices", "notice_save", "notice_delete"]),

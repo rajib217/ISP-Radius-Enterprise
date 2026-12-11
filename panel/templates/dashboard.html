@@ -204,17 +204,38 @@
   </section>
   {% endif %}
 
-  {% if server %}
-  <section class="panel c-12" id="dash-server">
-    <div class="panel-head"><h2>This server</h2>{% if server.uptime %}<span class="aside">Up {{ server.uptime|dur }}</span>{% endif %}<button type="button" class="panel-toggle" data-panel-toggle="dash-server" data-label="This server" aria-expanded="true" aria-controls="dash-server" aria-label="Collapse This server">{{ icon('chevron-down') }}</button></div>
-    <ul class="list bars">
-      {% if server.load %}{% set pct = (100 * server.load[0] / server.cpus)|round|int %}
-      <li><span class="grow"><b>CPU load</b><small>{{ '%.2f'|format(server.load[0]) }} on {{ server.cpus }} core{{ '' if server.cpus == 1 else 's' }}</small></span><span class="meter {{ 'bad' if pct > 90 else ('warn' if pct > 70) }}"><i style="width: {{ [pct, 100]|min }}%"></i></span><b>{{ pct }}%</b></li>{% endif %}
-      {% if server.mem_total %}{% set pct = (100 * server.mem_used / server.mem_total)|round|int %}
-      <li><span class="grow"><b>Memory</b><small>{{ server.mem_used|bytes }} of {{ server.mem_total|bytes }}</small></span><span class="meter {{ 'bad' if pct > 92 else ('warn' if pct > 80) }}"><i style="width: {{ pct }}%"></i></span><b>{{ pct }}%</b></li>{% endif %}
-      {% if server.disk_total %}{% set pct = (100 * server.disk_used / server.disk_total)|round|int %}
-      <li><span class="grow"><b>Disk</b><small>{{ server.disk_used|bytes }} of {{ server.disk_total|bytes }}</small></span><span class="meter {{ 'bad' if pct > 90 else ('warn' if pct > 75) }}"><i style="width: {{ pct }}%"></i></span><b>{{ pct }}%</b></li>{% endif %}
-    </ul>
+  {% if server and me.role == 'admin' %}
+  {# Live: app.js polls /api/server every 5 seconds while this tab is visible and the panel is open; the last 5 minutes
+     stay in the browser only. The first numbers come from the page, CPU % from the second answer (about 1 s later). #}
+  {% set cores = server.cpus or 1 %}
+  {% set mem_pct = (100 * server.mem_used / server.mem_total)|round|int if server.mem_total else 0 %}
+  {% set disk_pct = (100 * server.disk_used / server.disk_total)|round|int if server.disk_total else 0 %}
+  {% set load_pct = (100 * server.load[0] / cores)|round|int if server.load else 0 %}
+  <section class="panel c-12 srv-live" id="dash-server" data-srv-live="{{ url_for('api_server') }}" data-cores="{{ cores }}">
+    <div class="panel-head"><h2>This server</h2>
+      <span class="aside">{% if server.uptime %}Up <span data-srv="uptime">{{ server.uptime|dur }}</span> · {% endif %}every 5 seconds · last 5 minutes</span>
+      <span class="badge ok live srv-state" data-srv-state>Live</span>
+      <button type="button" class="panel-toggle" data-panel-toggle="dash-server" data-label="This server" aria-expanded="true" aria-controls="dash-server" aria-label="Collapse This server">{{ icon('chevron-down') }}</button></div>
+    <div class="srv-tiles">
+      <div class="srv-tile"><span class="srv-k"><i class="srv-sw cpu" aria-hidden="true"></i>CPU</span>
+        <b class="srv-v" data-srv="cpu">—</b>
+        <span class="meter" data-srv-meter="cpu"><i style="width: 0%"></i></span>
+        <small>{{ cores }} core{{ '' if cores == 1 else 's' }} · peak <span data-srv="cpu-peak">—</span></small></div>
+      <div class="srv-tile"><span class="srv-k"><i class="srv-sw mem" aria-hidden="true"></i>Memory</span>
+        <b class="srv-v" data-srv="mem">{{ mem_pct }}%</b>
+        <span class="meter {{ 'bad' if mem_pct > 92 else ('warn' if mem_pct > 80) }}" data-srv-meter="mem"><i style="width: {{ [mem_pct, 100]|min }}%"></i></span>
+        <small data-srv="mem-of">{{ server.mem_used|bytes }} of {{ server.mem_total|bytes }}</small></div>
+      <div class="srv-tile"><span class="srv-k">Disk</span>
+        <b class="srv-v" data-srv="disk">{{ disk_pct }}%</b>
+        <span class="meter {{ 'bad' if disk_pct > 90 else ('warn' if disk_pct > 75) }}" data-srv-meter="disk"><i style="width: {{ [disk_pct, 100]|min }}%"></i></span>
+        <small data-srv="disk-of">{{ server.disk_used|bytes }} of {{ server.disk_total|bytes }}</small></div>
+      <div class="srv-tile"><span class="srv-k">Load · 1 min</span>
+        <b class="srv-v" data-srv="load">{{ '%.2f'|format(server.load[0]) if server.load else '—' }}</b>
+        <span class="meter {{ 'bad' if load_pct > 90 else ('warn' if load_pct > 70) }}" data-srv-meter="load"><i style="width: {{ [load_pct, 100]|min }}%"></i></span>
+        <small data-srv="load-more">{% if server.load %}5m {{ '%.2f'|format(server.load[1]) }} · 15m {{ '%.2f'|format(server.load[2]) }}{% endif %}</small></div>
+    </div>
+    <div class="srv-legend" aria-hidden="true"><span><i class="srv-sw cpu"></i>CPU %</span><span><i class="srv-sw mem"></i>Memory %</span></div>
+    <div class="srv-chart" data-srv-chart role="img" aria-label="CPU and memory of this server, last 5 minutes"><div class="chart-empty"><div>Collecting the first samples…</div></div></div>
   </section>
   {% endif %}
 </div>

@@ -92,20 +92,10 @@
     <ul class="muted" style="margin:0;padding-left:18px;display:grid;gap:4px;font-size:13px">
       <li>Put the SIM of the bKash number in the modem and plug it in. SIM800C works on <b>2G (GSM) only</b>: it needs your operator's 2G network where the server is.</li>
       <li>Give the modem its antenna, and a good USB port or a powered hub: when sending to the network it draws up to 2 A for a moment, and a weak port makes it restart.</li>
-      <li>bKash's other SMS (such as the login code for the bKash app) also arrive here: see <b>SMS on the modem</b> below.</li>
+      <li>Every SMS the modem reads (bKash's other SMS too, such as the login code for the bKash app) is in <b>Logs &gt; Modem SMS log</b>, kept {{ gsm_keep_days }} days.</li>
     </ul>
   </div>
 </section>
-
-{% if inbox %}
-<section class="panel" style="margin-top:16px">
-  <div class="panel-head"><h2>SMS on the modem</h2><span class="aside">Last 20 · kept {{ gsm_keep_days }} days · <a href="{{ url_for('gsm_log') }}">Full log with filters</a></span></div>
-  <div class="tbl-wrap"><table class="tbl">
-    <thead><tr><th>Received</th><th>From</th><th>Message</th><th>Result</th></tr></thead>
-    <tbody>{% for m in inbox %}<tr><td class="nowrap">{{ m.received_at|dt }}</td><td class="mono">{{ m.sender }}</td><td style="white-space:pre-wrap">{{ m.text }}</td><td>{{ m.result }}</td></tr>{% endfor %}</tbody>
-  </table></div>
-</section>
-{% endif %}
 
 <section class="panel" style="margin-top:16px">
   <div class="panel-body row-gap" style="justify-content:space-between;align-items:center">

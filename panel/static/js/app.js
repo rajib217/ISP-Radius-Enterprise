@@ -693,6 +693,131 @@
     setInterval(function () { if (!document.hidden && (current === "1h" || current === "24h")) load(current); }, 300000);
   });
 
+  /* Home > This server (administrators): live CPU / memory / disk / load every 5 seconds, and a chart of the last
+     5 minutes kept in the browser only. CPU % is the difference of two /proc/stat answers. Paused while the tab is hidden
+     or the panel is collapsed. Straight lines, and a gap where samples are missing: the chart never invents values. */
+  (function () {
+    var box = $("[data-srv-live]"); if (!box) return;
+    var url = box.dataset.srvLive, host = $("[data-srv-chart]", box), state = $("[data-srv-state]", box);
+    var WINDOW = 300000, GAP = 15000, EVERY = 5000, pts = [], prev = null, timer = null, hoverX = null, answers = 0;
+    var NS = "http://www.w3.org/2000/svg", W = 0, H = 210, pl = 40, pr = 64, pt = 12, pb = 26;
+    var bytes = function (v) {
+      var u = ["B", "KB", "MB", "GB", "TB"], i = 0; v = +v || 0;
+      while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+      return i ? v.toFixed(1) + " " + u[i] : Math.floor(v) + " B";
+    };
+    var set = function (k, v) { $$('[data-srv="' + k + '"]', box).forEach(function (e) { e.textContent = v; }); };
+    var meter = function (k, pct, warn, bad) {
+      var m = $('[data-srv-meter="' + k + '"]', box); if (!m) return;
+      m.classList.toggle("warn", pct > warn && pct <= bad); m.classList.toggle("bad", pct > bad);
+      $("i", m).style.width = Math.max(0, Math.min(pct, 100)) + "%";
+    };
+    var setState = function (word, cls) { if (state) { state.textContent = word; state.className = "badge srv-state " + cls; } };
+    var hhmmss = function (t) { var d = new Date(t); return [d.getHours(), d.getMinutes(), d.getSeconds()].map(function (n) { return (n < 10 ? "0" : "") + n; }).join(":"); };
+    var cv = function (n) { return getComputedStyle(box).getPropertyValue(n).trim(); };
+
+    function apply(d) {
+      var now = Date.now(), cpu = null, mem = null;
+      answers++;
+      if (d.cpu_total !== undefined && prev && d.cpu_total > prev.total) {
+        cpu = Math.max(0, Math.min(100, 100 * (1 - (d.cpu_idle - prev.idle) / (d.cpu_total - prev.total))));
+      }
+      if (d.cpu_total !== undefined) prev = { total: d.cpu_total, idle: d.cpu_idle };
+      if (d.mem_total) {
+        mem = 100 * d.mem_used / d.mem_total;
+        set("mem", Math.round(mem) + "%"); set("mem-of", bytes(d.mem_used) + " of " + bytes(d.mem_total)); meter("mem", mem, 80, 92);
+      }
+      if (d.disk_total) {
+        var disk = 100 * d.disk_used / d.disk_total;
+        set("disk", Math.round(disk) + "%"); set("disk-of", bytes(d.disk_used) + " of " + bytes(d.disk_total)); meter("disk", disk, 75, 90);
+      }
+      if (d.load) {
+        set("load", d.load[0].toFixed(2)); set("load-more", "5m " + d.load[1].toFixed(2) + " · 15m " + d.load[2].toFixed(2));
+        meter("load", 100 * d.load[0] / (d.cpus || +box.dataset.cores || 1), 70, 90);
+      }
+      if (cpu !== null) { set("cpu", Math.round(cpu) + "%"); meter("cpu", cpu, 70, 90); }
+      if (cpu !== null || mem !== null) pts.push({ t: now, cpu: cpu, mem: mem });
+      pts = pts.filter(function (p) { return now - p.t <= WINDOW; });
+      var peak = pts.reduce(function (m, p) { return p.cpu !== null && p.cpu > m ? p.cpu : m; }, -1);
+      set("cpu-peak", peak < 0 ? "—" : Math.round(peak) + "%");
+      host.setAttribute("aria-label", "CPU and memory of this server, last 5 minutes. Now: CPU " + (cpu === null ? "not measured yet" : Math.round(cpu) + "%") +
+        ", memory " + (mem === null ? "unknown" : Math.round(mem) + "%") + (peak < 0 ? "" : ", CPU peak " + Math.round(peak) + "%") + ".");
+      draw();
+    }
+
+    function draw() {
+      if (pts.length < 2 || !host.clientWidth) return;
+      W = Math.max(host.clientWidth, 320);
+      var end = pts[pts.length - 1].t, start = end - WINDOW, iw = W - pl - pr, ih = H - pt - pb;
+      var X = function (t) { return pl + iw * (t - start) / WINDOW; }, Y = function (v) { return pt + ih * (1 - v / 100); };
+      var s = document.createElementNS(NS, "svg"); s.setAttribute("viewBox", "0 0 " + W + " " + H); s.setAttribute("height", H);
+      var mk = function (tag, a, p) { var e = document.createElementNS(NS, tag); for (var k in a) e.setAttribute(k, a[k]); (p || s).appendChild(e); return e; };
+      for (var v = 0; v <= 100; v += 25) {
+        mk("line", { x1: pl, x2: W - pr, y1: Y(v), y2: Y(v), stroke: "currentColor", "stroke-opacity": v ? ".08" : ".2" });
+        mk("text", { x: pl - 6, y: Y(v) + 4, "text-anchor": "end", "font-size": 11, fill: "currentColor", "fill-opacity": ".6" }).textContent = v + "%";
+      }
+      for (var k = 0; k <= 5; k++) {
+        var tt = start + WINDOW * k / 5;
+        mk("text", { x: X(tt), y: H - 6, "text-anchor": k === 0 ? "start" : (k === 5 ? "end" : "middle"), "font-size": 11, fill: "currentColor", "fill-opacity": ".6" }).textContent = hhmmss(tt);
+      }
+      var series = [["cpu", "CPU", cv("--accent")], ["mem", "Memory", cv("--online")]], ends = [];
+      series.forEach(function (sr) {
+        var seg = [], last = null;
+        var flush = function () { if (seg.length > 1) mk("path", { d: "M" + seg.join(" L"), fill: "none", stroke: sr[2], "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }); else if (seg.length === 1) { var xy = seg[0].split(","); mk("circle", { cx: xy[0], cy: xy[1], r: 2, fill: sr[2] }); } seg = []; };
+        pts.forEach(function (p) {
+          if (p[sr[0]] === null) { flush(); last = null; return; }
+          if (last && p.t - last.t > GAP) flush();           // a missed sample: a gap, not a made-up line
+          seg.push(X(p.t).toFixed(1) + "," + Y(p[sr[0]]).toFixed(1)); last = p;
+        });
+        flush();
+        var lp = pts.slice().reverse().filter(function (p) { return p[sr[0]] !== null; })[0];
+        if (lp) ends.push({ y: Y(lp[sr[0]]), label: sr[1] + " " + Math.round(lp[sr[0]]) + "%", color: sr[2], x: X(lp.t) });
+      });
+      if (ends.length === 2 && Math.abs(ends[0].y - ends[1].y) < 14) {   // direct labels never sit on top of each other
+        var hi = ends[0].y < ends[1].y ? ends[0] : ends[1], lo = hi === ends[0] ? ends[1] : ends[0], mid = (hi.y + lo.y) / 2;
+        hi.ly = mid - 7; lo.ly = mid + 7;
+      }
+      ends.forEach(function (e) {
+        mk("circle", { cx: e.x, cy: e.y, r: 4, fill: e.color, stroke: cv("--surface") || "#fff", "stroke-width": 2 });
+        mk("text", { x: W - pr + 8, y: (e.ly || e.y) + 4, "font-size": 11, "font-weight": 600, fill: "currentColor" }).textContent = e.label;
+      });
+      var cross = mk("line", { y1: pt, y2: pt + ih, stroke: "currentColor", "stroke-opacity": ".35", "stroke-dasharray": "3 3", visibility: "hidden" });
+      var tip = $(".srv-tip", host) || document.createElement("div"); tip.className = "srv-tip chart-tip";
+      host.innerHTML = ""; host.appendChild(s); host.appendChild(tip);
+      var show = function (clientX) {
+        var bb = s.getBoundingClientRect(), x = (clientX - bb.left) * W / bb.width;
+        if (x < pl || x > W - pr) { hide(); return; }
+        var t = start + (x - pl) / iw * WINDOW, best = null;
+        pts.forEach(function (p) { if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p; });
+        if (!best) return;
+        hoverX = clientX;
+        cross.setAttribute("x1", X(best.t)); cross.setAttribute("x2", X(best.t)); cross.setAttribute("visibility", "visible");
+        var f = function (v) { return v === null ? "—" : Math.round(v) + "%"; };
+        tip.innerHTML = "<b>" + hhmmss(best.t) + "</b><br>CPU " + f(best.cpu) + "<br>Memory " + f(best.mem);
+        tip.style.display = "block";
+        tip.style.left = Math.min(X(best.t) * bb.width / W + 12, bb.width - 130) + "px"; tip.style.top = "8px";
+      };
+      var hide = function () { hoverX = null; cross.setAttribute("visibility", "hidden"); tip.style.display = "none"; };
+      s.addEventListener("pointermove", function (e) { show(e.clientX); });
+      s.addEventListener("pointerleave", hide);
+      if (hoverX !== null) show(hoverX);              // keep the tooltip where the pointer is across redraws
+    }
+
+    function next(ms) { clearTimeout(timer); timer = setTimeout(tick, ms); }
+    function tick() {
+      if (document.hidden || box.classList.contains("collapsed")) { setState("Paused", "mute"); return next(EVERY); }
+      fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) { if (d) { setState("Live", "ok live"); apply(d); } else setState("Offline", "bad"); })
+        .catch(function () { setState("Offline", "bad"); })
+        .then(function () { next(answers === 1 ? 1000 : EVERY); });    // the second answer comes after 1 s: CPU % at once
+    }
+    document.addEventListener("visibilitychange", function () { if (!document.hidden) next(0); });
+    window.addEventListener("resize", function () { draw(); });
+    document.addEventListener("themechange", function () { draw(); });
+    tick();
+  })();
+
   /* dashboard: collapsible panels, remembered per panel (like the sidebar toggle) */
   $$("[data-panel-toggle]").forEach(function (btn) {
     var key = btn.dataset.panelToggle, sec = btn.closest("section.panel");
@@ -778,7 +903,8 @@
     var t = e.target, typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
     if (e.key === "Escape") { document.body.classList.remove("nav-open"); return; }
     if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === "/") { var s = $("[data-global-search]"); if (s) { e.preventDefault(); s.focus(); } }
+    /* "/" jumps to the page's own search box (the top-bar search is gone, Dec 2026) */
+    if (e.key === "/") { var s = $(".main input[type=search]"); if (s) { e.preventDefault(); s.focus(); } }
     else if (e.key === "[") { var b = $("[data-side-toggle]"); if (b) b.click(); }
   });
   /* filter dialogs (Payments, Cashflow): a second list that follows the first (data-follows="name of the first"),

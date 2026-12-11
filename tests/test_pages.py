@@ -2706,6 +2706,51 @@ def check_rules(flask_app, ids):
     #      never runs a formula, no sort arrow in the headings, Copy says when it failed, Actions are not printed
     _sp = adm.get("/subscribers?per=25").get_data(as_text=True)
     _js = open(os.path.join(ROOT, "panel", "static", "js", "app.js"), encoding="utf-8").read()
+    _home = adm.get("/").get_data(as_text=True)
+    check("data-global-search" not in _home and "topbar-search" not in _home and "Search username, phone, IP" not in _home
+          and "data-global-search" not in _js and 'id="subq"' in _sp,
+          "the top-bar search box is gone (the owner's call, Dec 2026); the subscriber list keeps its own search")
+    # ---- Home > This server: live tiles + 5-minute chart for administrators; /api/server reads /proc, never the database
+    _sv = adm.get("/api/server")
+    _svj = _sv.get_json() or {}
+    _sv_staff = client(ids["staff"]).get("/api/server").status_code
+    _sv_res = client(ids["reseller"]).get("/api/server").status_code
+    _home_staff = client(ids["staff"]).get("/").get_data(as_text=True)
+    # the /proc reading itself, with sample files (CI may run where /proc does not exist)
+    import io as _io_sv, builtins as _bi_sv
+    _app_mod = sys.modules[flask_app.import_name]
+    _fake_proc = {"/proc/stat": "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 1 2 3\n",
+                  "/proc/meminfo": "MemTotal:        4000000 kB\nMemFree:          200000 kB\nMemAvailable:     500000 kB\n",
+                  "/proc/uptime": "3600.5 100.0\n"}
+    _app_mod.open = lambda p, *a, **k: _io_sv.StringIO(_fake_proc[p]) if p in _fake_proc else _bi_sv.open(p, *a, **k)
+    try:
+        _svf = adm.get("/api/server").get_json() or {}
+    finally:
+        del _app_mod.open
+    check(_svf.get("cpu_total") == 1000 and _svf.get("cpu_idle") == 850 and _svf.get("mem_total") == 4000000 * 1024
+          and _svf.get("mem_used") == 3500000 * 1024 and _svf.get("uptime") == 3600,
+          "/api/server reads /proc/stat (total, idle + iowait), /proc/meminfo (used = total - available) and uptime " + repr(_svf))
+
+    def _readable(path):                  # some CI sandboxes hide /proc/stat and /proc/meminfo: then the keys are left out
+        try:
+            with open(path) as _fh:
+                return bool(_fh.readline())
+        except OSError:
+            return False
+    check(_sv.status_code == 200
+          and (isinstance(_svj.get("cpu_total"), int) and isinstance(_svj.get("cpu_idle"), int) if _readable("/proc/stat") else "cpu_total" not in _svj)
+          and (_svj.get("mem_total", 0) > 0 if _readable("/proc/meminfo") else "mem_total" not in _svj)
+          and len(_svj.get("load") or []) == 3 and _svj.get("disk_total", 0) > 0
+          and _sv_staff == 403 and _sv_res == 403
+          and 'data-srv-live="/api/server"' in _home and 'data-srv="cpu"' in _home and 'data-srv="disk"' in _home
+          and 'data-srv="load"' in _home and "every 5 seconds · last 5 minutes" in _home
+          and "data-srv-live" not in _home_staff
+          and "p.t - last.t > GAP" in _js and "answers === 1 ? 1000 : EVERY" in _js and 'box.classList.contains("collapsed")' in _js
+          and "document.hidden" in _js,
+          "Home > This server: live CPU / memory / disk / load tiles and a 5-minute chart for administrators only, paused "
+          "when hidden or collapsed, a gap (not a made-up line) for missed samples " + repr((_sv.status_code, _sv_staff, _sv_res, sorted(_svj), [k for k in ('data-srv-live="/api/server"', 'data-srv="cpu"',
+            'data-srv="disk"', 'data-srv="load"', "every 5 seconds · last 5 minutes") if k not in _home],
+            "data-srv-live" in _home_staff, [k for k in ("p.t - last.t > GAP", "answers === 1 ? 1000 : EVERY") if k not in _js])))
     _css = open(os.path.join(ROOT, "panel", "static", "css", "app.css"), encoding="utf-8").read()
     check(re.search(r'<th class=""? data-c="plan"><a[^>]*>Packages', _sp) is not None and '<th class="act-h">Actions</th>' in _sp
           and 'title="Opens Print: choose Save as PDF there"' in _sp
@@ -3754,6 +3799,7 @@ def check_rules(flask_app, ids):
     _st1 = dict(_svc.state)
     _G.write_state(_st1)
     _gpage = adm.get("/settings/bkash-sms").get_data(as_text=True)
+    _glog = adm.get("/logs/modem-sms").get_data(as_text=True)          # the SMS themselves are under Logs now
     _rc_file = adm.post("/settings/bkash-sms/modem/reconnect", data={"_csrf": "ci"})
     _reconn = os.path.exists(_G.RECONNECT_FILE)
     _svc.tick()
@@ -3773,8 +3819,8 @@ def check_rules(flask_app, ids):
           and len(_inbox) == 2 and {r["text"]: r["result"] for r in _inbox}.get(_long) == "renewed"
           and {r["text"]: r["result"] for r in _inbox}.get("আপনার বিকাশ কোড 123456", "").startswith("ignored")
           and _st1["connected"] and _st1["sms_read"] == 2 and _st1["operator"] == "CI Mobile"
-          and "Connected" in _gpage and "CI Mobile" in _gpage and "SIM800C" in _gpage and "SMS on the modem" in _gpage
-          and "আপনার বিকাশ কোড" in _gpage and "Modem" in _gpage
+          and "Connected" in _gpage and "CI Mobile" in _gpage and "SIM800C" in _gpage and "SMS on the modem" not in _gpage
+          and "আপনার বিকাশ কোড" not in _gpage and "আপনার বিকাশ কোড" in _glog and "Logs &gt; Modem SMS log" in _gpage
           and _rc_file.status_code == 302 and _reconn and _reopened and _rs_rc == 403
           and _off_wait == _gd.IDLE and not _svc.state["connected"],
           "GSM modem service: books a bKash SMS that came in two parts, keeps every SMS for the admin, deletes them from the "
@@ -3784,14 +3830,17 @@ def check_rules(flask_app, ids):
     run("INSERT INTO gsm_inbox (sender, text, result, received_at) VALUES "
         "('bKash', 'CI log new. TrxID CILOG0001 at today', 'renewed', NOW()), "
         "('bKash', 'CI log old. TrxID CILOG0002 at 100 days', 'ignored: not a bKash received-payment SMS', NOW() - INTERVAL 100 DAY)")
-    _lg_all = adm.get("/settings/bkash-sms/modem-log").get_data(as_text=True)
-    _lg_trx = adm.get("/settings/bkash-sms/modem-log?q=cilog0001").get_data(as_text=True)
-    _lg_old = adm.get("/settings/bkash-sms/modem-log?from=%s&q=CI+log" % (date.today() - timedelta(days=120)).isoformat()).get_data(as_text=True)
-    _lg_ign = adm.get("/settings/bkash-sms/modem-log?from=%s&result=ignored&q=CI+log" % (date.today() - timedelta(days=120)).isoformat()).get_data(as_text=True)
-    _lg_res = client(ids["reseller"]).get("/settings/bkash-sms/modem-log").status_code
-    run("UPDATE settings SET svalue = '1' WHERE skey = 'gsm_on'")          # the last-20 box shows while the modem is on
+    _lg_all = adm.get("/logs/modem-sms").get_data(as_text=True)
+    _lg_trx = adm.get("/logs/modem-sms?q=cilog0001").get_data(as_text=True)
+    _lg_old = adm.get("/logs/modem-sms?from=%s&q=CI+log" % (date.today() - timedelta(days=120)).isoformat()).get_data(as_text=True)
+    _lg_ign = adm.get("/logs/modem-sms?from=%s&result=ignored&q=CI+log" % (date.today() - timedelta(days=120)).isoformat()).get_data(as_text=True)
+    _lg_res = client(ids["reseller"]).get("/logs/modem-sms").status_code
+    _lg_redir = adm.get("/settings/bkash-sms/modem-log?q=CILOG0001")          # the first address still works
+    _lg_menu_adm = _re2.search(r'href="/logs/modem-sms"[^>]*>[^<]*Modem SMS log', _lg_all) is not None
+    _lg_menu_stf = "/logs/modem-sms" in client(ids["staff"]).get("/").get_data(as_text=True)
+    _lg_staff = client(ids["staff"]).get("/logs/modem-sms").status_code
+    _pa = _bks.parse("You have received payment Tk 1,500.00 . Ref Ayat. Fee Tk 0.00. Balance Tk 30,485.00. TrxID DLB0OSUBRK at 11/12/2026 17:45")
     _lg_set = adm.get("/settings/bkash-sms").get_data(as_text=True)
-    run("UPDATE settings SET svalue = '0' WHERE skey = 'gsm_on'")
     run("DELETE FROM gsm_inbox WHERE text LIKE 'CI log %%'")
     _gsrc = open(os.path.join(ROOT, "panel", "gsmd.py"), encoding="utf-8").read()
     import gsmlib as _gl
@@ -3800,9 +3849,13 @@ def check_rules(flask_app, ids):
           and "CILOG0001" in _lg_trx and "CILOG0002" not in _lg_trx
           and "CILOG0001" in _lg_old and "CILOG0002" in _lg_old
           and "CILOG0002" in _lg_ign and "CILOG0001" not in _lg_ign
-          and _lg_res == 403 and "kept 180 days" in _lg_set and 'href="/settings/bkash-sms/modem-log"' in _lg_set,
-          "Modem SMS log: kept 180 days; filters by date (last 30 days by default), Trx ID / text and result; office only "
-          + repr(_lg_res))
+          and _lg_res == 403 and "kept 180 days" in _lg_set and "SMS on the modem" not in _lg_set and "CILOG0001" not in _lg_set
+          and _lg_redir.status_code == 302 and "/logs/modem-sms?q=CILOG0001" in _lg_redir.headers.get("Location", "")
+          and _lg_menu_adm and not _lg_menu_stf and _lg_staff in (302, 403)
+          and _pa and _pa["amount"] == 1500.0 and _pa["ref"] == "Ayat" and _pa["trx"] == "DLB0OSUBRK" and _pa["payer"] == "",
+          "Modem SMS log: under Logs in the sidebar (administrators only), kept 180 days; filters by date (last 30 days by "
+          "default), Trx ID / text and result; the old Settings address redirects; 'Tk 1,500.00 . Ref' (space before the "
+          "full stop) is read " + repr((_lg_res, _lg_staff, _lg_menu_adm, _lg_menu_stf, _pa)))
     # ---- the USB GSM modem as the SMS gateway: encoding, the service sends the outbox, the HTTP sender leaves it alone
     def _as_deliver(pdu):
         b = bytes.fromhex(pdu)

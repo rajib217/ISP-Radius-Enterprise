@@ -1,11 +1,13 @@
-{% extends "settings_base.html" %}
+{% extends "base.html" %}
 {% from "_macros.html" import icon, pager %}
 {% block title %}Modem SMS log{% endblock %}
-{% block ssub %}Every SMS the USB GSM modem read, kept {{ keep_days }} days. Search by Trx ID, sender or any word of the SMS.{% endblock %}
-{% block sbody %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Modem SMS log</h1>
+    <p class="sub">Every SMS the USB GSM modem read, kept {{ keep_days }} days · {{ f['from']|d }} to {{ f['to']|d }}</p></div>
+  <div class="actions"><a class="btn" href="{{ url_for('settings_bksms') }}">{{ icon('sliders') }}bKash SMS settings</a></div>
+</div>
 <section class="panel gsm-log">
-  <div class="panel-head"><h2>Modem SMS log</h2>
-    <span class="aside"><a href="{{ url_for('settings_bksms') }}">{{ icon('chevrons-left') }}bKash SMS settings</a></span></div>
   <form class="filters panel-body" method="get">
     <div class="search">{{ icon('search') }}<input type="search" name="q" value="{{ f.q }}" placeholder="Trx ID, sender or text" aria-label="Search"></div>
     <select name="result" aria-label="Result"><option value="">All results</option>

@@ -38,8 +38,9 @@ FROM_KEYS = ("from", "sender", "address", "phone", "number", "originatingaddress
 
 # Send Money:        "You have received Tk 500.00 from 01712345678. Ref RN4014. Fee Tk 0.00. ... TrxID ..."
 # Merchant/Payment:  "You have received payment of Tk 10.00. Ref RN4014. Fee Tk 0.00. ... TrxID ..." (no payer number)
-RX_PAID = re.compile(r"received(?:\s+payment)?(?:\s+of)?\s+Tk\.?\s*([\d,]+(?:\.\d{1,2})?)(?:\s+from\s+([0-9Xx*+\-]{6,20}))?\.?"
-                     r"(?:\s+Ref\.?\s*(.*?))?\.?\s+Fee\s+Tk", re.I | re.S)
+# bKash sometimes puts a space before the full stop: "Tk 1,500.00 . Ref Ayat. Fee Tk 0.00."
+RX_PAID = re.compile(r"received(?:\s+payment)?(?:\s+of)?\s+Tk\.?\s*([\d,]+(?:\.\d{1,2})?)(?:\s+from\s+([0-9Xx*+\-]{6,20}))?\s*\.?"
+                     r"(?:\s+Ref\.?\s*(.*?))?\s*\.?\s+Fee\s+Tk", re.I | re.S)
 RX_TRX = re.compile(r"\bTrxID\s*:?\s*([A-Z0-9]{6,20})\b", re.I)
 RX_AT = re.compile(r"\bat\s+(\d{1,2}/\d{1,2}/\d{4})\s+(\d{1,2}:\d{2})")
 RX_FROM_LINE = re.compile(r"^\s*From\s*:\s*(\S+)", re.I | re.M)
@@ -328,10 +329,10 @@ def settings_bksms():
     import gsmlib
     gsm = gsmlib.read_state()
     gsm["bars"] = gsmlib.bars(gsm.get("signal"))
-    inbox = q("SELECT * FROM gsm_inbox ORDER BY id DESC LIMIT 20") if s.get("gsm_on") == "1" or gsm.get("sms_read") else []
+    # the SMS the modem read are in Logs > Modem SMS log (gsm_log), not on this page
     return render_template("settings_bksms.html", s=s, tab="bksms", counts=counts, hook=hook,
                            states=STATES, senders=s.get("bksms_senders", DEFAULT_SENDERS) if "bksms_senders" in s
-                           else DEFAULT_SENDERS, gsm=gsm, ports=gsmlib.candidate_ports(), bauds=gsmlib.BAUDS, inbox=inbox, gsm_keep_days=gsmlib.KEEP_DAYS,
+                           else DEFAULT_SENDERS, gsm=gsm, ports=gsmlib.candidate_ports(), bauds=gsmlib.BAUDS, gsm_keep_days=gsmlib.KEEP_DAYS,
                            gsm_port=s.get("gsm_port") or "auto", gsm_baud=int(s.get("gsm_baud") or 115200))
 
 
@@ -345,8 +346,16 @@ LOG_SQL = {"booked": "result IN ('renewed', 'balance')", "renewed": "result = 'r
 
 @route("/settings/bkash-sms/modem-log")
 @admin_required
+def gsm_log_old():
+    """Where the log first was (Settings > bKash SMS): it lives under Logs now."""
+    return redirect(url_for("gsm_log", **request.args))
+
+
+@route("/logs/modem-sms")
+@admin_required
 def gsm_log():
-    """Every SMS the USB GSM modem read (kept gsmlib.KEEP_DAYS days): by date, Trx ID / text / sender and result."""
+    """Logs > Modem SMS log: every SMS the USB GSM modem read (kept gsmlib.KEEP_DAYS days), by date, Trx ID / text /
+    sender and result. Administrators only: it holds the office bKash number's SMS and balance."""
     from datetime import time as _t, timedelta
     import gsmlib
     start, end = core.date_range(29)
@@ -369,8 +378,7 @@ def gsm_log():
         t = RX_TRX.search(r["text"] or "")
         r["trx"] = t.group(1).upper() if t else ""
     keep = {k: v for k, v in request.args.items() if k != "page"}
-    return render_template("gsm_log.html", rows=rows, pg=pg, f=f, keep=keep, kinds=LOG_KINDS, keep_days=gsmlib.KEEP_DAYS,
-                           tab="bksms")
+    return render_template("gsm_log.html", rows=rows, pg=pg, f=f, keep=keep, kinds=LOG_KINDS, keep_days=gsmlib.KEEP_DAYS)
 
 
 RX_PORT = re.compile(r"/dev/[A-Za-z0-9._/:+-]{1,120}")

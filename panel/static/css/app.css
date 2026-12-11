@@ -1491,14 +1491,12 @@ dialog.modal.drawer .modal-body { align-content: start; }
 /* ---- topbar: 56px at every size ---- */
 .topbar { height: var(--topbar-h); padding: 0 20px; gap: 12px; }
 .topbar-title { font-family: var(--font-display); font-weight: 600; font-size: var(--text-lg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 28vw; }
-.topbar-search { flex: 1; max-width: 460px; }
-.topbar-search input { height: 36px; }
 .live-pill { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border-radius: 99px; background: var(--online-soft); color: var(--online-text); font-size: var(--text-sm); font-weight: 500; white-space: nowrap; }
 .live-pill b { font-variant-numeric: tabular-nums; }
 .who-chip { display: inline-flex; align-items: center; gap: 8px; color: var(--text); font-weight: 500; white-space: nowrap; }
 .who-chip:hover { text-decoration: none; }
 .who-chip .av { width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: var(--on-accent, #fff); display: grid; place-items: center; font-weight: 600; flex: none; }
-@media (max-width: 767px) { .topbar-title, .live-word, .who-chip-name { display: none; } .topbar-search { max-width: none; } }
+@media (max-width: 767px) { .topbar-title, .live-word, .who-chip-name { display: none; } }
 
 /* ---- sidebar rail: collapsed (side-off) or tablet width ---- */
 html.side-off .app { grid-template-columns: var(--side-w-rail) minmax(0, 1fr); }
@@ -1587,7 +1585,7 @@ html.side-off .side-foot .who { justify-content: center; }
 html.side-off .side-toggle .i { transform: rotate(180deg); }
 @media (max-width: 1023px) { .side-toggle { display: none; } }
 
-@media print { .bottom-nav, .live-pill, .topbar-search, .topbar-theme, .who-chip { display: none !important; } }
+@media print { .bottom-nav, .live-pill, .topbar-theme, .who-chip { display: none !important; } }
 
 /* ---- UI/UX quick wins: confirm dialog, busy buttons, login ---- */
 dialog.modal.confirm-dlg { width: min(420px, calc(100vw - 24px)); }
@@ -3459,3 +3457,24 @@ img, video, iframe { max-width: 100%; }
 /* Settings > bKash SMS > Modem SMS log */
 .gsm-log .filters { padding-bottom: 0; }
 .gsm-log .gsm-text { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 260px; }
+
+/* Home > This server: live tiles and the 5-minute chart (app.js, /api/server) */
+.srv-live .panel-head { gap: 10px; }
+.srv-live .srv-state { margin-left: auto; }
+.srv-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 16px 20px 6px; }
+.srv-tile { background: var(--surface-2); border: 1px solid var(--rule); border-radius: var(--r-lg, 12px); padding: 14px 16px; display: grid; gap: 8px; min-width: 0; }
+.srv-k { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; font-weight: 500; }
+.srv-v { font-family: var(--font-display); font-size: 28px; line-height: 1.1; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.srv-tile small { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srv-tile .meter { height: 8px; }
+.srv-tile .meter i { transition: width .4s; }
+.srv-sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.srv-sw.cpu { background: var(--accent); }
+.srv-sw.mem { background: var(--online); }
+.srv-legend { display: flex; gap: 18px; padding: 8px 20px 0; color: var(--muted); font-size: 12.5px; }
+.srv-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.srv-chart { position: relative; padding: 4px 12px 14px; color: var(--ink, var(--text)); min-height: 210px; }
+.srv-chart svg { display: block; width: 100%; }
+.srv-chart .srv-tip { display: none; position: absolute; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.5; box-shadow: 0 4px 14px rgba(0,0,0,.15); pointer-events: none; white-space: nowrap; }
+@media (max-width: 1000px) { .srv-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .srv-tiles { grid-template-columns: 1fr; } .srv-v { font-size: 24px; } }

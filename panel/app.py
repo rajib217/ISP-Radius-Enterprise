@@ -685,6 +685,24 @@ def api_live():
     return jsonify(online=online, rejects_hour=bad, time=datetime.now().strftime("%H:%M:%S"))
 
 
+@app.route("/api/server")
+def api_server():
+    """Home > This server, every 5 seconds (administrators only). Read from /proc, never the database. CPU comes as the
+    raw /proc/stat counters: the browser takes the difference between two answers, so nothing here waits or sleeps."""
+    if not g.get("me") or g.me["role"] != "admin":
+        abort(403)
+    info = server_info()
+    try:
+        with open("/proc/stat") as fh:
+            v = [int(x) for x in fh.readline().split()[1:9]]
+        info["cpu_total"], info["cpu_idle"] = sum(v), v[3] + v[4]          # idle + iowait
+    except (OSError, ValueError, IndexError):
+        pass
+    if "load" in info:
+        info["load"] = [round(x, 2) for x in info["load"]]
+    return jsonify(info)
+
+
 @app.route("/api/traffic")
 def api_traffic():
     """Bandwidth chart data for the dashboard's 1H / 24H / 7D / 30D buttons."""
