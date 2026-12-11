@@ -3650,7 +3650,7 @@ def check_rules(flask_app, ids):
     # registered mobile with no Reference, a masked number with other words
     _ign = [_sms(("You have received payment Tk 30.00 from %s. Ref %s. Fee Tk 0.00. Balance Tk 1.00. TrxID CIIGN0000%d at "
                   "22/11/2026 12:01") % (_b["phone"], ref, n)).get_json().get("status")
-            for n, ref in enumerate((str(_b["id"]), _b["username"], "Someone Else", "RN-%02d" % _b["id"]))]
+            for n, ref in enumerate((str(_b["id"]), _b["username"], "Someone Else", "arabi %d" % _b["id"]))]
     _ign.append(_sms("You have received Tk 30.00 from %s. Fee Tk 0.00. Balance Tk 1.00. TrxID CIIGN00009 at 22/11/2026 12:02"
                      % _b["phone"]).get_json().get("status"))
     _ign_kept = one("SELECT COUNT(*) AS c FROM sms_payments WHERE trx_id LIKE 'CIIGN%%'")["c"]
@@ -3680,6 +3680,34 @@ def check_rules(flask_app, ids):
           and _rm_noref.get("status") == "ignored" and not one("SELECT id FROM sms_payments WHERE trx_id = 'CIBKM00002'"),
           "bKash Merchant / Payment SMS (received payment of Tk 10.00, no payer number) is booked from the Reference "
           + repr((_pm, _rm, _rowm, _rm_noref)))
+    # the prefix mistyped (RM2757 for RN2757): waits under Needs a match with that customer filled in; one click books it
+    _near_cases = {r: [n for _w, n in _bks.near_codes(r, "RN")] for r in
+                   ("RM2757", "rm 2757", "NR2757", "RN-2757", "RN.2757", "EN2757", "RN2757", "rn 2757", "Rs 500", "Tk 500",
+                    "arabi 4354", "Ayat", "2757", "RNN2757", "M2757", "XY2757")}
+    _bal_t0 = float(one("SELECT balance FROM subscribers WHERE id = %s", (_b["id"],))["balance"])
+    _rt = _sms("You have received payment of Tk 15.00. Ref RM%02d. Fee Tk 0.00. Balance Tk 1.00. TrxID CIBKT00001 at 11/12/2026 19:24"
+               % _b["id"]).get_json()
+    _rowt = one("SELECT * FROM sms_payments WHERE trx_id = 'CIBKT00001'")
+    _bal_t1 = float(one("SELECT balance FROM subscribers WHERE id = %s", (_b["id"],))["balance"])
+    _ut_html = adm.get("/bkash-sms-payments?status=unmatched&q=CIBKT00001").get_data(as_text=True)
+    _rt_none = _sms("You have received payment of Tk 15.00. Ref RM999998. Fee Tk 0.00. Balance Tk 1.00. TrxID CIBKT00002 at "
+                    "11/12/2026 19:25").get_json()
+    _rowt2 = one("SELECT * FROM sms_payments WHERE trx_id = 'CIBKT00002'")
+    _apt = adm.post("/settings/bkash-sms/%d/apply" % (_rowt or {}).get("id", 0), data={"_csrf": "ci", "username": _b["username"]})
+    _bal_t2 = float(one("SELECT balance FROM subscribers WHERE id = %s", (_b["id"],))["balance"])
+    check(_near_cases["RM2757"] == [2757] and _near_cases["rm 2757"] == [2757] and _near_cases["NR2757"] == [2757]
+          and _near_cases["RN-2757"] == [2757] and _near_cases["RN.2757"] == [2757] and _near_cases["EN2757"] == [2757]
+          and all(_near_cases[k] == [] for k in ("RN2757", "rn 2757", "Rs 500", "Tk 500", "arabi 4354", "Ayat", "2757", "RNN2757",
+                                                 "M2757", "XY2757"))
+          and _rt.get("status") == "unmatched" and _rowt and _rowt["subscriber_id"] == _b["id"]
+          and ("looks like RN%02d" % _b["id"]) in (_rowt["message"] or "") and abs(_bal_t1 - _bal_t0) < 0.01
+          and ('value="%s"' % _b["username"]) in _ut_html and "Book for this customer" in _ut_html
+          and _rt_none.get("status") == "unmatched" and _rowt2 and _rowt2["subscriber_id"] is None and "no customer has that ID" in _rowt2["message"]
+          and _apt.status_code == 302 and abs(_bal_t2 - _bal_t0 - 15) < 0.01
+          and one("SELECT status FROM sms_payments WHERE trx_id = 'CIBKT00001'")["status"] == "balance",
+          "bKash SMS: a mistyped ID (RM / NR / EN / RN- for RN) waits under Needs a match with the customer filled in, is never "
+          "booked by itself, and one click books it; Rs / Tk amounts and plain words are not taken for IDs "
+          + repr((_near_cases, _rt, (_rowt or {}).get("message"), _rt_none)))
     # a reseller's customer: the reseller is credited with the money and pays their own package cost from it
     _rsub = one("SELECT s.* FROM subscribers s JOIN user_plans up ON up.plan_id = s.plan_id AND up.user_id = %s "
                 "WHERE s.created_by = %s AND s.status = 'active' ORDER BY s.id LIMIT 1", (ids["reseller"], _res_name))

@@ -12,6 +12,8 @@ not seen before (each TrxID is used once). The customer is found only from the R
 subscriber ID with the prefix (Settings > Subscriber > Subscriber ID Prefix): RN01, rn01, RN 01, rn 01, Rn01 or Rn 01.
   * such an ID of an existing customer: booked at once
   * written that way but wrong (no customer has that ID, or two different IDs): waits under Needs a match
+  * the prefix mistyped (RM2757, NR2757, RN-2757 for RN2757; near_codes): waits under Needs a match with that customer
+    filled in, so the office checks and books it with one click; never booked by itself (the owner's call, Dec 2026)
   * anything else (only digits, a username, a phone number, other words, no Reference): ignored and not kept at all.
     Those customers phone the office, which books the payment by hand (the owner's rule, Nov 2026).
 With no prefix set, the older rules apply: plain ID, username or mobile in the Reference, else the payer's mobile (a
@@ -93,6 +95,31 @@ def _by_phone(phone):
     return (rows[0] if len(rows) == 1 else None), masked
 
 
+RX_NEAR = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{1,8})([\s\-._#:/]{0,3})(\d{1,9})(?!\d)")
+NEAR_SKIP = {"RS", "TK", "TAKA", "NO", "ID"}           # "Rs 500", "Tk 500": money, not a mistyped ID
+
+
+def near_codes(ref, prefix=None):
+    """[(as written, subscriber id)] for an ID with the prefix mistyped in a bKash reference: one letter wrong (RM2757,
+    EN2757), two letters swapped (NR2757), or an odd separator (RN-2757, RN.2757, RN#2757). Only a suggestion: such a
+    payment waits under Needs a match with this customer filled in, and the office books it with one click. Exact IDs
+    (core.ref_sub_codes) are not listed here."""
+    prefix = (prefix if prefix is not None else (cfg().get("sub_id_prefix") or "")).strip().upper()
+    if not prefix or not prefix.isalpha() or not ref:
+        return []
+    out = []
+    for m in RX_NEAR.finditer(ref):
+        letters, sep, num = m.group(1).upper(), m.group(2), m.group(3)
+        if len(letters) != len(prefix) or letters in NEAR_SKIP:
+            continue
+        diff = [i for i in range(len(prefix)) if letters[i] != prefix[i]]
+        swapped = len(diff) == 2 and diff[1] == diff[0] + 1 and letters[diff[0]] == prefix[diff[1]] and letters[diff[1]] == prefix[diff[0]]
+        odd_sep = not diff and sep not in ("", " ")
+        if len(diff) == 1 or swapped or odd_sep:
+            out.append((m.group(0), int(num)))
+    return out
+
+
 def find(p):
     """(subscriber, how, sure) for a parsed SMS; sure=False is only a suggestion. (None, why, False) when none."""
     ref = p["ref"]
@@ -100,6 +127,17 @@ def find(p):
         codes = core.ref_sub_codes(ref)
         if len(codes) > 1:
             return None, "Reference has more than one subscriber ID (%s)" % ", ".join(core.sub_code(c) for c in codes), False
+        if not codes:                                         # RM2757 for RN2757: a suggestion, never booked by itself
+            near = near_codes(ref)
+            ids = list(dict.fromkeys(n for _w, n in near))
+            if len(ids) == 1:
+                sub = q("SELECT * FROM subscribers WHERE id = %s", (ids[0],), one=True)
+                if sub:
+                    return sub, ("Reference %s looks like %s (a typing mistake?): check it is this customer, then book"
+                                 % (near[0][0], core.sub_code(ids[0]))), False
+                return None, "Reference %s looks like %s, but no customer has that ID" % (near[0][0], core.sub_code(ids[0])), False
+            if len(ids) > 1:
+                return None, "Reference has more than one ID-like code (%s)" % ", ".join(w for w, _n in near), False
         sub = q("SELECT * FROM subscribers WHERE id = %s", (codes[0],), one=True) if codes else None
         if sub:
             return sub, "Reference is the subscriber ID", True
@@ -259,8 +297,9 @@ def ingest(text, sender, source):
     p = parse(text)
     if not p:
         return {"ok": True, "status": "ignored", "why": "not a bKash received-payment SMS"}
-    if (s.get("sub_id_prefix") or "").strip() and not core.ref_sub_codes(p["ref"]):
-        # no RN01-style ID in the Reference: not ours to book, kept nowhere (the customer phones the office)
+    if (s.get("sub_id_prefix") or "").strip() and not core.ref_sub_codes(p["ref"]) and not near_codes(p["ref"]):
+        # no RN01-style ID in the Reference: not ours to book, kept nowhere (the customer phones the office).
+        # A mistyped one (RM2757) goes on: it waits under Needs a match with the customer filled in (find).
         return {"ok": True, "status": "ignored", "why": "no subscriber ID in the Reference", "trx": p["trx"]}
     with get_db().cursor() as cur:
         cur.execute("INSERT IGNORE INTO sms_payments (trx_id, amount, payer, ref, sms_text, paid_at, status, source) "
