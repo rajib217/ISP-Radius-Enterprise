@@ -99,7 +99,7 @@
 
 {% if inbox %}
 <section class="panel" style="margin-top:16px">
-  <div class="panel-head"><h2>SMS on the modem</h2><span class="aside">Last 20, kept 7 days</span></div>
+  <div class="panel-head"><h2>SMS on the modem</h2><span class="aside">Last 20 · kept {{ gsm_keep_days }} days · <a href="{{ url_for('gsm_log') }}">Full log with filters</a></span></div>
   <div class="tbl-wrap"><table class="tbl">
     <thead><tr><th>Received</th><th>From</th><th>Message</th><th>Result</th></tr></thead>
     <tbody>{% for m in inbox %}<tr><td class="nowrap">{{ m.received_at|dt }}</td><td class="mono">{{ m.sender }}</td><td style="white-space:pre-wrap">{{ m.text }}</td><td>{{ m.result }}</td></tr>{% endfor %}</tbody>

@@ -17,6 +17,7 @@ STATE_FILE = os.path.join(core.DATA_DIR, "gsm_state.json")
 RECONNECT_FILE = os.path.join(core.DATA_DIR, "gsm_reconnect")
 BAUDS = (9600, 19200, 38400, 57600, 115200)
 STALE = 60                 # seconds: an older state file means the service is not running
+KEEP_DAYS = 180            # SMS read from the modem stay in gsm_inbox this long (Settings > bKash SMS > SMS log)
 
 # --------------------------------------------------------------------------------------------- GSM 03.38 alphabet
 GSM7 = ("@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞ\x1bÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?"

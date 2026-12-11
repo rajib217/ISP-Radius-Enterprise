@@ -36,7 +36,9 @@ DEFAULT_SENDERS = "bKash"
 TEXT_KEYS = ("text", "message", "msg", "body", "content", "sms", "smstext", "sms_text", "messagebody")
 FROM_KEYS = ("from", "sender", "address", "phone", "number", "originatingaddress", "from_number", "msisdn")
 
-RX_PAID = re.compile(r"received(?:\s+payment)?\s+Tk\.?\s*([\d,]+(?:\.\d{1,2})?)\s+from\s+([0-9Xx*+\-]{6,20})\.?"
+# Send Money:        "You have received Tk 500.00 from 01712345678. Ref RN4014. Fee Tk 0.00. ... TrxID ..."
+# Merchant/Payment:  "You have received payment of Tk 10.00. Ref RN4014. Fee Tk 0.00. ... TrxID ..." (no payer number)
+RX_PAID = re.compile(r"received(?:\s+payment)?(?:\s+of)?\s+Tk\.?\s*([\d,]+(?:\.\d{1,2})?)(?:\s+from\s+([0-9Xx*+\-]{6,20}))?\.?"
                      r"(?:\s+Ref\.?\s*(.*?))?\.?\s+Fee\s+Tk", re.I | re.S)
 RX_TRX = re.compile(r"\bTrxID\s*:?\s*([A-Z0-9]{6,20})\b", re.I)
 RX_AT = re.compile(r"\bat\s+(\d{1,2}/\d{1,2}/\d{4})\s+(\d{1,2}:\d{2})")
@@ -66,7 +68,7 @@ def parse(text):
         except ValueError:
             paid_at = None
     ref = re.sub(r"\s+", " ", (m.group(3) or "")).strip(" .")
-    return {"amount": amount, "payer": m.group(2).strip(".-"), "ref": ref[:64], "trx": t.group(1).upper(),
+    return {"amount": amount, "payer": (m.group(2) or "").strip(".-"), "ref": ref[:64], "trx": t.group(1).upper(),
             "paid_at": paid_at}
 
 
@@ -280,7 +282,7 @@ def ingest(text, sender, source):
     if not sure:
         core.x("UPDATE sms_payments SET status = 'unmatched', message = %s, subscriber_id = %s WHERE id = %s",
                (how[:255], sub["id"] if sub else None, new_id))
-        audit("bkash_sms_unmatched", p["trx"], "%.2f from %s, Ref %s: %s" % (p["amount"], p["payer"], p["ref"], how),
+        audit("bkash_sms_unmatched", p["trx"], "%.2f from %s, Ref %s: %s" % (p["amount"], p["payer"] or "a merchant payment", p["ref"], how),
               who="bkash-sms")
         commit()
         return {"ok": True, "status": "unmatched", "trx": p["trx"]}
@@ -329,8 +331,46 @@ def settings_bksms():
     inbox = q("SELECT * FROM gsm_inbox ORDER BY id DESC LIMIT 20") if s.get("gsm_on") == "1" or gsm.get("sms_read") else []
     return render_template("settings_bksms.html", s=s, tab="bksms", counts=counts, hook=hook,
                            states=STATES, senders=s.get("bksms_senders", DEFAULT_SENDERS) if "bksms_senders" in s
-                           else DEFAULT_SENDERS, gsm=gsm, ports=gsmlib.candidate_ports(), bauds=gsmlib.BAUDS, inbox=inbox,
+                           else DEFAULT_SENDERS, gsm=gsm, ports=gsmlib.candidate_ports(), bauds=gsmlib.BAUDS, inbox=inbox, gsm_keep_days=gsmlib.KEEP_DAYS,
                            gsm_port=s.get("gsm_port") or "auto", gsm_baud=int(s.get("gsm_baud") or 115200))
+
+
+# --------------------------------------------------------------------------------------------- SMS log of the modem
+LOG_KINDS = (("booked", "Booked (renewed or balance)"), ("renewed", "Renewed"), ("balance", "Added to balance"),
+             ("unmatched", "Needs a match"), ("duplicate", "Duplicate"), ("ignored", "Ignored"), ("error", "Error"))
+LOG_SQL = {"booked": "result IN ('renewed', 'balance')", "renewed": "result = 'renewed'", "balance": "result = 'balance'",
+           "unmatched": "result = 'unmatched'", "duplicate": "result = 'duplicate'", "ignored": "result LIKE 'ignored%%'",
+           "error": "result LIKE 'error%%'"}
+
+
+@route("/settings/bkash-sms/modem-log")
+@admin_required
+def gsm_log():
+    """Every SMS the USB GSM modem read (kept gsmlib.KEEP_DAYS days): by date, Trx ID / text / sender and result."""
+    from datetime import time as _t, timedelta
+    import gsmlib
+    start, end = core.date_range(29)
+    a = request.args
+    f = {"from": start, "to": end, "q": (a.get("q") or "").strip()[:64],
+         "result": a.get("result") if a.get("result") in LOG_SQL else ""}
+    w = " WHERE received_at >= %s AND received_at < %s"
+    args = [datetime.combine(start, _t.min), datetime.combine(end + timedelta(days=1), _t.min)]
+    if f["result"]:
+        w += " AND " + LOG_SQL[f["result"]]
+    if f["q"]:
+        like = "%" + f["q"].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        w += " AND (text LIKE %s OR sender LIKE %s OR result LIKE %s)"
+        args += [like] * 3
+    total = q("SELECT COUNT(*) AS c FROM gsm_inbox" + w, args, one=True)["c"]
+    pg = core.pager(total)
+    rows = q("SELECT * FROM gsm_inbox" + w + " ORDER BY received_at DESC, id DESC LIMIT %s OFFSET %s",
+             args + [pg["per"], pg["offset"]]) if total else []
+    for r in rows:
+        t = RX_TRX.search(r["text"] or "")
+        r["trx"] = t.group(1).upper() if t else ""
+    keep = {k: v for k, v in request.args.items() if k != "page"}
+    return render_template("gsm_log.html", rows=rows, pg=pg, f=f, keep=keep, kinds=LOG_KINDS, keep_days=gsmlib.KEEP_DAYS,
+                           tab="bksms")
 
 
 RX_PORT = re.compile(r"/dev/[A-Za-z0-9._/:+-]{1,120}")

@@ -1,0 +1,38 @@
+{% extends "settings_base.html" %}
+{% from "_macros.html" import icon, pager %}
+{% block title %}Modem SMS log{% endblock %}
+{% block ssub %}Every SMS the USB GSM modem read, kept {{ keep_days }} days. Search by Trx ID, sender or any word of the SMS.{% endblock %}
+{% block sbody %}
+<section class="panel gsm-log">
+  <div class="panel-head"><h2>Modem SMS log</h2>
+    <span class="aside"><a href="{{ url_for('settings_bksms') }}">{{ icon('chevrons-left') }}bKash SMS settings</a></span></div>
+  <form class="filters panel-body" method="get">
+    <div class="search">{{ icon('search') }}<input type="search" name="q" value="{{ f.q }}" placeholder="Trx ID, sender or text" aria-label="Search"></div>
+    <select name="result" aria-label="Result"><option value="">All results</option>
+      {% for k, label in kinds %}<option value="{{ k }}" {{ 'selected' if f.result == k }}>{{ label }}</option>{% endfor %}</select>
+    <input type="date" name="from" value="{{ f['from'].isoformat() }}" aria-label="From">
+    <input type="date" name="to" value="{{ f['to'].isoformat() }}" aria-label="To">
+    <select name="per" aria-label="Rows per page">{% for n in (25, 50, 100, 200) %}<option {{ 'selected' if pg.per == n }}>{{ n }}</option>{% endfor %}</select>
+    <button class="btn" type="submit">{{ icon('filter') }}Filter</button>
+  </form>
+
+  {% if rows %}
+  <div class="listbar"><span class="muted">Showing {{ pg.first }} to {{ pg.last }} of {{ '{:,}'.format(pg.total) }} SMS · {{ f['from']|d }} to {{ f['to']|d }}</span>{{ pager(pg, keep, 'gsm_log') }}</div>
+  <div class="tbl-wrap"><table class="tbl">
+    <thead><tr><th>Received</th><th>From</th><th>Trx ID</th><th>Message</th><th>Result</th></tr></thead>
+    <tbody>{% for m in rows %}
+      {% set res = m.result or '' %}
+      <tr>
+        <td class="nowrap" data-card="key">{{ m.received_at|dt }}</td>
+        <td class="mono" data-card="key">{{ m.sender or '—' }}</td>
+        <td data-card="title">{% if m.trx %}<span class="led-chip mono">{{ m.trx }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td class="gsm-text">{{ m.text }}</td>
+        <td data-card="key"><span class="badge {{ 'ok' if res in ('renewed', 'balance') else 'warn' if res == 'unmatched' else 'bad' if res.startswith('error') else 'mute' }}">{{ res or '—' }}</span></td>
+      </tr>{% endfor %}</tbody>
+  </table></div>
+  <div class="listbar"><span class="muted">Showing {{ pg.first }} to {{ pg.last }} of {{ '{:,}'.format(pg.total) }} SMS</span>{{ pager(pg, keep, 'gsm_log') }}</div>
+  {% else %}
+  <div class="empty"><h3>No SMS</h3><p>Nothing matches these filters between {{ f['from']|d }} and {{ f['to']|d }}. Try a longer date range (up to {{ keep_days }} days back).</p></div>
+  {% endif %}
+</section>
+{% endblock %}

@@ -66,7 +66,7 @@ class Service:
                 traceback.print_exc()
             core.x("UPDATE gsm_inbox SET result = %s WHERE id = %s", (word[:64], iid))
             if time.time() - self.last_prune > 3600:
-                core.x("DELETE FROM gsm_inbox WHERE received_at < NOW() - INTERVAL 7 DAY")
+                core.x("DELETE FROM gsm_inbox WHERE received_at < NOW() - INTERVAL %s DAY", (gsmlib.KEEP_DAYS,))
                 self.last_prune = time.time()
             core.commit()
         return word

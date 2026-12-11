@@ -3620,6 +3620,21 @@ def check_rules(flask_app, ids):
     _ap = adm.post("/settings/bkash-sms/%d/apply" % _row4["id"], data={"_csrf": "ci", "username": _b["username"]})
     _ap2 = adm.post("/settings/bkash-sms/%d/apply" % _row4["id"], data={"_csrf": "ci", "username": _b["username"]})
     _b3 = one("SELECT balance FROM subscribers WHERE id = %s", (_b["id"],))
+    # a bKash Merchant / Payment account SMS ("received payment of Tk", no payer number) is read the same way, from the Reference
+    _pm = _bks.parse("You have received payment of Tk 10.00. Ref RN4014. Fee Tk 0.00. Balance Tk 35,095.00. TrxID DLB1OUGKFV "
+                     "at 11/12/2026 18:08")
+    _rm = _sms("You have received payment of Tk 10.00. Ref RN%02d. Fee Tk 0.00. Balance Tk 35,095.00. TrxID CIBKM00001 at "
+               "11/12/2026 18:08" % _b["id"]).get_json()
+    _bm = one("SELECT balance FROM subscribers WHERE id = %s", (_b["id"],))
+    _rowm = one("SELECT payer, status FROM sms_payments WHERE trx_id = 'CIBKM00001'")
+    _rm_noref = _sms("You have received payment of Tk 10.00. Fee Tk 0.00. Balance Tk 1.00. TrxID CIBKM00002 at 11/12/2026 18:09").get_json()
+    check(_pm and _pm["amount"] == 10.0 and _pm["payer"] == "" and _pm["ref"] == "RN4014" and _pm["trx"] == "DLB1OUGKFV"
+          and _pm["paid_at"].strftime("%Y-%m-%d %H:%M") == "2026-12-11 18:08"
+          and _rm.get("status") == "balance" and abs(float(_bm["balance"]) - float(_b3["balance"]) - 10) < 0.01
+          and _rowm and _rowm["payer"] == "" and _rowm["status"] == "balance"
+          and _rm_noref.get("status") == "ignored" and not one("SELECT id FROM sms_payments WHERE trx_id = 'CIBKM00002'"),
+          "bKash Merchant / Payment SMS (received payment of Tk 10.00, no payer number) is booked from the Reference "
+          + repr((_pm, _rm, _rowm, _rm_noref)))
     # a reseller's customer: the reseller is credited with the money and pays their own package cost from it
     _rsub = one("SELECT s.* FROM subscribers s JOIN user_plans up ON up.plan_id = s.plan_id AND up.user_id = %s "
                 "WHERE s.created_by = %s AND s.status = 'active' ORDER BY s.id LIMIT 1", (ids["reseller"], _res_name))
@@ -3765,6 +3780,29 @@ def check_rules(flask_app, ids):
           "GSM modem service: books a bKash SMS that came in two parts, keeps every SMS for the admin, deletes them from the "
           "SIM, waits for missing parts, reconnects on request, and the page shows Connected, network and signal (%s %s)"
           % (_fm.deleted if _fm else None, _svc.state.get("error")))
+    # ---- Modem SMS log: kept 180 days, its own page with date, Trx ID / text and result filters; office admins only
+    run("INSERT INTO gsm_inbox (sender, text, result, received_at) VALUES "
+        "('bKash', 'CI log new. TrxID CILOG0001 at today', 'renewed', NOW()), "
+        "('bKash', 'CI log old. TrxID CILOG0002 at 100 days', 'ignored: not a bKash received-payment SMS', NOW() - INTERVAL 100 DAY)")
+    _lg_all = adm.get("/settings/bkash-sms/modem-log").get_data(as_text=True)
+    _lg_trx = adm.get("/settings/bkash-sms/modem-log?q=cilog0001").get_data(as_text=True)
+    _lg_old = adm.get("/settings/bkash-sms/modem-log?from=%s&q=CI+log" % (date.today() - timedelta(days=120)).isoformat()).get_data(as_text=True)
+    _lg_ign = adm.get("/settings/bkash-sms/modem-log?from=%s&result=ignored&q=CI+log" % (date.today() - timedelta(days=120)).isoformat()).get_data(as_text=True)
+    _lg_res = client(ids["reseller"]).get("/settings/bkash-sms/modem-log").status_code
+    run("UPDATE settings SET svalue = '1' WHERE skey = 'gsm_on'")          # the last-20 box shows while the modem is on
+    _lg_set = adm.get("/settings/bkash-sms").get_data(as_text=True)
+    run("UPDATE settings SET svalue = '0' WHERE skey = 'gsm_on'")
+    run("DELETE FROM gsm_inbox WHERE text LIKE 'CI log %%'")
+    _gsrc = open(os.path.join(ROOT, "panel", "gsmd.py"), encoding="utf-8").read()
+    import gsmlib as _gl
+    check(_gl.KEEP_DAYS == 180 and "INTERVAL %s DAY\", (gsmlib.KEEP_DAYS,)" in _gsrc and "INTERVAL 7 DAY" not in _gsrc
+          and "CILOG0001" in _lg_all and "CILOG0002" not in _lg_all
+          and "CILOG0001" in _lg_trx and "CILOG0002" not in _lg_trx
+          and "CILOG0001" in _lg_old and "CILOG0002" in _lg_old
+          and "CILOG0002" in _lg_ign and "CILOG0001" not in _lg_ign
+          and _lg_res == 403 and "kept 180 days" in _lg_set and 'href="/settings/bkash-sms/modem-log"' in _lg_set,
+          "Modem SMS log: kept 180 days; filters by date (last 30 days by default), Trx ID / text and result; office only "
+          + repr(_lg_res))
     # ---- the USB GSM modem as the SMS gateway: encoding, the service sends the outbox, the HTTP sender leaves it alone
     def _as_deliver(pdu):
         b = bytes.fromhex(pdu)

@@ -3455,3 +3455,7 @@ img, video, iframe { max-width: 100%; }
 /* Subscriber ID everywhere else (profile chip, job card, ticket report, customer portal): the same clear UI font.
    .sid comes after .mono, so it keeps .mono's size and spacing and only changes the letters. */
 .sid { font-family: var(--font-ui); font-weight: 500; font-variant-numeric: tabular-nums lining-nums; letter-spacing: .02em; }
+
+/* Settings > bKash SMS > Modem SMS log */
+.gsm-log .filters { padding-bottom: 0; }
+.gsm-log .gsm-text { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 260px; }
