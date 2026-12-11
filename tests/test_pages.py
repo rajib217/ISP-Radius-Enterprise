@@ -1937,6 +1937,62 @@ def check_rules(flask_app, ids):
             radius.resync_username(_cur_f, _fa["username"])
         _cf.commit()
 
+    # ---- Custom Expiry starts on the current expiry date: keeping that date and changing only the time is free;
+    #      a later date is a renewal charged pro rata (the owner's rule, Dec 2026)
+    _to = _fa
+    _to_day = date.today() + timedelta(days=5)
+    run("UPDATE subscribers SET expiry_date = %s, expiry_time = '10:00', balance = 0, status = 'active' WHERE id = %s", (_to_day, _to["id"]))
+    _to_n0 = one("SELECT COUNT(*) AS c FROM payments WHERE subscriber_id = %s", (_to["id"],))["c"]
+    _to_other = one("SELECT id FROM plans WHERE id <> %s ORDER BY id LIMIT 1", (_to["plan_id"],))["id"]
+    _to_look = [i for i in adm.get("/subscribers/lookup?q=%s" % _to["username"]).get_json()["items"] if i["username"] == _to["username"]][0]
+    _to_ci = adm.get("/subscribers/charge-info?u=%s&plan=%s&exp=%s&t=15:30" % (_to["username"], _to["plan_id"], _to_day.isoformat())).get_json()
+    _to_ci2 = adm.get("/subscribers/charge-info?u=%s&plan=%s&exp=%s&t=15:30" % (_to["username"], _to_other, _to_day.isoformat())).get_json()
+    _to_ci3 = adm.get("/subscribers/charge-info?u=%s&plan=%s&exp=%s" % (_to["username"], _to["plan_id"], (_to_day + timedelta(days=3)).isoformat())).get_json()
+    activate(adm, _to["username"], _to["plan_id"], custom="on", expiry=_to_day.isoformat(), expiry_time="15:30",
+             payment="on", method="cash", amount="275")                                # only the time: free, the cash is ignored
+    _to_a = one("SELECT expiry_date, expiry_time, balance FROM subscribers WHERE id = %s", (_to["id"],))
+    _to_n1 = one("SELECT COUNT(*) AS c FROM payments WHERE subscriber_id = %s", (_to["id"],))["c"]
+    _to_aud = one("SELECT detail FROM audit_log WHERE action = 'expiry_time_changed' AND target = %s ORDER BY id DESC LIMIT 1", (_to["username"],))
+    _to_same = activate(adm, _to["username"], _to["plan_id"], custom="on", expiry=_to_day.isoformat(), expiry_time="15:30")
+    _to_same_msg = adm.get("/subscribers/activation").get_data(as_text=True)
+    _to_pkg = activate(adm, _to["username"], _to_other, custom="on", expiry=_to_day.isoformat(), expiry_time="18:00")
+    _to_pkg_msg = adm.get("/subscribers/activation").get_data(as_text=True)
+    _to_b = one("SELECT expiry_date, expiry_time, plan_id FROM subscribers WHERE id = %s", (_to["id"],))
+    _to_n2 = one("SELECT COUNT(*) AS c FROM payments WHERE subscriber_id = %s", (_to["id"],))["c"]
+    _to_price = float(_to_ci3["price"] or 0)
+    activate(adm, _to["username"], _to["plan_id"], custom="on", expiry=(_to_day + timedelta(days=3)).isoformat(), expiry_time="15:30",
+             payment="on", method="cash", amount="%.2f" % _to_price)                # a later date: a renewal, charged
+    _to_c = one("SELECT expiry_date FROM subscribers WHERE id = %s", (_to["id"],))
+    _to_cp = one("SELECT amount, days_added FROM payments WHERE subscriber_id = %s ORDER BY id DESC LIMIT 1", (_to["id"],))
+    # an expired customer: their old date is not "the current expiry" any more, so no free time change
+    run("UPDATE subscribers SET expiry_date = %s, expiry_time = '10:00' WHERE id = %s", (date.today() - timedelta(days=2), _to["id"]))
+    _to_n3 = one("SELECT COUNT(*) AS c FROM payments WHERE subscriber_id = %s", (_to["id"],))["c"]
+    activate(adm, _to["username"], _to["plan_id"], custom="on", expiry=(date.today() - timedelta(days=2)).isoformat(), expiry_time="20:00")
+    _to_d = one("SELECT expiry_date, expiry_time FROM subscribers WHERE id = %s", (_to["id"],))
+    _to_n4 = one("SELECT COUNT(*) AS c FROM payments WHERE subscriber_id = %s", (_to["id"],))["c"]
+    _act_js = open(os.path.join(ROOT, "panel", "static", "js", "activation.js"), encoding="utf-8").read()
+    check(_to_look.get("expiry_iso") == _to_day.isoformat() and _to_look.get("expiry_time") == "10:00" and _to_look.get("time_only_ok") is True
+          and _to_ci.get("time_only") is True and _to_ci.get("price") == 0 and _to_ci.get("days") == 0 and "3:30 PM" in (_to_ci.get("ends") or "")
+          and "only the time can change" in (_to_ci2.get("error") or "") and not _to_ci3.get("time_only") and _to_price > 0
+          and _to_a["expiry_date"] == _to_day and _to_a["expiry_time"] == "15:30" and float(_to_a["balance"]) == 0 and _to_n1 == _to_n0
+          and _to_aud and "10:00 -> 15:30" in _to_aud["detail"] and "nothing charged" in _to_aud["detail"]
+          and _to_same.status_code == 302 and "Nothing changed" in _to_same_msg
+          and "only the time can change" in _to_pkg_msg and _to_b["plan_id"] == _to["plan_id"] and _to_b["expiry_time"] == "15:30"
+          and _to_n2 == _to_n1
+          and _to_c["expiry_date"] == _to_day + timedelta(days=3) and _to_cp and _to_cp["days_added"] == 3 and abs(float(_to_cp["amount"]) - _to_price) < 0.01
+          and _to_d["expiry_time"] == "10:00" and _to_n4 == _to_n3
+          and "setDefaultExpiry" in _act_js and "chosen.expiry_iso; expAuto = true" in _act_js and "Nothing is charged" in _act_js,
+          "Custom Expiry: starts on the current expiry date and time; the same date with a new time changes only the time and "
+          "charges nothing (cash typed is ignored, no payment row), refuses a package change or an unchanged time; a later "
+          "date is charged for the days it adds; an expired customer's old date gets no free change "
+          + repr((_to_look, _to_ci, _to_ci2, _to_a, _to_b, _to_cp, _to_d)))
+    run("UPDATE subscribers SET expiry_date = %s, expiry_time = %s, balance = %s, status = %s, plan_id = %s WHERE id = %s",
+        (_fa["expiry_date"], _fa["expiry_time"], _fa["balance"], _fa["status"], _fa["plan_id"], _fa["id"]))
+    with db.connect() as _cf:
+        with _cf.cursor() as _cur_f:
+            radius.resync_username(_cur_f, _fa["username"])
+        _cf.commit()
+
     # ---- Edit subscriber: the administrator sets the expiry date and time; RADIUS Expiration follows; a seller gets no
     # time box and cannot change the time; a bad time is refused
     _tt = one("SELECT * FROM subscribers WHERE username = 'mirpur.rahim'")
@@ -2093,7 +2149,8 @@ def check_rules(flask_app, ids):
     _xn = date(_ym // 12, _ym % 12 + 1, min(_xb.day, _cal.monthrange(_ym // 12, _ym % 12 + 1)[1]))
     _xc = adm.get("/subscribers/charge-info?u=%s&plan=%d&exp=%s&t=08:15" % (_xs["username"], _xp["id"],
                                                                          (_xb + timedelta(days=5)).isoformat())).get_json()
-    _xc_bad = adm.get("/subscribers/charge-info?u=%s&plan=%d&exp=%s" % (_xs["username"], _xp["id"], _xb.isoformat())).get_json()
+    _xc_bad = adm.get("/subscribers/charge-info?u=%s&plan=%d&exp=%s" % (_xs["username"], _xp["id"], (_xb - timedelta(days=1)).isoformat())).get_json()
+    _xc_same = adm.get("/subscribers/charge-info?u=%s&plan=%d&exp=%s" % (_xs["username"], _xp["id"], _xb.isoformat())).get_json()   # time only
     run("UPDATE subscribers SET expiry_date = %s, expiry_time = '00:00' WHERE id = %s", (date.today(), _xs["id"]))
     _xl = adm.get("/subscribers/lookup?q=%s" % _xs["username"]).get_json()["items"]
     _xl = [i for i in _xl if i["username"] == _xs["username"]][0]
@@ -2105,7 +2162,9 @@ def check_rules(flask_app, ids):
     check(_xi["ends"] == _xn.strftime("%d %b %Y") + " 10:30 AM" and _xi["days"] == (_xn - _xb).days,
           "activation shows the new expiry: one calendar month after the running expiry, at the customer's own time %r" % _xi)
     check(_xc["ends"] == (_xb + timedelta(days=5)).strftime("%d %b %Y") + " 8:15 AM" and _xc["days"] == 5
-          and _xc_bad["ends"] is None, "with Custom Expiry the new expiry is the typed date and time (none for a date too early)")
+          and _xc_bad["ends"] is None and (_xc_same.get("time_only") is True if _xb >= date.today() else _xc_same.get("ends") is None),
+          "with Custom Expiry the new expiry is the typed date and time (none for a date before the current expiry; the current "
+          "expiry date itself is a time-only change)")
     check(_xl["state"] == "expired" and _xl.get("code"),
           "the Activation search shows Expired once the end time has passed today, and the subscriber code")
     _xf = adm.get("/subscribers/activation").get_data(as_text=True)

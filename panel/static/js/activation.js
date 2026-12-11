@@ -18,10 +18,9 @@
     $("act-exp-box").hidden = !custom;
     $("act-exp").disabled = !custom; $("act-exp").required = custom;
     var t = $("act-exp-time");
-    if (t) {
-      t.disabled = !custom;
-      if (custom && !t.value) { var d = new Date(); t.value = ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2); }
-    }
+    if (t) t.disabled = !custom;
+    if (custom) setDefaultExpiry();
+    if (t && custom && !t.value) { var d = new Date(); t.value = ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2); }
     $("act-pay").hidden = !paying;
     ["act-method", "act-amt", "act-note"].forEach(function (i) { $(i).disabled = !paying; });
     var fromBal = fromBalance();
@@ -34,6 +33,17 @@
     showMoney();
   }
   function fromBalance() { return !$("act-paytog").checked || $("act-method").value === "balance"; }
+  // Custom Expiry starts on the customer's current expiry date and time (while it has not passed). Keeping that date and
+  // changing only the time costs nothing; a later date is charged pro rata (server: mod_subs._time_only)
+  var expAuto = false;
+  function setDefaultExpiry() {
+    var e = $("act-exp"), t = $("act-exp-time");
+    if (!chosen || !chosen.time_only_ok || !chosen.expiry_iso) { if (expAuto) { e.value = ""; expAuto = false; } return; }
+    if (e.value && !expAuto) return;                       // a date the person picked stays
+    e.value = chosen.expiry_iso; expAuto = true;
+    if (t && chosen.expiry_time) t.value = chosen.expiry_time;
+  }
+  function timeOnly() { return !!(quote && quote.timeOnly); }
   // the administrator's custom expiry with Payment off: only the date moves (server: mod_subs.subscriber_activate)
   function adminFree() { return form.dataset.adminFree === "1" && !!($("act-custom") && $("act-custom").checked) && !$("act-paytog").checked; }
 
@@ -43,6 +53,10 @@
     box.classList.remove("bad");
     if (!quote || quote.price === null) { box.hidden = true; return; }
     var p = Number(quote.price), b = Number(quote.balance), txt, after;
+    if (timeOnly()) {
+      box.textContent = "Same date: only the expiry time changes. Nothing is charged; the subscriber balance stays " + cur + " " + money(b) + ".";
+      box.hidden = false; return;
+    }
     if (adminFree()) {
       box.textContent = "Custom expiry by the administrator: the customer is not charged. Subscriber balance stays " + cur + " " + money(b) + ".";
       box.hidden = false; return;
@@ -104,7 +118,7 @@
     var customOn = !!($("act-custom") && $("act-custom").checked);
     if (!chosen) el.textContent = "Pick a subscriber";
     else if (customOn && !$("act-exp").value) el.textContent = "Pick the expiry date";
-    else el.textContent = ends ? ends.text + " (" + plural(ends.days, "day") + ")" : "—";
+    else el.textContent = ends ? ends.text + (ends.days === 0 ? " (only the time changes)" : " (" + plural(ends.days, "day") + ")") : "—";
   }
   function showCharge() {
     var box = $("act-charge");
@@ -123,10 +137,11 @@
         ends = d.ends ? { text: d.ends, days: d.days } : null;
         showEnds();
         if (d.price !== null && d.price !== undefined) {
-          quote = { price: d.price, balance: d.balance || 0 };
+          quote = { price: d.price, balance: d.balance || 0, timeOnly: !!d.time_only };
           if (!amt.disabled) amt.value = Number(d.price).toFixed(2);
           showMoney();
         }
+        if (d.error) { box.textContent = d.error; box.classList.add("bad"); box.hidden = false; return; }
         if (!d.charge) return;
         var c = d.charge;
         box.textContent = (c.mine ? "Takes " : c.who + " pays ") + cur + " " + money(c.cost) + (c.mine ? " from your balance" : " from their balance") +
@@ -136,6 +151,7 @@
       }).catch(function () {});
   }
   function minExpiry() {
+    if (chosen && chosen.time_only_ok && chosen.expiry_iso) { $("act-exp").min = chosen.expiry_iso; return; }   // same date = time only
     var d = new Date(); d.setDate(d.getDate() + 1);
     if (chosen && chosen.expiry_iso) {
       var p = chosen.expiry_iso.split("-"), e = new Date(+p[0], +p[1] - 1, +p[2] + 1);   // local date, not UTC midnight
@@ -149,6 +165,8 @@
     if (s && s.plan_id) {
       for (var i = 0; i < plan.options.length; i++) if (plan.options[i].value === String(s.plan_id)) { plan.selectedIndex = i; break; }
     }
+    if (expAuto) { $("act-exp").value = ""; expAuto = false; }
+    if ($("act-custom") && $("act-custom").checked) setDefaultExpiry();
     showProfile(); showPackage(); showCharge(); minExpiry();
   }
 
@@ -244,7 +262,7 @@
   $("act-paytog").addEventListener("change", function () { if (this.checked) showPackage(); showMoney(); });
   $("act-method").addEventListener("change", syncToggles);
   amt.addEventListener("input", showMoney);
-  $("act-exp").addEventListener("change", showCharge);
+  $("act-exp").addEventListener("change", function () { expAuto = !!(chosen && this.value === chosen.expiry_iso); showCharge(); });
   if ($("act-exp-time")) $("act-exp-time").addEventListener("change", showCharge);
   if ($("act-custom")) $("act-custom").addEventListener("change", showCharge);
 

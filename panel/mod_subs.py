@@ -357,7 +357,40 @@ def _sub_json(r):
     return {"id": r["id"], "code": core.sub_code(r["id"]), "username": r["username"], "name": r["full_name"] or "", "phone": r.get("phone") or "", "state": _state(r),
             "plan_id": r["plan_id"],
             "expiry": _ends_text(r),
-            "expiry_iso": r["expiry_date"].isoformat() if r["expiry_date"] else ""}
+            "expiry_iso": r["expiry_date"].isoformat() if r["expiry_date"] else "",
+            # the time the account ends at now: the Custom Expiry boxes start on this date and time (time only = free)
+            "expiry_time": (r.get("expiry_time") or r.get("plan_time") or "23:59")[:5] if r["expiry_date"] else "",
+            "time_only_ok": bool(r["expiry_date"] and r["expiry_date"] >= date.today())}
+
+
+def _time_only(sub, expiry_text):
+    """Custom Expiry on the customer's current expiry date (not yet past): only the time of day changes, and nothing is
+    charged (the owner's rule, Dec 2026). A later date is a renewal, charged pro rata as before."""
+    return bool(sub.get("expiry_date") and sub["expiry_date"] >= date.today() and (expiry_text or "").strip() == sub["expiry_date"].isoformat())
+
+
+def _time_only_change(sub, plan, custom_time):
+    """Move only the end time of a running account, on the same date. (ok, message); commits on success."""
+    if time_hidden():
+        return False, "You may only pick a date: pick one after %s." % sub["expiry_date"].strftime("%d %b %Y")
+    if plan["id"] != sub["plan_id"]:
+        return False, "On the same date only the time can change: keep the current package, or pick a later date to change it."
+    if not TIME_RE.match(custom_time or ""):
+        return False, "Enter the new expiry time as HH:MM."
+    old = (sub.get("expiry_time") or plan.get("fixed_expire_time") or "23:59")[:5]
+    h, m = (int(v) for v in custom_time.split(":"))
+    if datetime.combine(sub["expiry_date"], datetime.min.time()).replace(hour=h, minute=m) <= datetime.now():
+        return False, "%s %s has already passed: pick a later time, or a later date." % (sub["expiry_date"].strftime("%d %b %Y"), _clock(custom_time))
+    if custom_time == old:
+        return False, "Nothing changed: %s already ends at %s on %s." % (sub["username"], _clock(old), sub["expiry_date"].strftime("%d %b %Y"))
+    x("UPDATE subscribers SET expiry_time = %s WHERE id = %s", (custom_time, sub["id"]))   # before the sync, which reads it
+    with get_db().cursor() as cur:
+        radius.sync_subscriber(cur, sub["username"], plan, sub["status"], sub["expiry_date"], sub["static_ip"])
+    audit("expiry_time_changed", sub["username"], "%s %s -> %s, same date, nothing charged"
+          % (sub["expiry_date"].isoformat(), old, custom_time))
+    commit()
+    return True, ("Only the time changed: %s is active until %s %s. Nothing was charged."
+                  % (sub["username"], sub["expiry_date"].strftime("%d %b %Y"), _clock(custom_time)))
 
 
 @route("/subscribers/activation", module="subscribers", need="edit")
@@ -432,6 +465,14 @@ def subscriber_charge_info():
         return jsonify({"charge": None, "price": None})
     sub = rows[0]
     custom = bool(request.args.get("exp"))
+    if custom and _time_only(sub, request.args.get("exp")):
+        # the current expiry date kept: only the time changes, nothing is charged (subscriber_activate)
+        t = (request.args.get("t") or "").strip()
+        out = {"charge": None, "price": 0.0, "balance": round(float(sub["balance"] or 0), 2), "days": 0, "time_only": True,
+               "ends": sub["expiry_date"].strftime("%d %b %Y") + " " + _clock(t if TIME_RE.match(t) else (sub.get("expiry_time") or sub.get("plan_time") or "23:59")[:5])}
+        if plan_id != sub["plan_id"]:
+            out["error"] = "On the same date only the time can change: keep the current package, or pick a later date."
+        return jsonify(out)
     days = _custom_days(sub, request.args.get("exp")) if custom else None
     out = {"charge": charge_info(dict(sub, plan_id=plan_id), days), "price": customer_price(sub, plan, days),
            "balance": round(float(sub["balance"] or 0), 2), "ends": None, "days": None}
@@ -711,6 +752,11 @@ def subscriber_activate():
     custom = f.get("custom") == "on"
     if custom and not core.can_fn("sub.custom_expiry"):
         flash("You do not have permission to set a custom expiry date. Ask the administrator to allow Custom Expiry.", "error")
+        return redirect(back)
+    if custom and _time_only(sub, f.get("expiry")):
+        # the current expiry date kept: only the time of day moves; no payment, no charge, whatever the Payment boxes say
+        ok, msg = _time_only_change(sub, plan, (f.get("expiry_time") or "").strip())
+        flash(msg, "success" if ok else "error")
         return redirect(back)
     method = f.get("method") if f.get("method") in PAY_METHODS else "cash"
     from_balance = not paying or method == "balance"      # Payment off = the package is paid from the customer's balance
