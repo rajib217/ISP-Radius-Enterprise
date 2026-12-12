@@ -2266,6 +2266,31 @@ def check_rules(flask_app, ids):
     check(_bdg == 0 and _bdq == 1, "bulk delete disconnects the deleted customers' live sessions (or queues them to retry)")
     run("DELETE FROM coa_queue WHERE username = 'ci.bulk.del'")
     run("DELETE FROM radacct WHERE acctuniqueid = 'ci-bd-u'")
+
+    # ---- Subscribers list: the ticked customers are kept across search / pages / filters (this tab's sessionStorage);
+    #      the bulk bar lists them with a remove button each and Clear all; bulk Apply and the Mass windows act on all of
+    #      them (customers not on this page go as hidden ids); a sent action clears them; a search with no match still
+    #      has the bar and the Mass buttons
+    _ks = [one("SELECT id, username, grace_until FROM subscribers ORDER BY id LIMIT 1"),
+                  one("SELECT id, username, grace_until FROM subscribers ORDER BY id DESC LIMIT 1")]
+    _ks_p1 = adm.get("/subscribers?q=%s" % _ks[0]["username"]).get_data(as_text=True)
+    _ks_p0 = adm.get("/subscribers?q=zz-no-such-customer-zz").get_data(as_text=True)
+    adm.post("/subscribers/bulk", data={"_csrf": "ci", "action": "grace", "days": "3", "ids": [str(_ks[0]["id"]), str(_ks[1]["id"])]})
+    _ks_g = [one("SELECT grace_until FROM subscribers WHERE id = %s", (k["id"],))["grace_until"] for k in _ks]
+    for k in _ks:
+        run("UPDATE subscribers SET grace_until = %s WHERE id = %s", (k["grace_until"], k["id"]))
+    _ks_js = open(os.path.join(ROOT, "panel", "static", "js", "app.js"), encoding="utf-8").read()
+    _ks_css = open(os.path.join(ROOT, "panel", "static", "css", "app.css"), encoding="utf-8").read()
+    check(_ks[0]["id"] != _ks[1]["id"] and all(gu == date.today() + timedelta(days=3) for gu in _ks_g)
+          and "data-sel-chips" in _ks_p1 and "data-sel-clear" in _ks_p1 and "data-sel-extra" in _ks_p1
+          and 'id="bulkForm"' in _ks_p0 and "data-sel-chips" in _ks_p0 and 'data-mass-open="mass-act-dlg"' in _ks_p0
+          and 'var KEY = "subs.sel"' in _ks_js and "sessionStorage" in _ks_js
+          and "if (here[k]) return;" in _ks_js and "if (e.defaultPrevented) return;" in _ks_js
+          and 'f === form || f.id === "massForm"' in _ks_js and "e.persisted" in _ks_js
+          and ".row-check\", tbl).filter" not in _ks_js and ".sel-chip {" in _ks_css,
+          "Subscribers: ticked customers are kept across search and pages, listed in the bulk bar with remove / Clear all, "
+          "sent with bulk Apply and the Mass windows (off-page ones as hidden ids), cleared once sent; a bulk action on "
+          "customers from two searches changes both %r" % (_ks_g,))
     # ---- daily quota counts what a long PPPoE session used today (its counter minus today's first mark)
     _src_plan = one("SELECT * FROM plans WHERE id = %s", (_rp,))
     _cols = [c for c in _src_plan if c != "id"]
@@ -6177,7 +6202,7 @@ def check_rules(flask_app, ids):
           and ".note-box.info" in _css and ".set-nav-d" in _css,
           "phones get 44px primary buttons and 40px small buttons/chips; the dead .btn.tb/.btn.blue variants are gone")
     check("setSvgLabel" in _cjs and "tabindex" in _cjs and '"sr-only"' in _cjs
-          and "data-autosubmit" in _ajs and "tok-eye" in _ajs and "syncConfirm" in _ajs and "isp-dash-" in _ajs,
+          and "data-autosubmit" in _ajs and "tok-eye" in _ajs and 'applyBtn.dataset.confirm = "Apply \\""' in _ajs and "isp-dash-" in _ajs,
           "charts are keyboard-readable with a hidden data table, and the moved settings scripts and bulk/dashboard helpers live in app.js")
     _tbl_fn = _cjs.split("function addTable", 1)[1].split("\n  }\n", 1)[0] if "function addTable" in _cjs else ""
     check('box.className = "sr-only"' in _tbl_fn and "t.className" not in _tbl_fn and "box.appendChild(t)" in _tbl_fn,

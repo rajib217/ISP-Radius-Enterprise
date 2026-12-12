@@ -133,38 +133,117 @@
     $$("button.busy").forEach(function (b) { b.classList.remove("busy"); b.disabled = false; b.removeAttribute("aria-busy"); });
   });
 
-  /* bulk selection */
-  var bulk = $("[data-bulk]");
-  if (bulk) {
-    var master = $("[data-check-all]", bulk), bar = $("[data-bulkbar]"), counter = $("[data-selected]");
-    var boxes = function () { return $$(".row-check", bulk); };
-    var refresh = function () {
-      var n = boxes().filter(function (b) { return b.checked; }).length;
-      if (bar) bar.classList.toggle("show", n > 0);
+  /* Subscribers list: the ticked customers are kept (this browser tab only) across search, other pages and filters,
+     until a bulk / mass action is sent or they are cleared. Bulk Apply and the Mass windows act on all of them; the
+     server still drops any customer this person may not touch. */
+  (function () {
+    var form = document.getElementById("bulkForm"); if (!form) return;
+    var KEY = "subs.sel", picked = {};
+    var master = $("[data-check-all]"), counter = $("[data-selected]", form), chips = $("[data-sel-chips]", form);
+    var extra = $("[data-sel-extra]", form), applyBtn = $("[data-bulk-apply]", form), action = $("[data-bulk-action]", form);
+    var hint = $("#massHint");
+    var boxes = function () { return $$(".row-check"); };
+    var load = function () {
+      picked = {};
+      try {
+        var o = JSON.parse(sessionStorage.getItem(KEY) || "{}") || {};
+        Object.keys(o).forEach(function (k) { if (/^\d{1,9}$/.test(k)) picked[k] = String(o[k] || k).slice(0, 64); });
+      } catch (e) {}
+    };
+    var save = function () { try { sessionStorage.setItem(KEY, JSON.stringify(picked)); } catch (e) {} };
+    var has = function (k) { return Object.prototype.hasOwnProperty.call(picked, k); };
+    var list = function () { return Object.keys(picked).map(function (k) { return { value: k, u: picked[k] }; }); };
+    var SHOW = 15;
+    var paint = function () {
+      var vis = boxes(), on = 0, n = Object.keys(picked).length;
+      vis.forEach(function (b) { b.checked = has(b.value); if (b.checked) on++; });
+      form.classList.toggle("show", n > 0);
       if (counter) counter.textContent = n;
-      if (master) { master.checked = n > 0 && n === boxes().length; master.indeterminate = n > 0 && n < boxes().length; }
-      syncConfirm();
+      if (master) { master.checked = on > 0 && on === vis.length; master.indeterminate = on > 0 && on < vis.length; }
+      if (chips) {
+        chips.textContent = "";
+        list().slice(0, SHOW).forEach(function (c) {
+          var b = document.createElement("button");
+          b.type = "button"; b.className = "sel-chip"; b.dataset.id = c.value;
+          b.title = "Remove " + c.u + " from the selection"; b.setAttribute("aria-label", b.title);
+          b.textContent = c.u + " ×";
+          chips.appendChild(b);
+        });
+        if (n > SHOW) { var m = document.createElement("span"); m.className = "muted"; m.textContent = "+" + (n - SHOW) + " more"; chips.appendChild(m); }
+      }
+      if (applyBtn && action) {
+        var label = action.options[action.selectedIndex].textContent.trim();
+        applyBtn.dataset.confirm = "Apply \"" + label + "\" to " + n + (n === 1 ? " subscriber" : " subscribers") + "?";
+      }
     };
-    /* the bulk Apply confirm names the chosen action and how many are ticked */
-    var applyBtn = $("[data-bulk-apply]"), actionSel = $("[data-bulk-action]");
-    var syncConfirm = function () {
-      if (!applyBtn || !actionSel) return;
-      var n = boxes().filter(function (b) { return b.checked; }).length;
-      var label = actionSel.options[actionSel.selectedIndex].textContent.trim();
-      applyBtn.dataset.confirm = "Apply \"" + label + "\" to " + n + (n === 1 ? " subscriber" : " subscribers") + "?";
+    var sync = function () {          // the extra boxes the chosen action needs (plan, days, transfer to ...)
+      if (!action) return;
+      $$("[data-for]", form).forEach(function (x) { x.classList.toggle("hide", x.dataset["for"].split(" ").indexOf(action.value) < 0); });
     };
-    syncConfirm();
-    if (master) master.addEventListener("change", function () { boxes().forEach(function (b) { b.checked = master.checked; }); refresh(); });
-    bulk.addEventListener("change", function (e) { if (e.target.classList.contains("row-check")) refresh(); });
-    var action = $("[data-bulk-action]");
-    if (action) {
-      var sync = function () {
-        $$("[data-for]", bar).forEach(function (n) { n.classList.toggle("hide", n.dataset["for"].split(" ").indexOf(action.value) < 0); });
-        syncConfirm();
-      };
-      action.addEventListener("change", sync); sync();
-    }
-  }
+    document.addEventListener("change", function (e) {
+      var t = e.target;
+      if (t.classList && t.classList.contains("row-check")) {
+        if (t.checked) picked[t.value] = t.dataset.u || t.value; else delete picked[t.value];
+      } else if (t === master) {
+        boxes().forEach(function (b) { if (master.checked) picked[b.value] = b.dataset.u || b.value; else delete picked[b.value]; });
+      } else if (t === action) { sync(); paint(); return; }
+      else return;
+      save(); paint();
+    });
+    if (chips) chips.addEventListener("click", function (e) {
+      var b = e.target.closest(".sel-chip"); if (!b) return;
+      delete picked[b.dataset.id]; save(); paint();
+    });
+    var clr = $("[data-sel-clear]", form);
+    if (clr) clr.addEventListener("click", function () { picked = {}; save(); paint(); });
+    /* the ticked customers that are not on this page go with the form as hidden ids */
+    form.addEventListener("submit", function () {
+      if (hint) hint.classList.add("hide");
+      if (!extra) return;
+      extra.textContent = "";
+      var here = {};
+      boxes().forEach(function (b) { here[b.value] = 1; });
+      Object.keys(picked).forEach(function (k) {
+        if (here[k]) return;
+        var i = document.createElement("input"); i.type = "hidden"; i.name = "ids"; i.value = k; extra.appendChild(i);
+      });
+    });
+    var none = function () { if (hint) { hint.classList.remove("hide"); hint.scrollIntoView({ block: "nearest" }); } };
+    /* Mass Activation / Payment / Delete: open the window with every ticked customer (their ids go in hidden inputs) */
+    $$("[data-mass-open]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var dlg = document.getElementById(b.dataset.massOpen); if (!dlg) return;
+        var all = list();
+        if (!all.length) { none(); return; }
+        if (hint) hint.classList.add("hide");
+        var f = $("form", dlg); f.reset();
+        var box = $("[data-ids-box]", dlg); box.innerHTML = "";
+        all.forEach(function (c) { var i = document.createElement("input"); i.type = "hidden"; i.name = "ids"; i.value = c.value; box.appendChild(i); });
+        $("[data-ids-label]", dlg).value = all.length + " selected: " + all.map(function (c) { return c.u; }).join(", ");
+        var cf = $("[data-custom-fields]", dlg); if (cf) cf.hidden = true;
+        dlg.showModal();
+      });
+    });
+    var msb = $("#massSetBtn"), msd = $("#mass-dlg");
+    if (msb && msd) msb.addEventListener("click", function () {
+      var ids = list().map(function (c) { return c.value; });
+      if (!ids.length) { none(); return; }
+      if (hint) hint.classList.add("hide");
+      $("#massForm").reset();
+      $("#massIds").value = ids.join(",");
+      var mb = $("#massIdsBox"); mb.innerHTML = "";
+      ids.forEach(function (v) { var i = document.createElement("input"); i.type = "hidden"; i.name = "ids"; i.value = v; mb.appendChild(i); });
+      msd.showModal();
+    });
+    /* sent (past the confirm window): the selection is used up, so a later action never picks up old customers */
+    document.addEventListener("submit", function (e) {
+      if (e.defaultPrevented) return;
+      var f = e.target;
+      if (f === form || f.id === "massForm" || $("[data-ids-box]", f)) { picked = {}; save(); }
+    });
+    window.addEventListener("pageshow", function (e) { if (e.persisted) { load(); paint(); } });   // the back button
+    load(); sync(); paint();
+  })();
 
   /* reveal / copy / generate */
   $$("[data-reveal]").forEach(function (b) {
@@ -492,39 +571,12 @@
   /* Subscribers list: toolbar shortcuts, compact view, column picker, page exports */
   (function () {
     var tbl = $("#subsTable"); if (!tbl) return;
-    var bar = $("[data-bulkbar]"), action = $("[data-bulk-action]"), hint = $("#massHint");
-    /* Mass Activation / Payment / Delete: open the popup with the ticked customers (their ids go in hidden inputs) */
-    $$("[data-mass-open]").forEach(function (b) {
-      b.addEventListener("click", function () {
-        var dlg = document.getElementById(b.dataset.massOpen); if (!dlg) return;
-        var picked = $$(".row-check", tbl).filter(function (c) { return c.checked; });
-        if (!picked.length) { if (hint) { hint.classList.remove("hide"); hint.scrollIntoView({ block: "nearest" }); } return; }
-        if (hint) hint.classList.add("hide");
-        var form = $("form", dlg); form.reset();
-        var box = $("[data-ids-box]", dlg); box.innerHTML = "";
-        picked.forEach(function (c) { var i = document.createElement("input"); i.type = "hidden"; i.name = "ids"; i.value = c.value; box.appendChild(i); });
-        $("[data-ids-label]", dlg).value = picked.length + " selected: " + picked.map(function (c) { return c.dataset.u || c.value; }).join(", ");
-        var cf = $("[data-custom-fields]", dlg); if (cf) cf.hidden = true;
-        dlg.showModal();
-      });
-    });
     $$("[data-custom-toggle]").forEach(function (t) {
       t.addEventListener("change", function () {
         var cf = $("[data-custom-fields]", t.closest("form")); if (!cf) return;
         cf.hidden = !t.checked;
         $$("input", cf).forEach(function (i) { i.required = t.checked && i.type === "date"; });
       });
-    });
-    if (bar) bar.addEventListener("submit", function () { if (hint) hint.classList.add("hide"); });
-    var msb = $("#massSetBtn"), msd = $("#mass-dlg");
-    if (msb && msd) msb.addEventListener("click", function () {
-      var ids = $$(".row-check", tbl).filter(function (c) { return c.checked; }).map(function (c) { return c.value; });
-      if (!ids.length) { if (hint) hint.classList.remove("hide"); return; }
-      if (hint) hint.classList.add("hide");
-      $("#massForm").reset();
-      $("#massIds").value = ids.join(",");
-      $("#massIdsBox").innerHTML = ids.map(function (i) { return '<input type="hidden" name="ids" value="' + i + '">'; }).join("");
-      msd.showModal();
     });
     var cb = $("#compactBtn");
     var setCompact = function (on) { tbl.classList.toggle("compact", on); cb.setAttribute("aria-pressed", on ? "true" : "false"); store("subs.compact", on ? "1" : "0"); };

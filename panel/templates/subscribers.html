@@ -44,6 +44,9 @@
     {{ csrf_input() }}
     <input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
     <b><span data-selected>0</span> selected</b>
+    <span class="sel-chips" data-sel-chips></span>
+    <button class="btn sm ghost" type="button" data-sel-clear title="Untick every selected subscriber">Clear all</button>
+    <span data-sel-extra hidden></span>
     <select name="action" data-bulk-action aria-label="Bulk action">
       <option value="suspend">Suspend</option>
       <option value="activate">Activate</option>

@@ -3478,3 +3478,9 @@ img, video, iframe { max-width: 100%; }
 .srv-chart .srv-tip { display: none; position: absolute; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.5; box-shadow: 0 4px 14px rgba(0,0,0,.15); pointer-events: none; white-space: nowrap; }
 @media (max-width: 1000px) { .srv-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 520px) { .srv-tiles { grid-template-columns: 1fr; } .srv-v { font-size: 24px; } }
+
+/* Subscribers: the kept selection - every ticked customer, across search and pages, with a remove button each */
+.sel-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 100%; }
+.sel-chip { font: 500 12px/1 var(--font-ui); padding: 4px 8px; border: 1px solid var(--rule); border-radius: 999px; background: var(--surface); color: inherit; cursor: pointer; }
+.sel-chip:hover, .sel-chip:focus-visible { border-color: var(--accent); color: var(--accent); }
+@media print { .sel-chips { display: none; } }
