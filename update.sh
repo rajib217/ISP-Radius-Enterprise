@@ -221,4 +221,8 @@ if (( ! ok )); then
 fi
 
 c_ok "Update finished: $REV is live. FreeRADIUS, MariaDB and Caddy were not restarted."
+if [[ -f "$SRC_DIR/deploy/isp-panel-fr-usernames.sh" ]] && ! bash "$SRC_DIR/deploy/isp-panel-fr-usernames.sh" --check 2>/dev/null; then
+  c_warn "FreeRADIUS still refuses usernames with several @. Run once (it restarts FreeRADIUS, about a second):
+    sudo bash $SRC_DIR/deploy/isp-panel-fr-usernames.sh"
+fi
 echo "REVISION=$REV"

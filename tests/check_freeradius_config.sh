@@ -17,6 +17,7 @@ cp "$FR_DIR/mods-config/sql/main/mysql/queries.conf" /tmp/queries.conf.stock
 
 for run in 1 2; do                       # twice: a re-run must give the same, valid result
   python3 "$STEP" "$FR_DIR" "ci-db-pass" "ci-local-secret" "radius" "radius"
+  FR_DIR="$FR_DIR" bash "$ROOT/deploy/isp-panel-fr-usernames.sh" --no-restart
 done
 
 Q="$FR_DIR/mods-config/sql/main/mysql/queries.conf"
@@ -24,6 +25,11 @@ n=$(grep -c 'reason, nas_ip, mac' "$Q")
 [[ "$n" == 1 ]] || { echo "expected exactly one edited post-auth query, found $n"; exit 1; }
 awk '/^post-auth \{/{f=1} f' "$Q" | grep -q 'reason, nas_ip, mac' \
   || { echo "the edit is not in the top-level post-auth (authentication log) section"; exit 1; }
+
+# usernames with several @, or no dot after the @, are let through; the other username rules stay on
+FR_DIR="$FR_DIR" bash "$ROOT/deploy/isp-panel-fr-usernames.sh" --check || { echo "the @ username rules are still on"; exit 1; }
+n=$(grep -cE "^[^#]*Module-Failure-Message \+= 'Rejected: (User-Name contains|Realm (ends|begins))" "$FR_DIR/policy.d/filter")
+[[ "$n" == 4 ]] || { echo "expected the 4 other username rules to stay on, found $n"; exit 1; }
 
 chgrp -R freerad "$FR_DIR" 2>/dev/null || true
 if ! freeradius -Cx -lstdout -d "$FR_DIR" > /tmp/freeradius-check.log 2>&1; then

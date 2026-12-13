@@ -606,17 +606,10 @@ p = fr + "/clients.conf"; backup(p); s = rd(p)
 s = re.sub(r'(secret[ \t]*=[ \t]*)testing123', lambda m: m.group(1) + local_secret, s)
 wr(p, s)
 
-# 6. accept usernames like name@realm even when the realm has no dot (the stock policy refuses them)
-p = fr + "/policy.d/filter"
-if os.path.exists(p):
-    backup(p); s = rd(p)
-    rule = re.compile(r'^([ \t]*)if \(\(&User-Name =~ /@/\) && \(&User-Name !~ /@\(\.\+\)\\\.\(\.\+\)\$/\)\)[ \t]*\{\n(?:.*\n)*?\1\}[ \t]*\n', re.M)
-    s = rule.sub(lambda m: "".join("#" + ln if ln.strip() else ln for ln in m.group(0).splitlines(True)), s, count=1)
-    wr(p, s)
-    live = [ln for ln in s.splitlines() if "Realm does not have at least one dot" in ln and not ln.lstrip().startswith("#")]
-    if live:
-        print("WARNING: could not switch off the 'realm needs a dot' rule automatically; usernames such as name@realm may be refused.")
 PY
+# 6. accept usernames like name@realm (no dot) and name@area@isp (several @): the stock policy refuses them
+FR_DIR="$FR_DIR" bash "$SRC_DIR/deploy/isp-panel-fr-usernames.sh" --no-restart \
+  || c_warn "Usernames such as name@realm or name@area@isp may be refused by FreeRADIUS (see above)."
 
 c_ok "Checking the FreeRADIUS configuration"
 # the service runs as the freerad user: give it read access to everything, exactly like the package default

@@ -337,7 +337,7 @@ There is no speed field on a package, as in your previous panel. The form has Ba
 Logs > Login attempts shows a "Why?" button next to every Refused line, and each subscriber page has a "Why Refused?" button (also at /diagnose). It checks: exact username, password row, suspension/quota/Disable Net, expiry, MAC lock, open sessions against Simultaneous-Use, groups and group check rules, and shows the last attempts.
 
 ## Usernames like name@realm
-The stock FreeRADIUS policy (`policy.d/filter`) refuses `name@realm` when the realm has no dot (for example `@ahammedpur`) with "Realm does not have at least one dot separator". `install.sh` now comments that one rule out (backups of every FreeRADIUS file it changes go to `/etc/freeradius/3.0/isp-backups/`, a folder FreeRADIUS never reads), so these customers can log in after every install or upgrade.
+The stock FreeRADIUS policy (`policy.d/filter`) refuses `name@realm` when the realm has no dot ("Realm does not have at least one dot separator") and any username with more than one @, such as `name@area@isp` ("Multiple @ in User-Name"). `install.sh` comments those two rules out (the original goes to `/etc/freeradius/3.0/isp-backups/`, a folder FreeRADIUS never reads). On a server that is already installed run `sudo bash deploy/isp-panel-fr-usernames.sh` once: it checks the settings, restarts FreeRADIUS (about a second; connected customers stay online) and puts the old file back if anything fails. `update.sh` reminds you while it is still needed.
 
 ## Installer safety checks (FreeRADIUS)
 - Backups are written to `/etc/freeradius/3.0/isp-backups/`, never next to the originals.
