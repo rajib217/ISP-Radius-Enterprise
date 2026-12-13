@@ -1893,38 +1893,28 @@ def reload_radius():
 # ====================================================================
 @app.route("/logs")
 def logs():
-    tab = "activity" if request.args.get("tab") == "activity" else "auth"
-    # Activity Logs and Login Logs each have their own Module tick
-    if not core.can_fn("log.act" if tab == "activity" else "log.login"):
-        if tab == "auth" and core.can_fn("log.act"):
+    """Logs > Panel activity. The login log moved to Logs > RADIUS logins (mod_radlog); old links still lead there."""
+    if request.args.get("tab") != "activity":
+        if core.can_fn("log.login"):
+            return redirect(url_for("radius_logins", **{k: v for k, v in request.args.items() if k in ("q", "result")}))
+        if core.can_fn("log.act"):
             return redirect(url_for("logs", tab="activity"))
+        abort(403)
+    if not core.can_fn("log.act"):           # Activity Logs and Login Logs each have their own Module tick
         abort(403)
     try:
         page = max(int(request.args.get("page", 1)), 1)
     except ValueError:
         page = 1
     per, text = 50, request.args.get("q", "").strip()
-    if tab == "auth":
-        where, params = [], []
-        if text:
-            where.append("username LIKE %s")
-            params.append(text + "%")
-        result = request.args.get("result", "")
-        if result in ("accept", "reject"):
-            where.append("reply = %s")
-            params.append("Access-Accept" if result == "accept" else "Access-Reject")
-        rows = q("SELECT username, reply, authdate FROM radpostauth" +
-                 ((" WHERE " + " AND ".join(where)) if where else "") +
-                 " ORDER BY id DESC LIMIT %s OFFSET %s", params + [per + 1, (page - 1) * per])
+    if text:
+        rows = q("SELECT * FROM audit_log WHERE admin LIKE %s OR target LIKE %s OR action LIKE %s "
+                 "ORDER BY id DESC LIMIT %s OFFSET %s", [text + "%"] * 3 + [per + 1, (page - 1) * per])
     else:
-        if text:
-            rows = q("SELECT * FROM audit_log WHERE admin LIKE %s OR target LIKE %s OR action LIKE %s "
-                     "ORDER BY id DESC LIMIT %s OFFSET %s", [text + "%"] * 3 + [per + 1, (page - 1) * per])
-        else:
-            rows = q("SELECT * FROM audit_log ORDER BY id DESC LIMIT %s OFFSET %s", (per + 1, (page - 1) * per))
+        rows = q("SELECT * FROM audit_log ORDER BY id DESC LIMIT %s OFFSET %s", (per + 1, (page - 1) * per))
     has_next = len(rows) > per
     keep = {k: v for k, v in request.args.items() if k != "page"}
-    return render_template("logs.html", tab=tab, rows=rows[:per], page=page, has_next=has_next, keep=keep)
+    return render_template("logs.html", rows=rows[:per], page=page, has_next=has_next, keep=keep)
 
 
 
@@ -2040,6 +2030,7 @@ import mod_ledger  # noqa: E402,F401
 import mod_bkash_report  # noqa: E402,F401
 import mod_btrc  # noqa: E402,F401
 import mod_noc  # noqa: E402,F401
+import mod_radlog  # noqa: E402,F401
 import mod_expired  # noqa: E402,F401
 import mod_pwa  # noqa: E402,F401
 import mod_field  # noqa: E402,F401

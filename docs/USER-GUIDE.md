@@ -30,7 +30,7 @@ The sidebar has these groups, and each one is a working feature:
 | Area | Areas list (rename updates customers), area report |
 | Tickets | Tickets with category, priority, department, assignee, replies, internal notes |
 | Email / SMS | Compose to one, a group or typed numbers; templates; sent log with retry; automatic messages |
-| Logs | Login attempts, panel activity, RADIUS sessions, messages |
+| Logs | RADIUS logins, panel activity, RADIUS sessions, messages |
 | Notes | Private or shared notes, pinned, linked to a customer |
 | Reports | Traffic, collection (CSV), customers |
 | Documents | Upload NID copies, agreements, invoices; stored outside the web root |
@@ -334,7 +334,7 @@ One violet and ink-navy identity across every page: gradient sidebar with a glow
 There is no speed field on a package, as in your previous panel. The form has Bandwidth and Bandwidth Type (shown on lists and receipts only) and a required **Policy**. Put the speed in that policy as a `Mikrotik-Rate-Limit` reply attribute (for example `5M/10M`) under Package > Policy. Packages saved before this change keep their old speed until you edit and save them; the edit form warns about it. The Price, IP pool and Devices at once fields are kept because renewals and RADIUS need them.
 
 ## Why Refused?
-Logs > Login attempts shows a "Why?" button next to every Refused line, and each subscriber page has a "Why Refused?" button (also at /diagnose). It checks: exact username, password row, suspension/quota/Disable Net, expiry, MAC lock, open sessions against Simultaneous-Use, groups and group check rules, and shows the last attempts.
+Logs > RADIUS logins (filters: username or MAC, result, refused reason, router, dates; "One line per customer" counts the tries; CSV with the same filters) updates live and shows a "Why?" button next to every Refused line, and each subscriber page has a "Why Refused?" button (also at /diagnose). It checks: exact username, password row, suspension/quota/Disable Net, expiry, MAC lock, open sessions against Simultaneous-Use, groups and group check rules, and shows the last attempts.
 
 ## Usernames like name@realm
 The stock FreeRADIUS policy (`policy.d/filter`) refuses `name@realm` when the realm has no dot ("Realm does not have at least one dot separator") and any username with more than one @, such as `name@area@isp` ("Multiple @ in User-Name"). `install.sh` comments those two rules out (the original goes to `/etc/freeradius/3.0/isp-backups/`, a folder FreeRADIUS never reads). On a server that is already installed run `sudo bash deploy/isp-panel-fr-usernames.sh` once: it checks the settings, restarts FreeRADIUS (about a second; connected customers stay online) and puts the old file back if anything fails. `update.sh` reminds you while it is still needed.

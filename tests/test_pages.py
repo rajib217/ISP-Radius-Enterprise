@@ -2455,6 +2455,72 @@ def check_rules(flask_app, ids):
     run("DELETE FROM radacct WHERE acctuniqueid = 'ci-rr-u'")
     run("DELETE FROM nas_health WHERE nas_id = %s", (_rnid,))
     run("DELETE FROM nas WHERE id = %s", (_rnid,))
+    # ---- Logs > RADIUS logins: its own page with filters; every reason the filter (SQL) finds is the reason shown (Python)
+    import re as _re2, mod_radlog as _rl
+    _rl_cases = [("password", {}, "rlm_pap: Cleartext password does not match \"known good\" password"),
+                 ("expired", {"expiry_date": date.today() - timedelta(days=3)}, "Account expired at 'x'"),
+                 ("expired", {"expiry_date": date.today() - timedelta(days=3)}, ""),
+                 ("mac", {"mac_bind": "AA:BB:CC:00:00:01"}, ""), ("online", {}, "Multiple logins (max 1)"),
+                 ("off", {"status": "suspended"}, "rlm_pap: x"), ("format", {}, "Rejected: Multiple @ in User-Name"),
+                 ("nopass", {}, "No \"known good\" password found"), ("other", {}, "something 100% odd"),
+                 ("unknown", None, "Rejected: Multiple @ in User-Name")]
+    run("INSERT INTO nas (nasname, shortname, type, secret) VALUES ('10.9.77.1', 'ci-rl-nas', 'other', 'ci-secret')")
+    for _n, (_k, _cols, _why) in enumerate(_rl_cases):
+        if _cols is not None:
+            _c = dict({"status": "active", "expiry_date": date.today() + timedelta(days=9), "mac_bind": ""}, **_cols)
+            run("INSERT INTO subscribers (username, full_name, status, expiry_date, mac_bind, created_by, plan_id) VALUES "
+                "(%s, 'CI', %s, %s, %s, 'admin', %s)", ("cirl%d@a@b" % _n, _c["status"], _c["expiry_date"], _c["mac_bind"], _rp))
+        for _t in range(2 if _n == 0 else 1):
+            run("INSERT INTO radpostauth (username, pass, reply, authdate, reason, nas_ip, mac) VALUES "
+                "(%s, '', 'Access-Reject', NOW(), %s, '10.9.77.1', 'AA:BB:CC:00:00:99')", ("cirl%d@a@b" % _n, _why))
+    run("INSERT INTO radpostauth (username, pass, reply, authdate, nas_ip, mac) VALUES ('cirl0@a@b', '', 'Access-Accept', NOW(), '10.9.77.1', 'AA:BB:CC:00:00:77')")
+    run("INSERT INTO radpostauth (username, pass, reply, authdate, nas_ip) VALUES ('cirl.old', '', 'Access-Accept', NOW() - INTERVAL 2 DAY, '10.9.77.1')")
+    _rlu = "/logs/radius-logins?q=cirl"
+    _rlp = lambda extra="": adm.get(_rlu + extra).get_data(as_text=True)
+    _rl_bad = []
+    for _k, _lbl in _rl.KINDS:
+        _pg1 = _rlp("&reason=" + _k)
+        _want = {"cirl%d@a@b" % _n for _n, c in enumerate(_rl_cases) if c[0] == _k}
+        _got = set(_re2.findall(r">(cirl[^<]*)<", _pg1))
+        if not _want or _got != _want:
+            _rl_bad.append((_k, _want, _got))
+        with flask_app.test_request_context(_rlu + "&reason=" + _k):
+            _, _w, _a = _rl.filters()
+            _kinds = {r["kind"] for r in _rl._finish(_rl.q(_rl.SELECT + _rl.FROM + _w, _a))}
+        if _kinds != {_k}:
+            _rl_bad.append((_k, _kinds))
+    check(not _rl_bad, "RADIUS logins: each refused reason finds exactly the logins shown with that reason %r" % _rl_bad)
+    _rl_all, _rl_ok, _rl_cust = _rlp(), _rlp("&result=accept"), _rlp("&view=customer")
+    _rl_mac = adm.get("/logs/radius-logins?q=aabb.cc00.0077").get_data(as_text=True)
+    _rl_old = _rlp("&from=%s" % (date.today() - timedelta(days=3)).isoformat())
+    _rl_nas = adm.get("/logs/radius-logins?nas=10.9.77.1").get_data(as_text=True)
+    _rl_nas2 = adm.get("/logs/radius-logins?q=cirl&nas=10.10.0.1").get_data(as_text=True)
+    _cnt = lambda h: len(_re2.findall(r">cirl[^<]*<", h))
+    check(_cnt(_rl_all) == 12 and _cnt(_rl_ok) == 1 and _cnt(_rl_mac) == 1 and _cnt(_rl_nas) == 12 and _cnt(_rl_nas2) == 0
+          and "cirl.old" not in _rl_all and "cirl.old" in _rl_old and _cnt(_rl_cust) == 10 and 'data-label="Tries">3<' in _rl_cust
+          and "ci-rl-nas" in _rl_all and "Why?" in _rl_all and "data-live-url" in _rl_all and "data-live-url" not in _rl_cust,
+          "RADIUS logins filters: today by default, username or MAC in any style, result, router, dates, one line per customer %r"
+          % ([_cnt(h) for h in (_rl_all, _rl_ok, _rl_mac, _rl_nas, _rl_nas2, _rl_cust)],))
+    _rl_last = _re2.search(r'data-last="(\d+)"', _rl_all).group(1)
+    _rl_none = adm.get(_rlu + "&after=" + _rl_last)
+    run("INSERT INTO radpostauth (username, pass, reply, authdate, nas_ip) VALUES ('cirl.live', '', 'Access-Accept', NOW(), '10.9.77.1')")
+    _rl_new = adm.get(_rlu + "&after=" + _rl_last)
+    _rl_csv = adm.get("/logs/export.csv?q=cirl&reason=mac").get_data(as_text=True)
+    check(_rl_none.get_data(as_text=True).strip() == "" and _rl_none.headers["X-Last-Id"] == _rl_last
+          and _cnt(_rl_new.get_data(as_text=True)) == 1 and "<html" not in _rl_new.get_data(as_text=True)
+          and int(_rl_new.headers["X-Last-Id"]) > int(_rl_last)
+          and _rl_csv.count("cirl") == 1 and "MAC mismatch" in _rl_csv and "ci-rl-nas" in _rl_csv,
+          "RADIUS logins: live updates bring only the new matching logins; the CSV follows the filters")
+    _rl_redir = adm.get("/logs?result=reject&q=x")
+    _rl_noc, _rl_api = adm.get("/noc").get_data(as_text=True), adm.get("/api/noc").get_json()
+    check(_rl_redir.status_code == 302 and "/logs/radius-logins?" in _rl_redir.headers["Location"] and "result=reject" in _rl_redir.headers["Location"]
+          and _re2.search(r'href="/logs/radius-logins"[^>]*>[^<]*RADIUS logins', _rl_all) and "Login attempts" not in _rl_all
+          and "noc-auth" not in _rl_noc and "noc-audit" in _rl_noc and "auth" not in _rl_api and "audit" in _rl_api
+          and "addAuth" not in _njs and client(ids["reseller"]).get("/logs/radius-logins").status_code == 403,
+          "RADIUS logins is its own entry under Logs (not on Logs & System Health); old login log links lead there; not for resellers")
+    run("DELETE FROM radpostauth WHERE username LIKE 'cirl%%'")
+    run("DELETE FROM subscribers WHERE username LIKE 'cirl%%'")
+    run("DELETE FROM nas WHERE nasname = '10.9.77.1'")
     # ---- IP pool 90 % full: flagged on the pool page and in the dashboard's Needs attention
     run("INSERT INTO ip_pools (name, ranges) VALUES ('ci-pool-full', '10.66.1.1-10.66.1.10')")
     for _k in range(1, 10):
@@ -4923,7 +4989,7 @@ def check_rules(flask_app, ids):
     _pay_ok = st.get("/payments").status_code
     # logs: each log page its own tick
     rf("support", log__login=1, log__act=0, log__sess=0)
-    _lg = [st.get(u).status_code for u in ("/logs", "/logs?tab=activity", "/logs/sessions")]
+    _lg = [st.get(u).status_code for u in ("/logs/radius-logins", "/logs?tab=activity", "/logs/sessions")]
     # My Profile > Change Photo
     rf("reseller", prof__photo=0)
     _ph_off = _rc2.post("/profile/photo/save", data={"_csrf": "ci", "remove": "1"}).status_code

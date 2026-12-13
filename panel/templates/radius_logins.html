@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, simple_pager %}
+{% block title %}RADIUS logins{% endblock %}
+{% block content %}
+{% set one_day = f['from'] == f['to'] %}
+<div class="page-head">
+  <div><h1>RADIUS logins</h1>
+    <p class="sub">Every login the RADIUS server answered, newest first · {{ f['from']|d }}{% if not one_day %} to {{ f['to']|d }}{% endif %}</p></div>
+  <div class="actions">
+    {% if live %}<button class="btn" type="button" id="rl-pause" aria-pressed="false">{{ icon('pause') }}<span>Pause</span></button>{% endif %}
+    {% if can_fn('log.login_x') %}<a class="btn" href="{{ url_for('logs_export', **keep) }}" title="These filters, newest 20,000">{{ icon('download') }}CSV</a>{% endif %}
+  </div>
+</div>
+<section class="panel rad-log">
+  <div class="quickbar">
+    <nav class="seg-tabs" aria-label="Result">
+      {% for k, l in (('', 'All'), ('accept', 'Accepted'), ('reject', 'Refused')) %}<a href="{{ url_for('radius_logins', **dict(keep, result=k, reason='')) }}" {% if f.result == k %}aria-current="page"{% endif %}>{{ l }}</a>{% endfor %}
+    </nav>
+    <nav class="seg-tabs" aria-label="Dates">
+      {% for l, a, b in (('Today', today, today), ('Yesterday', today - day, today - day), ('7 days', today - 6 * day, today)) %}<a href="{{ url_for('radius_logins', **dict(keep, **{'from': a.isoformat(), 'to': b.isoformat()})) }}" {% if f['from'] == a and f['to'] == b %}aria-current="page"{% endif %}>{{ l }}</a>{% endfor %}
+    </nav>
+    <nav class="seg-tabs" aria-label="Show">
+      {% for k, l in (('', 'Every login'), ('customer', 'One line per customer')) %}<a href="{{ url_for('radius_logins', **dict(keep, view=k)) }}" {% if f.view == k %}aria-current="page"{% endif %}>{{ l }}</a>{% endfor %}
+    </nav>
+  </div>
+  <form class="filters panel-body" method="get">
+    {% if f.view %}<input type="hidden" name="view" value="{{ f.view }}">{% endif %}
+    {% if f.result and not f.reason %}<input type="hidden" name="result" value="{{ f.result }}">{% endif %}
+    <div class="search">{{ icon('search') }}<input type="search" name="q" value="{{ f.q }}" placeholder="Username or MAC" aria-label="Username or MAC"></div>
+    <select name="reason" aria-label="Refused because"><option value="">Any reason</option>
+      {% for k, label in kinds %}<option value="{{ k }}" {{ 'selected' if f.reason == k }}>{{ label }}</option>{% endfor %}</select>
+    <select name="nas" aria-label="Router"><option value="">All routers</option>
+      {% for n in routers %}<option value="{{ n.nasname }}" {{ 'selected' if f.nas == n.nasname }}>{{ n.shortname or n.nasname }}</option>{% endfor %}</select>
+    <input type="date" name="from" value="{{ f['from'].isoformat() }}" aria-label="From">
+    <input type="date" name="to" value="{{ f['to'].isoformat() }}" aria-label="To">
+    <select name="per" aria-label="Rows per page">{% for n in pers %}<option {{ 'selected' if per == n }}>{{ n }}</option>{% endfor %}</select>
+    <button class="btn" type="submit">{{ icon('filter') }}Filter</button>
+    {% if keep %}<a class="btn ghost" href="{{ url_for('radius_logins') }}">Clear</a>{% endif %}
+  </form>
+  {% if live %}<p class="rl-live muted" role="status"><span class="live-dot sm" aria-hidden="true"></span> <span id="rl-state">Live: new logins appear by themselves</span></p>{% endif %}
+  <div class="tbl-wrap"{% if not rows %} hidden{% endif %} id="rl-wrap"><table class="tbl live-log">
+    <thead><tr><th>{{ 'Last try' if f.view else 'Time' }}</th><th>Username</th>{% if f.view %}<th class="num">Tries</th>{% endif %}<th>{{ 'Last result' if f.view else 'Result' }}</th><th>Reason</th><th>Router</th><th>MAC</th></tr></thead>
+    <tbody id="rl-rows"{% if live %} data-live-url="{{ url_for('radius_logins', **keep) }}" data-last="{{ last }}"{% endif %}>{% include "_radius_login_rows.html" %}</tbody>
+  </table></div>
+  <div class="empty" id="rl-empty"{% if rows %} hidden{% endif %}><h3>No logins</h3><p>Nothing matches these filters between {{ f['from']|d }} and {{ f['to']|d }}.</p></div>
+  {{ simple_pager(page, more, keep, 'radius_logins') }}
+</section>
+{% endblock %}
+{% block scripts %}{% if live %}<script src="{{ asset('js/radlog.js') }}"></script>{% endif %}{% endblock %}

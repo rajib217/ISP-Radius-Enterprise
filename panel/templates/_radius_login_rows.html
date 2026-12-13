@@ -1,0 +1,10 @@
+{% for r in rows %}<tr{% if fresh %} class="fresh"{% endif %}>
+  <td class="mono nowrap" data-card="key" data-label="Time">{{ r.authdate|dt('%d %b %Y, %H:%M:%S') }}</td>
+  <td data-card="title" data-label="Username">{% if r.sub_id and can('subscribers') %}<a class="mono" href="{{ url_for('subscriber_view', sid=r.sub_id) }}">{{ r.username }}</a>{% else %}<b class="mono">{{ r.username or '(empty)' }}</b>{% endif %}</td>
+  {% if r.n is defined %}<td class="num" data-card="key" data-label="Tries">{{ '{:,}'.format(r.n) }}</td>{% endif %}
+  <td data-card="key" data-label="Result"><span class="badge {{ 'ok' if r.ok else 'bad' }}">{{ 'Accepted' if r.ok else 'Refused' }}</span></td>
+  <td data-label="Reason"{% if not r.ok %} data-card="key"{% endif %}>{% if r.ok %}<span class="muted">—</span>{% else %}<span class="reason {{ r.tone }}"{% if r.reason %} title="{{ r.reason }}"{% endif %}>{{ r.why }}</span>{% if r.username and can('subscribers') %} <a class="btn sm" href="{{ url_for('diagnose_page', user=r.username) }}">Why?</a>{% endif %}{% endif %}</td>
+  <td class="nowrap" data-card="key" data-label="Router"{% if r.nas_ip %} title="{{ r.nas_ip }}"{% endif %}>{{ r.router or '—' }}</td>
+  <td class="mono nowrap" data-label="MAC"{% if r.mac %} data-card="key"{% endif %}>{{ r.mac or '—' }}</td>
+</tr>
+{% endfor %}

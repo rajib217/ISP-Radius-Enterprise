@@ -134,7 +134,7 @@ STRUCTURE = [
        match=["notify_send", "notify_batch_delete"]),
     _g("logs", "Logs", "file", module="logs", items=[
         _i("Logs & System Health", "noc", ["noc", "noc_settings"]),
-        _i("Login attempts", "logs", none_of=["tab"], fn="log.login"),
+        _i("RADIUS logins", "radius_logins", fn="log.login"),
         _i("Panel activity", "logs", args={"tab": "activity"}, fn="log.act"),
         _i("Sessions", "logs_sessions", fn="log.sess"),
         _i("Bulk jobs", "bulk_jobs", ["bulk_jobs"]),

@@ -1,86 +1,22 @@
-"""Logs & System Health: live RADIUS logins (with the reason a login was refused), staff actions and router health.
+"""Logs & System Health: router health, staff actions and the last hour's logins (the logins: mod_radlog).
 
 The page polls /api/noc every 3 seconds and only asks for rows newer than the ones it already shows, so each
 poll is a couple of indexed queries. Router figures come from the isp-panel-noc service (noc.py, every 30 s).
 """
 import re
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 
 from flask import abort, flash, jsonify, redirect, render_template, request, url_for
 
 import core
 from core import audit, commit, q, route
 
-AUTH_ROWS = 100
 AUDIT_ROWS = 60
 
 
 def _staff_only():
     if core.my_downline() is not None:     # sellers would see other sellers' customers here
         abort(403)
-
-
-def _norm_mac(text):
-    return re.sub(r"[^0-9A-F]", "", (text or "").upper())
-
-
-def explain(row, sub):
-    """Plain reason for one post-auth row. Uses FreeRADIUS's own message when there is one, and the customer's
-    record to tell the common cases apart (MAC lock, expiry, suspension) when the message is vague."""
-    if row["reply"] == "Access-Accept":
-        return "OK", "ok"
-    raw = (row.get("reason") or "").strip()
-    low = raw.lower()
-    if not sub:
-        return "Unknown user (not in the panel)", "bad"
-    when = row["authdate"].date() if isinstance(row.get("authdate"), datetime) else date.today()
-    exp = sub.get("expiry_date")
-    grace = sub.get("grace_until")
-    if grace and exp and grace > exp:
-        exp = grace
-    bound, seen = _norm_mac(sub.get("mac_bind")), _norm_mac(row.get("mac"))
-    if "expired" in low or "expiration" in low:
-        return "Expired", "warn"
-    if bound and seen and bound != seen:
-        return "MAC mismatch (locked to %s)" % sub["mac_bind"], "bad"
-    if "multiple logins" in low or "simultaneous" in low:
-        return "Already online (device limit)", "warn"
-    if sub.get("status") == "suspended" or sub.get("net_disabled"):
-        return "Suspended / internet disabled", "bad"
-    if any(k in low for k in ("password", "chap", "does not match", "incorrect", "login incorrect")):
-        return "Wrong password", "bad"
-    if exp and exp < when:
-        return "Expired", "warn"
-    if "no \"known good\" password" in low or "not found" in low:
-        return "No password set for this user", "bad"
-    return (raw[:120] or "Refused"), "bad"
-
-
-def _auth_rows(after):
-    try:
-        rows = q("SELECT id, username, reply, authdate, reason, nas_ip, mac FROM radpostauth WHERE id > %s "
-                 "ORDER BY id DESC LIMIT %s", (after, AUTH_ROWS))
-    except Exception:          # columns arrive with install.sh; until then show what radpostauth has
-        rows = q("SELECT id, username, reply, authdate FROM radpostauth WHERE id > %s ORDER BY id DESC LIMIT %s",
-                 (after, AUTH_ROWS))
-    if not rows:
-        return []
-    names = list({r["username"] for r in rows if r["username"]})
-    subs = {}
-    if names:
-        subs = {s["username"]: s for s in q(
-            "SELECT username, status, expiry_date, grace_until, mac_bind, net_disabled FROM subscribers "
-            "WHERE username IN (%s)" % ",".join(["%s"] * len(names)), names)}
-    nas = {n["nasname"]: n["shortname"] for n in q("SELECT nasname, shortname FROM nas")}
-    out = []
-    for r in rows:
-        why, tone = explain(r, subs.get(r["username"]))
-        out.append({"id": r["id"], "user": r["username"] or "", "ok": r["reply"] == "Access-Accept",
-                    "time": r["authdate"].strftime("%H:%M:%S") if r.get("authdate") else "",
-                    "date": r["authdate"].strftime("%d %b %Y") if r.get("authdate") else "",
-                    "reason": why, "tone": tone, "nas": nas.get(r.get("nas_ip") or "", r.get("nas_ip") or ""),
-                    "mac": r.get("mac") or ""})
-    return out
 
 
 def _audit_rows(after):
@@ -144,7 +80,7 @@ def api_noc():
     def num(key):
         v = request.args.get(key, "0")
         return int(v) if v.isdigit() else 0
-    return jsonify(auth=_auth_rows(num("auth")), audit=_audit_rows(num("audit")), health=_health(),
+    return jsonify(audit=_audit_rows(num("audit")), health=_health(),
                    service=_service(), summary=_summary(), time=datetime.now().strftime("%H:%M:%S"))
 
 

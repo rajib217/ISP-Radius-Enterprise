@@ -4,9 +4,8 @@
   var root = document.getElementById("noc");
   if (!root) return;
   var API = root.dataset.api, EVERY = 3000, KEEP = 200;
-  var lastAuth = 0, lastAudit = 0, paused = false, filter = "all", timer = null, busy = false;
-  var authBody = document.querySelector("#noc-auth tbody"), auditBody = document.querySelector("#noc-audit tbody");
-  var q = document.getElementById("noc-q");
+  var lastAudit = 0, paused = false, timer = null, busy = false;
+  var auditBody = document.querySelector("#noc-audit tbody");
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -20,36 +19,6 @@
     if (s === null || s === undefined) return "—";
     var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
     return d ? d + "d " + h + "h" : h ? h + "h " + m + "m" : m + "m";
-  }
-
-  function visible(tr) {
-    var text = q && q.value.trim().toLowerCase();
-    if (filter === "reject" && tr.dataset.ok === "1") return false;
-    return !text || tr.dataset.search.indexOf(text) >= 0;
-  }
-  function applyFilter() {
-    Array.prototype.forEach.call(authBody.rows, function (tr) { tr.hidden = !visible(tr); });
-  }
-
-  function addAuth(rows) {
-    rows.slice().reverse().forEach(function (r) {        // oldest first, so the newest ends on top
-      var tr = el("tr", "fresh");
-      tr.dataset.ok = r.ok ? "1" : "0";
-      tr.dataset.search = (r.user + " " + r.mac).toLowerCase();
-      var t = td(r.time, "mono nowrap", "Time"); t.title = r.date; t.dataset.card = "key";
-      var u = td("", "", "Username"); u.dataset.card = "title"; u.appendChild(el("b", "mono", r.user || "(empty)"));
-      var res = td("", "", "Result"); res.dataset.card = "key"; res.appendChild(badge(r.ok ? "Accept" : "Reject", r.ok ? "ok" : "bad"));
-      var why = td("", "", "Reason"); if (!r.ok) why.dataset.card = "key";      /* phones: a reason line only when refused */
-      why.appendChild(r.ok ? el("span", "muted", "—") : el("span", "reason " + r.tone, r.reason));
-      var nas = td(r.nas || "—", "nowrap", "Router"); nas.dataset.card = "key";
-      var mac = td(r.mac || "—", "mono nowrap", "MAC"); if (!r.ok && r.mac) mac.dataset.card = "key";
-      tr.append(t, u, res, why, nas, mac);
-      tr.hidden = !visible(tr);
-      authBody.insertBefore(tr, authBody.firstChild);
-      setTimeout(function () { tr.classList.remove("fresh"); }, 1500);
-    });
-    while (authBody.rows.length > KEEP) authBody.deleteRow(-1);
-    document.getElementById("noc-auth-empty").hidden = authBody.rows.length > 0;
   }
 
   function addAudit(rows) {
@@ -127,11 +96,10 @@
   function tick() {
     if (paused || document.hidden || busy) return;
     busy = true;
-    fetch(API + "?auth=" + lastAuth + "&audit=" + lastAudit, { credentials: "same-origin", headers: { Accept: "application/json" } })
+    fetch(API + "?audit=" + lastAudit, { credentials: "same-origin", headers: { Accept: "application/json" } })
       .then(function (r) { if (r.status === 403 || r.redirected) { paused = true; } return r.ok ? r.json() : null; })
       .then(function (d) {
         if (!d) return;
-        if (d.auth.length) { addAuth(d.auth); lastAuth = Math.max(lastAuth, d.auth[0].id); }
         if (d.audit.length) { addAudit(d.audit); lastAudit = Math.max(lastAudit, d.audit[0].id); }
         renderRouters(d.health);
         renderService(d.service, d.time);
@@ -147,14 +115,6 @@
     this.querySelector("span").textContent = paused ? "Resume" : "Pause";
     if (!paused) tick();
   });
-  Array.prototype.forEach.call(document.querySelectorAll("[data-auth-filter]"), function (b, _, all) {
-    b.addEventListener("click", function () {
-      filter = b.dataset.authFilter;
-      Array.prototype.forEach.call(document.querySelectorAll("[data-auth-filter]"), function (o) { o.setAttribute("aria-selected", o === b ? "true" : "false"); });
-      applyFilter();
-    });
-  });
-  if (q) q.addEventListener("input", applyFilter);
   document.addEventListener("visibilitychange", function () { if (!document.hidden) tick(); });
   tick();
   timer = setInterval(tick, EVERY);

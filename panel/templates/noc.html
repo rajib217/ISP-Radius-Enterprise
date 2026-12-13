@@ -3,7 +3,7 @@
 {% block title %}Logs & System Health{% endblock %}
 {% block content %}
 <div class="page-head">
-  <div><h1>Logs &amp; System Health</h1><p class="sub">Live RADIUS logins, staff actions and router health. Updates every 3 seconds.</p></div>
+  <div><h1>Logs &amp; System Health</h1><p class="sub">Router health and staff actions, live. Updates every 3 seconds.</p></div>
   <span class="grow"></span>
   <span class="svc-pill" id="noc-svc" role="status"><span class="dot"></span><span class="txt">Checking the NOC service…</span></span>
   <button class="btn" type="button" id="noc-pause" aria-pressed="false">{{ icon('pause') }}<span>Pause</span></button>
@@ -14,7 +14,7 @@
   <section class="kpi-grid" aria-label="Last hour">
     <div class="kcard"><span class="kcard-top"><span class="kcard-k">Online now</span><span class="live-dot" aria-hidden="true"></span></span><span class="kcard-v" data-sum="online">—</span><span class="kcard-s">open PPPoE sessions</span></div>
     <div class="kcard"><span class="kcard-top"><span class="kcard-k">Accepted, last hour</span></span><span class="kcard-v" data-sum="accept">—</span><span class="kcard-s">Access-Accept</span></div>
-    <div class="kcard"><span class="kcard-top"><span class="kcard-k">Refused, last hour</span></span><span class="kcard-v bad-text" data-sum="reject">—</span><span class="kcard-s" id="noc-top-reason">Access-Reject</span></div>
+    <div class="kcard"><span class="kcard-top"><span class="kcard-k">Refused, last hour</span></span><span class="kcard-v bad-text" data-sum="reject">—</span><span class="kcard-s">{% if can_fn('log.login') %}<a href="{{ url_for('radius_logins', result='reject') }}">See who and why</a>{% else %}Access-Reject{% endif %}</span></div>
     <div class="kcard"><span class="kcard-top"><span class="kcard-k">Routers</span></span><span class="kcard-v" data-sum="routers">—</span><span class="kcard-s" data-sum="routers-sub">waiting for the first round</span></div>
   </section>
 
@@ -24,22 +24,7 @@
   </section>
 
   <div class="cols">
-    <section class="panel c-7">
-      <div class="panel-head"><h2>RADIUS logins</h2>
-        <div class="seg-tabs" role="tablist" aria-label="Which logins">
-          <button type="button" role="tab" aria-selected="true" data-auth-filter="all">All</button>
-          <button type="button" role="tab" aria-selected="false" data-auth-filter="reject">Refused</button>
-        </div>
-        <input type="search" id="noc-q" placeholder="Filter by username or MAC" class="w-220" aria-label="Filter logins">
-      </div>
-      <div class="tbl-wrap"><table class="tbl live-log" id="noc-auth">
-        <thead><tr><th>Time</th><th>Username</th><th>Result</th><th>Reason</th><th>Router</th><th>MAC</th></tr></thead>
-        <tbody></tbody>
-      </table></div>
-      <div class="empty" id="noc-auth-empty"><p>No logins recorded yet.</p></div>
-    </section>
-
-    <section class="panel c-5">
+    <section class="panel c-12">
       <div class="panel-head"><h2>Staff actions</h2><a class="aside" href="{{ url_for('logs', tab='activity') }}">Full log</a></div>
       <div class="tbl-wrap"><table class="tbl live-log" id="noc-audit">
         <thead><tr><th>Time</th><th>Staff</th><th>Action</th><th>Target</th></tr></thead>

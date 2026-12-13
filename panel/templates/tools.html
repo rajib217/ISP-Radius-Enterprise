@@ -34,7 +34,7 @@
   </section>
 
   <section class="panel c-12">
-    <div class="panel-head"><h2>Recent login attempts</h2><span class="aside">Last 30 answered by the RADIUS server{% if can('logs') %} · <a href="{{ url_for('noc') }}">all in Logs &amp; System Health</a>{% endif %}</span></div>
+    <div class="panel-head"><h2>Recent login attempts</h2><span class="aside">Last 30 answered by the RADIUS server{% if can('logs') and can_fn('log.login') %} · <a href="{{ url_for('radius_logins') }}">all in Logs &gt; RADIUS logins</a>{% endif %}</span></div>
     {% if logins %}
     <div class="tbl-wrap"><table class="tbl">
       <thead><tr><th>Time</th><th>Username</th><th>Result</th><th>Reason</th><th>Router</th></tr></thead>

@@ -1418,9 +1418,7 @@ dialog.modal.drawer .modal-body { align-content: start; }
 @keyframes row-in { from { background: var(--accent-soft); } }
 .reason { font-weight: 500; }
 .reason.bad { color: var(--offline-text); } .reason.warn { color: var(--expiring-text); }
-#noc .panel-head .w-220 { width: 220px; }
-#noc .panel-head .seg-tabs { margin-left: auto; }
-@media (max-width: 767px) { #noc .panel-head .w-220 { width: 100%; } .rgrid { grid-template-columns: 1fr; } }
+@media (max-width: 767px) { .rgrid { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { .rdot.up::after, .live-log tr.fresh { animation: none; } }
 .live-log .reason { white-space: nowrap; }
 
@@ -3484,3 +3482,7 @@ img, video, iframe { max-width: 100%; }
 .sel-chip { font: 500 12px/1 var(--font-ui); padding: 4px 8px; border: 1px solid var(--rule); border-radius: 999px; background: var(--surface); color: inherit; cursor: pointer; }
 .sel-chip:hover, .sel-chip:focus-visible { border-color: var(--accent); color: var(--accent); }
 @media print { .sel-chips { display: none; } }
+
+/* Logs > RADIUS logins */
+.rad-log .filters { padding-bottom: 8px; }
+.rad-log .rl-live { display: flex; align-items: center; gap: 8px; margin: 0; padding: 0 16px 10px; font-size: 12px; }

@@ -249,8 +249,8 @@ def logs_export():
         rows = q("SELECT created_at, admin, action, target, detail, ip FROM audit_log ORDER BY id DESC LIMIT 20000")
         return _csv("panel-activity", ["time", "who", "action", "target", "detail", "ip"],
                     [(r["created_at"], r["admin"], r["action"], r["target"], r["detail"], r["ip"]) for r in rows])
-    rows = q("SELECT authdate, username, reply FROM radpostauth ORDER BY id DESC LIMIT 20000")
-    return _csv("login-attempts", ["time", "username", "result"], [(r["authdate"], r["username"], r["reply"]) for r in rows])
+    import mod_radlog
+    return _csv("radius-logins", ["time", "username", "result", "reason", "router", "mac"], mod_radlog.csv_rows())
 
 
 @route("/logs/sessions.csv", module="logs")
