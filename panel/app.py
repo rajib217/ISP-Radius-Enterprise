@@ -835,6 +835,10 @@ def read_sub_form(form, creating, sub_id=0):
             errors["password"] = "4-64 characters, no spaces."
     elif data["password"] and not PASSWORD_RE.match(data["password"]):
         errors["password"] = "4-64 characters, no spaces. Leave empty to keep the current one."
+    if data["password"] and "password" not in errors:
+        why = radius.password_hazard(data["password"])        # FreeRADIUS would evaluate or reshape such a value (N-01)
+        if why:
+            errors["password"] = "This password cannot be used: %s." % why
     if len(data["full_name"]) > 128:
         errors["full_name"] = "Too long (128 max)."
     if not PHONE_RE.match(data["phone"]):
@@ -1696,6 +1700,8 @@ def import_csv():
                     pw = row.get("password", "")
                     if pw and not PASSWORD_RE.match(pw):
                         raise ValueError("password must be 4-64 characters without spaces")
+                    if pw and radius.password_hazard(pw):
+                        raise ValueError("password cannot be used: %s" % radius.password_hazard(pw))
                     plan = None
                     if row.get("plan"):
                         plan = plans.get(row["plan"].lower())

@@ -420,6 +420,10 @@ def subscriber_password(sid):
     if not core.PASSWORD_RE.match(pw):
         flash("The password must be 4 to 64 characters with no spaces.", "error")
         return _back(sid)
+    why = radius.password_hazard(pw)                 # FreeRADIUS would evaluate or reshape such a value (N-01)
+    if why:
+        flash("This password cannot be used: %s. Nothing was changed." % why, "error")
+        return _back(sid)
     with get_db().cursor() as cur:
         radius.sync_subscriber(cur, sub["username"], _plan(sub["plan_id"]), sub["status"], sub["expiry_date"],
                                sub["static_ip"], password=pw)

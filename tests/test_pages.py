@@ -6284,6 +6284,9 @@ def check_rules(flask_app, ids):
     _cf_src = open(os.path.join(ROOT, "panel", "templates", "collect_form.html"), encoding="utf-8").read()
     check("for chip in (500, 1000, 2000)" in _cf_src and "due.total >= chip" in _cf_src,
           "quick chips are rendered only when the due covers them")
+    # ---- S0: no unsafe password value reaches FreeRADIUS (audit finding N-01); the checks live in tests/test_password_safety.py
+    import test_password_safety
+    test_password_safety.run_checks(check, flask_app, ids, db, radius)
     return bad
 
 

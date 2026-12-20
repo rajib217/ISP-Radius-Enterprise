@@ -420,6 +420,8 @@ def portal_password():
         flash("The new password must be 6 to 64 characters.", "error")
     elif new != again:
         flash("The two new passwords do not match.", "error")
+    elif radius.password_hazard(new):                # FreeRADIUS would evaluate or reshape such a value (N-01)
+        flash("This password cannot be used: %s. Nothing was changed." % radius.password_hazard(new), "error")
     else:
         with core.get_db().cursor() as c:
             radius.sync_subscriber(c, sub["username"], mod_subs._plan(sub["plan_id"]), sub["status"], sub["expiry_date"],
