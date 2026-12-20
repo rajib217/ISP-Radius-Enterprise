@@ -16,6 +16,7 @@ Older backups are a bare .sql.gz (database only); they still restore. Not includ
 """
 import glob
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -207,6 +208,7 @@ def make_dump(label=""):
     finally:
         if os.path.exists(part):
             os.remove(part)
+    write_checksum(final)
     return name
 
 
@@ -257,19 +259,143 @@ def load_dump(path):
             raise BackupError(err[-300:] or "The database refused the file.")
 
 
+# ------------------------------------------------------------------ S2: integrity, hold, numbering (audit E19-E21, E23, E12)
+# These are interim protections inside the panel. The plan's full restore design (a root command that stops every service and
+# locks the database account, encrypted archive, named operators: plan 16.2-16.5) is NOT built; see docs/REMEDIATION_MASTER_REPORT.md.
+def checksum_path(path):
+    return path + ".sha256"
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(4 * 1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_checksum(path):
+    """Write <file>.sha256 next to a finished backup (E23: a damaged or changed copy shows only when someone opens it)."""
+    sidecar = checksum_path(path)
+    with open(sidecar, "w") as f:
+        f.write("%s  %s\n" % (_sha256_file(path), os.path.basename(path)))
+    os.chmod(sidecar, 0o640)
+
+
+def verify_checksum(path):
+    """True when the file matches its .sha256, False when there is no checksum to compare with (older files, uploads,
+    Drive downloads). Raises BackupError when it does not match."""
+    sidecar = checksum_path(path)
+    if not os.path.isfile(sidecar):
+        return False
+    try:
+        want = open(sidecar).read().split()[0]
+    except (OSError, IndexError):
+        raise BackupError("The checksum file of this backup cannot be read, so the backup is not trusted.")
+    if _sha256_file(path) != want:
+        raise BackupError("This backup file has changed or is damaged since it was made (its checksum does not match).")
+    return True
+
+
+def remove_backup(name):
+    """Delete a backup file and its checksum."""
+    for p in (os.path.join(DIR, name), checksum_path(os.path.join(DIR, name))):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+HOLD_STALE_SECONDS = 900      # a restore that wrote "running" but holds no lock for this long is treated as dead
+
+
+def restore_hold():
+    """True while a restore is running: the panel must book no money (E19). The worker holds the backup lock while it runs;
+    a status that says 'running' with no lock counts only for HOLD_STALE_SECONDS, so a killed worker cannot close payments
+    for ever. This is an interim layer, not the plan's full closing rule."""
+    try:
+        st = read_status()
+        if st.get("state") != "running" or st.get("kind") != "restore":
+            return False
+        if busy():
+            return True
+        return time.time() - float(st.get("started") or 0) < HOLD_STALE_SECONDS
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def drain_requests(conn, timeout=600):
+    """After the hold is on: wait until no other transaction of this database is open, so a booking that began before the
+    hold lands in the safety copy (plan H12). Returns when quiet; raises BackupError after `timeout` seconds (nothing changed)."""
+    deadline, cur = time.time() + timeout, conn.cursor()
+    while True:
+        try:
+            cur.execute("SELECT COUNT(*) AS c FROM information_schema.INNODB_TRX WHERE trx_mysql_thread_id <> CONNECTION_ID()")
+            open_n = int(cur.fetchone()["c"])
+        except Exception:                         # no PROCESS right: look at our own busy connections instead
+            cur.execute("SHOW FULL PROCESSLIST")
+            me = conn.thread_id()
+            open_n = sum(1 for r in cur.fetchall() if r.get("Id") != me and r.get("Command") not in ("Sleep", "Daemon", "Binlog Dump"))
+        conn.rollback()
+        if open_n == 0:
+            return
+        if time.time() > deadline:
+            raise BackupError("Bookings are still running after %d seconds, so the restore did not start. Nothing was changed." % timeout)
+        time.sleep(1)
+
+
+def capture_counters(conn):
+    """{table: next row number} for every table of this database, taken just before a restore loads an older dump."""
+    cur = conn.cursor()
+    cur.execute("SELECT table_name AS t, auto_increment AS a FROM information_schema.tables "
+                "WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND auto_increment IS NOT NULL")
+    out = {r["t"]: int(r["a"]) for r in cur.fetchall()}
+    conn.rollback()
+    return out
+
+
+def apply_counters(conn, floors):
+    """After the load: no table may hand out a number that was already used before the restore (E21). Receipt numbers,
+    payment and ledger ids and customer ids all come from these counters. Returns how many tables were moved forward."""
+    cur, moved = conn.cursor(), 0
+    for table, floor in sorted(floors.items()):
+        if not re.match(r"^[A-Za-z0-9_]+$", table):
+            continue
+        try:
+            cur.execute("SELECT auto_increment AS a FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = %s", (table,))
+            row = cur.fetchone()
+            now = int(row["a"]) if row and row["a"] is not None else 0
+            if row is not None and floor > now:
+                cur.execute("ALTER TABLE `%s` AUTO_INCREMENT = %d" % (table, floor))
+                moved += 1
+        except Exception:                          # a table the restored data no longer has: nothing to move
+            conn.rollback()
+    conn.commit()
+    return moved
+
+
+def table_times(conn):
+    cur = conn.cursor()
+    cur.execute("SELECT table_name AS t, create_time AS c FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'")
+    out = {r["t"]: r["c"] for r in cur.fetchall()}
+    conn.rollback()
+    return out
+
+
+PRE_RESTORE_KEEP_DAYS = 5 * 365      # decision D23: evidence is kept 5 years (unless the accountant says longer)
+
+
 def prune_local(keep):
-    """Keep the newest `keep` automatic / manual backups and the newest 3 made before a restore. Uploaded and
-    Drive-downloaded files stay 30 days (the newest 3 always stay), so they cannot fill the disk."""
+    """Keep the newest `keep` automatic / manual backups. Safety copies made before a restore are evidence: they stay
+    PRE_RESTORE_KEEP_DAYS (5 years, D23), not only the newest 3 (E20). Uploaded and Drive-downloaded files stay 30 days
+    (the newest 3 always stay), so they cannot fill the disk."""
     rows = [r for r in list_backups() if r["kind"] in ("auto", "manual")]
     gone = rows[max(keep, 1):]
-    gone += [r for r in list_backups() if r["kind"] == "pre-restore"][3:]
+    gone += [r for r in list_backups() if r["kind"] == "pre-restore" and (datetime.now() - r["mtime"]).days > PRE_RESTORE_KEEP_DAYS]
     other = [r for r in list_backups() if r["kind"] in ("uploaded", "drive")]
     gone += [r for r in other[3:] if (datetime.now() - r["mtime"]).days > 30]
     for r in gone:
-        try:
-            os.remove(os.path.join(DIR, r["name"]))
-        except OSError:
-            pass
+        remove_backup(r["name"])
 
 
 def clean_leftovers():
@@ -331,9 +457,10 @@ def make_backup(label=""):
         os.chmod(part, 0o640)
         os.replace(part, final)
     finally:
-        for p in (part, db_path):
+        for p in (part, db_path, checksum_path(db_path)):
             if os.path.exists(p):
                 os.remove(p)
+    write_checksum(final)
     return name
 
 
@@ -477,23 +604,46 @@ def _run_sql_file(path):
 
 
 def after_restore():
-    """Sign everyone in again (the user ids in the restored data may belong to other people now) and say whether
-    saved secrets can be read with this server's key. Returns a warning or ''."""
+    """Sign everyone in again (the user ids in the restored data may belong to other people now), put right what an older
+    backup brings back (E24, E25), and say whether saved secrets can be read with this server's key. Returns a warning or ''."""
     import db
     conn = db.connect()
+    notes = []
     try:
         with conn.cursor() as cur:
             db.save_setting(cur, "session_epoch", "%d" % int(time.time() * 1000))
             cur.execute("SELECT skey, svalue FROM settings WHERE svalue LIKE 'enc:v1:%%'")
             bad = [r["skey"] for r in cur.fetchall() if db._try_decrypt(r["svalue"]) is None]
+            # E24: messages and disconnects that were waiting when the backup was taken are old news: never send them now
+            try:
+                cur.execute("UPDATE outbox SET status = 'failed', error = 'Held back after a restore: it was waiting in the backup' "
+                            "WHERE status = 'pending'")
+                held = cur.rowcount
+                cur.execute("DELETE FROM coa_queue")
+                dropped = cur.rowcount
+                if held or dropped:
+                    notes.append("%d waiting message(s) were held back and %d queued disconnect(s) were dropped (they came with the backup)." % (held, dropped))
+            except Exception:
+                conn.rollback()
+            # E25: an unfinished bKash payment that comes back as 'pending' may already have been booked and lost by the restore
+            try:
+                pend = 0
+                for table in ("portal_payments", "topups"):
+                    cur.execute("SELECT COUNT(*) AS c FROM %s WHERE status = 'pending'" % table)
+                    pend += int(cur.fetchone()["c"])
+                if pend:
+                    notes.append("%d unfinished bKash payment(s) came back as 'pending'. Check each one against the bKash statement before "
+                                 "entering it by hand: the panel's background check may book it again." % pend)
+            except Exception:
+                conn.rollback()
         conn.commit()
     finally:
         conn.close()
     if bad:
-        return ("%d saved secret setting(s) cannot be read with this server's key (the backup is from another server, or "
-                "PANEL_SETTINGS_KEY changed): %s. Copy that server's PANEL_SETTINGS_KEY into panel.env, or type them again."
-                % (len(bad), ", ".join(bad[:8])))
-    return ""
+        notes.insert(0, "%d saved secret setting(s) cannot be read with this server's key (the backup is from another server, or "
+                        "PANEL_SETTINGS_KEY changed): %s. Copy that server's PANEL_SETTINGS_KEY into panel.env, or type them again."
+                        % (len(bad), ", ".join(bad[:8])))
+    return " ".join(notes)
 
 
 # ------------------------------------------------------------------ Google Drive (OAuth for devices)
@@ -723,11 +873,25 @@ def job_backup(label="manual"):
 def job_restore(name):
     with Lock():
         path = path_of(name)
+        # from here the panel books no money (restore_hold(): status 'running' + this lock)
         write_status(state="running", kind="restore", started=int(time.time()), msg="Checking the file…", file=name)
         clean_leftovers()
         safety, temps = None, []
         try:
             check_backup(path, deep=True)
+            try:
+                checked = verify_checksum(path)
+            except BackupError as e:
+                raise BackupError("Restore not started: %s Nothing was changed." % e)
+            write_status(msg="Waiting for bookings that are still running…")
+            import db
+            gate = db.connect()
+            try:
+                drain_requests(gate)
+                floors = capture_counters(gate)
+                before = table_times(gate)
+            finally:
+                gate.close()
             write_status(msg="Saving the current data and files first…")
             safety = make_backup("pre-restore")
             write_status(msg="Restoring %s… the panel may show errors for a short while." % name)
@@ -750,6 +914,8 @@ def job_restore(name):
                     raise BackupError("The restore failed and putting the old data back also failed. The old data is in "
                                       "%s. Reason: %s" % (safety, e))
             notes = []
+            if not checked:
+                notes.append("This backup has no checksum, so it could not be checked against changes.")
             try:
                 files = restore_files(path)
                 if files:
@@ -758,6 +924,17 @@ def job_restore(name):
                 notes.append("The database was restored but the files were not (%s); they are in %s." % (e, safety))
             write_status(msg="Bringing the tables up to date…")
             notes += [w for w in (apply_schema(), after_restore()) if w]
+            after = db.connect()
+            try:
+                moved = apply_counters(after, floors)
+                times = table_times(after)
+            finally:
+                after.close()
+            if moved:
+                notes.append("Row numbers (receipts, payments, ledgers, customers) continue after the highest number used before the restore, so no number is used twice.")
+            kept = sorted(t for t, c in before.items() if c is not None and times.get(t) == c)
+            if kept:
+                notes.append("Tables newer than this backup were kept as they are: %s." % ", ".join(kept[:20]))
             bad = any("failed" in n or "cannot be read" in n or "were not" in n for n in notes)
             write_status(state="error" if bad else "ok",
                          msg="Restored from %s. %s Everyone signs in again. The data before the restore is kept as %s."

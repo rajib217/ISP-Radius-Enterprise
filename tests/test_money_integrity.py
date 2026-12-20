@@ -813,7 +813,7 @@ def t_e7():
         fh.write("#!/usr/bin/env bash\necho '-- dump started'\nexit 1\n")          # a dump that starts and then fails
     with open(os.path.join(tmp, "run.sh"), "w", newline="\n") as fh:
         fh.write('set -euo pipefail\ndie() { echo "DIE: $*" >&2; exit 7; }\nchmod +x ./fake-dump\n'
-                 'DB_NAME=race_e7 HISTORY_TABLES="" DUMP=./fake-dump FILE=./out.sql.gz\n' + src[a:b] + "\necho RESULT-BACKUP-KEPT\n")
+                 'DB_NAME=race_e7 HISTORY_TABLES="" DUMP=./fake-dump FILE=./out.sql.gz NEW_DIR=./new-code-dir\nmkdir -p "$NEW_DIR"\n' + src[a:b] + "\necho RESULT-BACKUP-KEPT\n")
     try:
         r = subprocess.run(["bash", "run.sh"], cwd=tmp, capture_output=True, text=True, timeout=60)
     except FileNotFoundError:

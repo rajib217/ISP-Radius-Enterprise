@@ -292,6 +292,9 @@ def ingest(text, sender, source):
     s = cfg()
     if s.get("bksms_on") != "1":
         return {"ok": False, "status": "off"}
+    import backuplib
+    if backuplib.restore_hold():            # a restore is replacing the database: book nothing now (audit E19)
+        return {"ok": False, "status": "held", "why": "a restore is running"}
     if not sender_ok(sender, s.get("bksms_senders", DEFAULT_SENDERS)):
         return {"ok": True, "status": "ignored", "why": "sender is not allowed"}
     p = parse(text)

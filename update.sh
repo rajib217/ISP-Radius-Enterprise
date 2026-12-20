@@ -112,14 +112,20 @@ for t in $HISTORY_TABLES; do
   fi
 done
 umask 077
+# Every dump command must succeed on its own (audit finding E7): the old group ended with `true`, so a dump that failed
+# half way still looked like a good backup. `|| exit` makes the group fail, and pipefail passes that on to the `if`.
 if ! {
-  "$DUMP" --single-transaction --quick --routines --triggers --hex-blob "${IGNORE[@]}" "$DB_NAME"
-  (( ${#NODATA[@]} )) && "$DUMP" --no-data --skip-add-drop-table "$DB_NAME" "${NODATA[@]}" | sed 's/^CREATE TABLE /CREATE TABLE IF NOT EXISTS /'
-  true
+  "$DUMP" --single-transaction --quick --routines --triggers --hex-blob "${IGNORE[@]}" "$DB_NAME" || exit 11
+  if (( ${#NODATA[@]} )); then
+    "$DUMP" --no-data --skip-add-drop-table "$DB_NAME" "${NODATA[@]}" | sed 's/^CREATE TABLE /CREATE TABLE IF NOT EXISTS /' || exit 12
+  fi
 } | gzip -6 > "$FILE.part"; then
   rm -f "$FILE.part"; rm -rf "$NEW_DIR"; die "The database backup failed. Nothing was changed."
 fi
 gzip -t "$FILE.part" || { rm -f "$FILE.part"; rm -rf "$NEW_DIR"; die "The backup file is damaged. Nothing was changed."; }
+# a complete dump ends with a marker line; a dump cut short does not (the panel's own backup checks the same, backuplib.check_dump)
+gzip -dc "$FILE.part" | tail -c 400 | grep -q "Dump completed" \
+  || { rm -f "$FILE.part"; rm -rf "$NEW_DIR"; die "The database backup is incomplete (no end marker). Nothing was changed."; }
 mv "$FILE.part" "$FILE"
 umask 022
 echo "   $FILE ($(du -h "$FILE" | cut -f1))"

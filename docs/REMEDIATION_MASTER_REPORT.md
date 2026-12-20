@@ -121,6 +121,18 @@ Nothing below was invented. Each item says what is missing and which work waits 
 * **Findings already fixed with test evidence (historical):** none. Only the new audit findings N-01 and N-16 are fixed (S0).
 * **Gate result:** the plan's own gates were mapped onto S0-S12 (audit doc 11.14). Result: S4, S5 and the void/approval part of S6 are BLOCKED by plan step 0b (restore tool) and by names the owner has not given; S2's encryption and restore tool are BLOCKED. Allowed now: S3, the code part of S2, plan step 3, S9, S12, parts of S8/S11 and interim protections.
 
+### Release R3: S2 (backup and restore safety, the parts the plan's gates allow)
+
+* **Commit:** see the git log of the remediation branch ("S2: ...").
+* **Scope actually built:** the plan's step 0 code part (E7) and **interim protections** around the existing web-started restore. **Not built, BLOCKED:** plan step 0a (backup encryption: needs D22 key holders and places, D24 switch-on) and 0b (the restore tool: a root command that stops all services and locks the database account; needs D11, D19, D25 names, a whole test machine, and 0a). Findings E19, E23 and the H17-H24 tests therefore stay open or partial.
+* **Files changed:** `update.sh` (dump failure and end-marker check), `panel/backuplib.py` (checksum, hold, drain, row-number counters, 5-year retention of safety copies, queue clean-up, kept tables), `panel/app.py` (503 while a restore runs), `panel/mod_bksms.py`, `panel/gsmd.py`, `panel/maintenance.py` (nothing booked or polled during a restore), `panel/mod_backup.py` (delete removes the checksum), `deploy/isp-panel-fwsync` (waits during a restore), `tests/test_money_integrity.py` (S2 tests; E7 harness defines NEW_DIR).
+* **Tests:** 9 S2/restore tests written first and red on the current code, green after (E7, E19, S2.hold_during_restore, S2.checksum, S2.evidence_kept, S2.queues_after_restore, S2.fwsync_waits, S2.newer_tables_reported, E21). Full `tests/test_pages.py`: **450 ok, 0 failed** on a fresh isolated database.
+* **Before / after evidence:** E7: old `update.sh` exit 0 and a backup file kept after a failing dump; new: stops (exit 7, no file). E21: after loading an older backup the next receipt was CR-000040 (already used); now the number is higher than any used. E19: a collection and a Renew were booked while `job_restore` loaded the database; now both are refused (HTTP 503).
+* **Migration:** none (no schema change). **Rollback:** revert the commit; the `.sha256` files are harmless leftovers.
+* **Backward compatibility:** older backups and uploads have no checksum: they restore as before and the result says so. The 5-year retention of pre-restore copies uses more disk (each is a full backup); the owner may lower it (D23).
+* **Security review:** the hold refuses writes (not reads) while `backuplib` status says a restore is running; a worker that died stops holding after 15 minutes (`HOLD_STALE_SECONDS`). It is a layer, not a lock against someone with root.
+* **Not run here:** the real `mariadb`/`mariadb-dump` client path of `load_dump`/`make_dump` (replaced in tests by the disposable database's own commands); a systemd reboot; H17-H24.
+
 ## 6. Findings register: current status
 
 Statuses use the audit's words. A finding not listed in a release stays as it was in the audit: OPEN, UNVERIFIED or OWNER DECISION REQUIRED. Original severities are in
@@ -150,26 +162,26 @@ Statuses use the audit's words. A finding not listed in a release stays as it wa
 | E4 | Renew from balance writes back a balance read earlier (`UPDATE subscribers SET balance = %s`) | Not rated separately | **OPEN** | - | No change yet |
 | E5 | POS approval codes have no uniqueness check; one slip can be used twice | Not rated separately | **OPEN** | - | No change yet |
 | E6 | Four places swallow every error, so a deadlock there can leave half a booking saved and a success shown | High (very low likelihood) | **OPEN** | - | No change yet |
-| E7 | A failed database dump can pass as a good update backup (`true` ends the command group) | High | **OPEN** | - | No change yet |
+| E7 | A failed database dump can pass as a good update backup (`true` ends the command group) | High | **FIXED (branch only, not deployed)** | R3 | Test E7.failed_dump: FAILS on the old update.sh (exit 0, backup kept), PASSES on the new one (stops with 'The database backup failed'). The real mariadb-dump was not run here (a fake failing dump was used). |
 | E8 | Mass renewal from the customer list is one large transaction | Medium | **OPEN** | - | No change yet |
 | E9 | InnoDB `innodb_flush_log_at_trx_commit = 2` can lose the last second of saved payments after a power cut | High (very low likelihood) | **OWNER DECISION REQUIRED** | - | No change yet |
 | E10 | A portal payment for a deleted customer can never be booked (error, rollback, retried for ever) | Medium | **OPEN** | - | No change yet |
 | E11 | Maintenance can put a customer who just paid back into the expired group (stale snapshot in one transaction) | Medium (very low likelihood) | **UNVERIFIED** | - | No change yet |
-| E12 | Restoring an older backup keeps tables that are newer than the dump | High (none until the registry exists) | **OPEN** | - | No change yet |
+| E12 | Restoring an older backup keeps tables that are newer than the dump | High (none until the registry exists) | **PARTIALLY FIXED** | R3 | A restore now keeps newer tables and names them in the result (S2.newer_tables_reported). The per-table restore rule of plan 11.3 for the future registry tables is not built. |
 | E13 | No server-side double-submit protection on Renew, Activation, Add Balance, Payments, Mass Payment, user balance, transfers | High | **OPEN** | - | No change yet |
 | E14 | bKash SMS money added to the wrong customer's balance cannot be reversed (ledger line has no `kind`) | Not rated separately | **OPEN** | - | No change yet |
 | E15 | A person with a balance can be deleted; their renewals can no longer be reverted | Not rated separately | **OPEN** | - | No change yet |
 | E16 | The TrxID in bKash's own answer is not cleaned or checked (only cut to 64) | Not rated separately | **OPEN** | - | No change yet |
 | E17 | Old maintenance code keeps running during an update | Not rated separately | **OPEN** | - | No change yet |
 | E18 | A bKash payment not confirmed within 3 days is never checked again (row stays `pending`) | Medium | **OWNER DECISION REQUIRED** | - | No change yet |
-| E19 | Payments go on while a restore runs | High (only when someone restores) | **OPEN** | - | No change yet |
-| E20 | Only the newest 3 safety copies are kept | High (only when someone restores) | **OPEN** | - | No change yet |
-| E21 | Receipt and payment numbers can be given out again after loading an older dump | High (only when someone restores) | **UNVERIFIED** | - | No change yet |
+| E19 | Payments go on while a restore runs | High (only when someone restores) | **PARTIALLY FIXED** | R3 | Interim hold: money requests, SMS intake, modem, maintenance refuse while a restore runs (S2.hold_during_restore, E19.payments_during_restore: red on baseline, green now; job_restore drains open transactions first). NOT the plan's design (stop all services, lock the database account, root command): H17-H24 NOT RUN. |
+| E20 | Only the newest 3 safety copies are kept | High (only when someone restores) | **PARTIALLY FIXED** | R3 | Safety copies made before a restore are kept 5 years (D23) instead of the newest 3 (S2.evidence_kept). The off-site copy requirement (D22/D26) is not built. |
+| E21 | Receipt and payment numbers can be given out again after loading an older dump | High (only when someone restores) | **FIXED (branch only, not deployed)** | R3 | job_restore captures every table's next row number and applies it after the load (E21.numbers_after_restore through the real job_restore, with a real dump and load: red on baseline, green now). The panel's own mariadb client path (load_dump) was replaced by the disposable database's command in the test. |
 | E22 | Ledger lines do not name their payment; Revert deletes the profit records; links live in note text | Not rated separately | **OPEN** | - | No change yet |
-| E23 | Backups are not encrypted and have no checksum | High (likelihood unknown) | **OPEN** | - | No change yet |
-| E24 | A restore brings back old waiting messages and disconnects (`outbox`, `coa_queue`) | Medium | **UNVERIFIED** | - | No change yet |
-| E25 | A bKash payment pending in the backup can be booked twice after a restore | High (only when someone restores) | **UNVERIFIED** | - | No change yet |
-| E26 | Customers, staff and routers added after the backup disappear; `isp-panel-fwsync` then removes their firewall rules | Medium | **UNVERIFIED** | - | No change yet |
+| E23 | Backups are not encrypted and have no checksum | High (likelihood unknown) | **PARTIALLY FIXED** | R3 | A sha256 sidecar is written for every new backup and checked before a restore (S2.checksum). Encryption and key management are BLOCKED (D22 names/places). |
+| E24 | A restore brings back old waiting messages and disconnects (`outbox`, `coa_queue`) | Medium | **PARTIALLY FIXED** | R3 | After a restore, pending outbox rows are held back and the disconnect queue is dropped (S2.queues_after_restore). Plan test H23 (end to end with bKash simulated) NOT RUN. |
+| E25 | A bKash payment pending in the backup can be booked twice after a restore | High (only when someone restores) | **OPEN** | R3 | Only a warning was added: the restore result says how many unfinished bKash payments came back as pending. The double-booking protection is the TrxID registry (S5, BLOCKED). |
+| E26 | Customers, staff and routers added after the backup disappear; `isp-panel-fwsync` then removes their firewall rules | Medium | **PARTIALLY FIXED** | R3 | The firewall sync leaves rules alone while a restore runs (S2.fwsync_waits). Customers and routers added after a backup are still lost by an older backup (unavoidable). |
 | U-01 | bKash money can be entered with no TrxID at all (Payments add, customer balance, Mass Payment, Activation/Renew, reseller balance) | Medium (risk table: 'bKash entered with no TrxID') | **OPEN** | - | No change yet |
 | U-02 | Accepted TrxID lengths differ by entry point (collector 8-12, by hand 6-20, SMS 6-20) | Not rated | **OPEN** | - | No change yet |
 | U-03 | A `working` SMS row left by a stopped service hides and blocks that TrxID | Not rated | **UNVERIFIED** | - | No change yet |

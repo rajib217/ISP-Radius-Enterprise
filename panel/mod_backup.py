@@ -140,7 +140,7 @@ def backup_delete(name):
     if _running():
         flash("Wait for the running backup or restore to finish.", "warn")
         return _back()
-    os.remove(bl.path_of(name))
+    bl.remove_backup(name)
     audit("backup_deleted", name)
     commit()
     flash("%s deleted from this server." % name, "success")

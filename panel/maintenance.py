@@ -618,6 +618,11 @@ def main():
     s = db.load_settings(cur)
     import core
     core.apply_timezone(s.get("timezone"))
+    import backuplib
+    if backuplib.restore_hold():          # the database is being replaced: no renewals, no bKash check, nothing (audit E19)
+        print("maintenance skipped: a restore is running")
+        conn.close()
+        return
     RUN["id"] = run_start(conn, cur)
 
     cur.execute("SELECT COUNT(DISTINCT username) AS c FROM radacct WHERE acctstoptime IS NULL")

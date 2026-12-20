@@ -317,6 +317,21 @@ def inject():
 # ====================================================================
 #  security: CSRF + login gate
 # ====================================================================
+# While a restore runs the database is being replaced: anything saved now is lost or lands half way (audit E19). Every request that
+# writes is refused, and the three pages that book a bKash payment on a GET too. Sign-in and the backup pages stay open.
+_HOLD_OPEN = ("login", "login_2fa", "logout", "healthz", "settings_backup", "backup_", "drive_")
+_HOLD_GET_MONEY = ("portal_bkash", "portal_receipt", "bkash_callback")
+
+
+def _restore_blocks_request():
+    ep = request.endpoint or ""
+    writes = request.method not in ("GET", "HEAD", "OPTIONS")
+    if not ((writes and not ep.startswith(_HOLD_OPEN)) or ep in _HOLD_GET_MONEY):
+        return False
+    import backuplib
+    return backuplib.restore_hold()
+
+
 @app.before_request
 def gate():
     if request.endpoint == "static":
@@ -325,6 +340,8 @@ def gate():
         abort(404)
     if (request.content_length or 0) > 20 * 1024 * 1024 and request.endpoint != "backup_upload":
         abort(413)
+    if _restore_blocks_request():
+        abort(503)
     if request.method == "POST" and request.endpoint != "sms_in":     # the bKash SMS phone signs with its own token
         sent = request.form.get("_csrf") or request.headers.get("X-CSRF-Token", "")
         if not session.get("csrf") or not secrets.compare_digest(sent, session["csrf"]):
@@ -389,6 +406,13 @@ def http_error(err):
     }
     title, text = messages.get(err.code, ("Error", str(err)))
     return render_template("error.html", code=err.code, title=title, text=text), err.code
+
+
+@app.errorhandler(503)
+def restoring(err):
+    return render_template("error.html", code=503, title="Restore in progress",
+                           text="The panel is being restored from a backup, so nothing can be saved right now. "
+                                "Try again in a few minutes."), 503
 
 
 @app.errorhandler(500)
