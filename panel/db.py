@@ -70,6 +70,15 @@ DEFAULT_SETTINGS = {
 }
 
 
+LOCK_ERROR_CODES = (1205, 1213)      # lock wait timeout, deadlock: the server has rolled the transaction back
+
+
+def is_lock_error(exc):
+    """True for a deadlock or a lock wait timeout. Such an error must never be swallowed in a money step (audit E6): the
+    whole transaction is already rolled back, so carrying on would save the rest of a booking without its first half."""
+    return isinstance(exc, pymysql.err.OperationalError) and bool(exc.args) and exc.args[0] in LOCK_ERROR_CODES
+
+
 def connect():
     return pymysql.connect(
         host=os.environ.get("DB_HOST", "127.0.0.1"),
@@ -191,7 +200,9 @@ def module_off(cur, name):
     try:
         cur.execute("SELECT svalue FROM settings WHERE skey = 'modules_off'")
         row = cur.fetchone()
-    except Exception:
+    except Exception as exc:
+        if is_lock_error(exc):          # a deadlock rolled everything back: pass it on, never carry on half way (audit E6)
+            raise
         return False
     return name in ((row["svalue"] if row else "") or "").split(",")
 

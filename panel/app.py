@@ -1168,8 +1168,9 @@ def subscriber_view(sid):
 
 
 @app.route("/subscribers/<int:sid>/renew", methods=["POST"])
+@core.money_retry
 def subscriber_renew(sid):
-    sub = q("SELECT * FROM subscribers WHERE id = %s", (sid,), one=True) or abort(404)
+    sub = core.lock_customer(sid) or abort(404)        # lock first, read the customer as he is now (audit B6, E4)
     back = safe_next(request.form.get("next")) or url_for("subscriber_view", sid=sid)   # the list's Renew drawer returns to the list
     try:
         days = int(request.form.get("days", "0"))
@@ -1185,12 +1186,17 @@ def subscriber_renew(sid):
         return redirect(back)
     if request.form.get("from_balance"):
         have = float(sub["balance"] or 0)
-        if amount > have + 0.001:
-            flash("The balance (%.2f) is lower than the amount (%.2f). Nothing was changed." % (have, amount), "error")
-            return redirect(back)
-        x("UPDATE subscribers SET balance = %s WHERE id = %s", (round(have - amount, 2), sid))
+        # taken from the balance in the database (guarded, relative), never "the balance I read earlier minus the amount" (audit E4)
+        with get_db().cursor() as cur:
+            cur.execute("UPDATE subscribers SET balance = balance - %s WHERE id = %s AND balance >= %s", (amount, sid, amount))
+            if cur.rowcount != 1:
+                get_db().rollback()
+                flash("The balance (%.2f) is lower than the amount (%.2f). Nothing was changed." % (have, amount), "error")
+                return redirect(back)
+            cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sid,))
+            left = round(float(cur.fetchone()["balance"]), 2)
         insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
-               (sid, -amount, round(have - amount, 2), "Renewal +%d days" % days, g.me["username"]))
+               (sid, -amount, left, "Renewal +%d days" % days, g.me["username"]))
         method = "balance"
     new_expiry = mod_subs.do_renew(sub, days, amount, method, request.form.get("note", ""),
                                    from_balance=amount if method == "balance" else 0)
@@ -1424,25 +1430,41 @@ def subscribers_bulk():
         # Mass payment: each customer pays their own plan price and gets the plan's validity
         done = skipped = 0
         stopped = ""
+        busy = 0
         for s in subs:
+            # one customer per transaction (audit E8): lock him first, book, commit; a deadlock or a lock timeout skips only him
+            s = core.lock_customer(s["id"])
+            if not s:
+                skipped += 1
+                continue
             p = plans_by_id.get(s["plan_id"])
             if not p:
                 skipped += 1
                 continue
-            why = mod_subs.charge_me(s, "Mass activation %s +%d days" % (s["username"], int(p["validity_days"] or 30)))
-            if why:
-                stopped = why
-                break
-            # the customer's own price (a reseller's price, taxes / fees), as with Activation
-            mod_subs.do_renew(s, int(p["validity_days"] or 30), mod_subs.customer_price(s, p, int(p["validity_days"] or 30)),
-                              "cash", "Mass payment")
-            done += 1
+            try:
+                why = mod_subs.charge_me(s, "Mass activation %s +%d days" % (s["username"], int(p["validity_days"] or 30)))
+                if why:
+                    get_db().rollback()
+                    stopped = why
+                    break
+                # the customer's own price (a reseller's price, taxes / fees), as with Activation
+                mod_subs.do_renew(s, int(p["validity_days"] or 30), mod_subs.customer_price(s, p, int(p["validity_days"] or 30)),
+                                  "cash", "Mass payment")
+                commit()
+                done += 1
+            except Exception as exc:  # noqa: BLE001
+                if not db.is_lock_error(exc):
+                    raise
+                get_db().rollback()
+                busy += 1
         audit("bulk_renew", "%d subscribers" % done)
         mod_bulkjobs.record("renew", len(subs), done, len(subs) - done,
                             note=("Stopped: %s" % stopped) if stopped else ("%d skipped (no plan)" % skipped if skipped else ""))
         commit()
         flash("%d payment(s) recorded and renewed%s." % (done, ", %d skipped (no plan)" % skipped if skipped else ""),
               "success")
+        if busy:
+            flash("%d customer(s) were busy (another booking was running) and were not renewed. Nothing was saved for them: renew them again." % busy, "warn")
         if stopped:
             flash("Stopped: %s. Add balance first, then renew the rest." % stopped, "error")
         return redirect(back)

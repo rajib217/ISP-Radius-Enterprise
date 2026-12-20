@@ -22,7 +22,9 @@ def add(cur, sid, kind, title, body, link="", key=None, by=""):
                     (sid, kind if kind in KINDS else "custom", (title or "")[:120], (body or "")[:600], (link or "")[:255],
                      (str(key)[:120] if key is not None else None), (by or "")[:64]))
         return cur.rowcount
-    except Exception:              # table missing until update.sh has applied the schema: never break a payment
+    except Exception as exc:       # table missing until update.sh has applied the schema: never break a payment
+        if db.is_lock_error(exc):  # ...but a deadlock rolled everything back: pass it on, never carry on half way (audit E6)
+            raise
         return 0
 
 

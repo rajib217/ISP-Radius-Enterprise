@@ -119,6 +119,38 @@ def commit():
     get_db().commit()
 
 
+def lock_customer(sid):
+    """Step 1 of every money transaction (plan 4.1/5.1): end the snapshot this request has been reading from, lock the
+    customer's row, and return it as it is NOW. Reads after this see everything that was committed before the lock, so a
+    second booking that waited here finds the first one's result (audit B1, B2, E4). Call it before any seller or collector
+    row is touched: the same order everywhere, customer first, then the people (audit B6)."""
+    get_db().rollback()
+    return q("SELECT * FROM subscribers WHERE id = %s FOR UPDATE", (sid,), one=True)
+
+
+def money_retry(fn):
+    """Run a money page again, up to 2 more times, when MariaDB rolled it back for a deadlock or a lock timeout. Nothing was
+    saved by the failed try, and nothing outside the database was touched, so a second try is safe. Flash messages of the
+    failed try are removed. Anything else raises as before."""
+    import random
+    import time
+    from flask import session
+
+    @wraps(fn)
+    def wrapper(*a, **k):
+        for attempt in range(3):
+            flashes = len(session.get("_flashes", []))
+            try:
+                return fn(*a, **k)
+            except Exception as exc:  # noqa: BLE001 - only lock errors are retried; the rest is re-raised below
+                if not db.is_lock_error(exc) or attempt == 2:
+                    raise
+                get_db().rollback()
+                session["_flashes"] = list(session.get("_flashes", []))[:flashes]
+                time.sleep(0.05 + random.random() * 0.25)
+    return wrapper
+
+
 def cfg():
     if "settings" not in g:
         with get_db().cursor() as cur:

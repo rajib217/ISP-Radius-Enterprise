@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta
 
 from flask import Response, abort, flash, g, redirect, render_template, request, session, url_for
 
+import db
 import core
 import radius
 from core import audit, commit, get_db, insert, q, route, x
@@ -206,8 +207,9 @@ def undo_renewal(sub, p):
             try:                     # back to expired: the live session drops to the expired policy / is refused
                 cur.execute("INSERT INTO coa_queue (username, reason, created_by) VALUES (%s, 'reverted', %s)",
                             (sub["username"], g.me["username"][:64]))
-            except Exception:
-                pass
+            except Exception as exc:
+                if db.is_lock_error(exc):         # audit E6: a rolled-back transaction must not be carried on
+                    raise
     audit("renewal_reverted", sub["username"], "payment #%d %.2f, expiry back to %s%s" % (
         p["id"], float(p["amount"] or 0), p["prev_expiry"], ", refunded %.2f to the reseller" % refunded if refunded else ""))
     return fb, refunded
@@ -351,7 +353,8 @@ def charges_bulk():
     n = 0
     for r in rows:
         if act == "paid" and not r["paid"]:
-            x("UPDATE sub_charges SET paid = 1, paid_at = NOW() WHERE id = %s", (r["id"],))
+            if x("UPDATE sub_charges SET paid = 1, paid_at = NOW() WHERE id = %s AND paid = 0", (r["id"],)) != 1:
+                continue                   # another request already marked it paid: no second payment (audit C4)
             insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by) "
                    "VALUES (%s, %s, %s, 0, 'cash', %s, %s)", (r["subscriber_id"], r["username"], r["amount"],
                                                             "Extra fee: " + r["name"], g.me["username"]))

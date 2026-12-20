@@ -177,7 +177,20 @@ def receipt(pid):
 def payment_delete(pid):
     if core.my_downline() is not None:
         abort(403)
-    p = q("SELECT username, amount FROM payments WHERE id = %s", (pid,), one=True) or abort(404)
+    p = q("SELECT username, amount, days_added, note, payer_id FROM payments WHERE id = %s", (pid,), one=True) or abort(404)
+    note = p.get("note") or ""
+    made_by_a_workflow = (int(p["days_added"] or 0) > 0 or p.get("payer_id") or note.startswith("Extra fee:")
+                          or "receipt CR-" in note or q("SELECT 1 AS x FROM payment_credits WHERE payment_id = %s LIMIT 1", (pid,), one=True)
+                          or q("SELECT 1 AS x FROM portal_payments WHERE payment_ref = %s LIMIT 1", (pid,), one=True)
+                          or q("SELECT 1 AS x FROM sms_payments WHERE payment_id = %s LIMIT 1", (pid,), one=True))
+    if made_by_a_workflow:
+        # A renewal, a charge, a collection or a bKash payment moved the customer's expiry, the seller's balance or a receipt.
+        # Deleting only the payment row leaves all of that behind (audit C1, C2). Until the void function exists (S6),
+        # use Revert Last Invoice, or void the receipt (Collections), which undo everything together.
+        flash("This payment came from a renewal, a charge, a collection or a bKash payment, so it cannot be deleted here: the "
+              "customer's expiry, the seller's balance and the receipt would be left behind. Use Revert Last Invoice or void the "
+              "receipt instead. Nothing was changed.", "error")
+        return redirect(url_for("payments"))
     x("DELETE FROM payments WHERE id = %s", (pid,))
     audit("payment_deleted", p["username"], "%s" % p["amount"])
     commit()
@@ -344,6 +357,7 @@ def cashflow():
 
 
 @route("/cashflow/topup/<int:lid>/correct", module="accounting", methods=["POST"])
+@core.money_retry
 def cashflow_topup_correct(lid):
     """A recharge given with the wrong amount. The recharge itself is never changed: a Correction line is added to the
     person's ledger, linked to it, for the difference (minus = taken back, plus = added). Their balance moves by that
@@ -364,6 +378,7 @@ def cashflow_topup_correct(lid):
     if len(reason) < 3:
         flash("Write why it is being corrected (for example: typed 5000 instead of 500). Nothing was changed.", "error")
         return _back()
+    core.get_db().rollback()     # end the old snapshot: what is read after the lock must be current (audit E2)
     with core.get_db().cursor() as cur:
         # every correction of this person's recharges locks their balance row first, so they run one after another and
         # each sees the ones before it (a double click does not take the difference twice)

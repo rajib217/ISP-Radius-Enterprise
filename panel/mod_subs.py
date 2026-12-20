@@ -500,6 +500,7 @@ def activate_one(sub, plan, days, from_balance, method, received, custom=False, 
     free: the administrator's custom expiry with Payment off - only the date moves; the customer pays nothing and their
     balance is not touched (the seller who owns the customer still pays their own cost, as for any activation)."""
     plan_id = plan["id"]
+    q("SELECT id FROM subscribers WHERE id = %s FOR UPDATE", (sub["id"],), one=True)   # customer before any seller (audit B6)
     price = 0.0 if free else customer_price(sub, plan, days)
     if free:
         from_balance, received = False, 0.0
@@ -729,10 +730,12 @@ def subscribers_mass_payment():
 
 
 @route("/subscribers/activate", module="subscribers", methods=["POST"])
+@core.money_retry
 def subscriber_activate():
     f = request.form
     back = core.safe_next(f.get("next")) or url_for("subscriber_activation")
-    sub = q("SELECT * FROM subscribers WHERE username = %s", (f.get("username", "").strip(),), one=True)
+    found = q("SELECT id FROM subscribers WHERE username = %s", (f.get("username", "").strip(),), one=True)
+    sub = core.lock_customer(found["id"]) if found else None      # lock first, then read him as he is now (audit B6, E4)
     if not sub:
         flash("Choose a subscriber from the list.", "error")
         return redirect(back)

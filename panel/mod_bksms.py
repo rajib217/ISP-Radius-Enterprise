@@ -30,6 +30,7 @@ from datetime import datetime
 
 from flask import abort, flash, g, jsonify, redirect, render_template, request, url_for
 
+import db
 import core
 from core import admin_required, audit, cfg, commit, get_db, q, route
 
@@ -191,8 +192,9 @@ def _to_balance(sub, amount, trx, by, why):
         try:
             import appnotify
             appnotify.balance(cur, sub["id"], amount, after, cfg().get("currency"), "bksms-" + trx, by)
-        except Exception:          # the notice is a courtesy; the money must still be booked
-            pass
+        except Exception as exc:   # the notice is a courtesy; the money must still be booked
+            if db.is_lock_error(exc):          # ...unless a deadlock rolled it all back (audit E6)
+                raise
     return "balance", "%.2f added to the balance (now %.2f): %s" % (amount, after, why)
 
 

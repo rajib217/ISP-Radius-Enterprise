@@ -551,18 +551,31 @@ def t_f1():
     assert not any(isinstance(r, str) and ("1213" in r or "Deadlock" in r) for r in res), "a deadlock was raised to a request: %s" % res
 
 
-@test("F5", "E6 / plan test F5 (a deadlock rolled back inside a swallowed step must not leave half a booking)")
+@test("F5", "E6 / plan test F5 (a deadlock inside a step that swallows errors must not leave half a booking)")
 def t_f5():
     import appnotify
+    import pymysql
     sid, col = cust("f5"), mk_collector()
     keep, hit = appnotify.add, {"n": 0}
 
+    class DeadlockOnInsert:
+        """A cursor that does what MariaDB does on error 1213: the WHOLE transaction is rolled back, then the error is raised."""
+        def __init__(self, real):
+            self._real = real
+
+        def execute(self, sql, *a, **k):
+            if "INSERT" in sql.upper():
+                self._real.connection.rollback()
+                raise pymysql.err.OperationalError(1213, "Deadlock found when trying to get lock; try restarting transaction")
+            return self._real.execute(sql, *a, **k)
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
     def add_deadlocked(cur, *a, **k):
-        # what MariaDB does on error 1213: the WHOLE transaction is rolled back; appnotify.add then swallows the error
-        if hit["n"] == 0:
+        if hit["n"] == 0:                  # only the first call: the retry (if any) then runs normally
             hit["n"] += 1
-            cur.connection.rollback()
-            return 0
+            return keep(DeadlockOnInsert(cur), *a, **k)
         return keep(cur, *a, **k)
     appnotify.add = add_deadlocked
     try:
@@ -572,7 +585,7 @@ def t_f5():
     told_ok = r.status_code == 302 and "receipt" in (r.headers.get("Location") or "")
     has_receipt, has_pay, renewed = len(posted(sid)) == 1, len(payments(sid)) == 1, days_left(sid) >= 29
     f = Failures()
-    f.expect(hit["n"] == 1, "setup: the injected rollback did not happen")
+    f.expect(hit["n"] == 1, "setup: the injected deadlock did not happen")
     f.expect(has_receipt == has_pay == renewed, "half a booking: receipt=%s payment=%s renewed=%s" % (has_receipt, has_pay, renewed))
     f.expect(not told_ok or (has_receipt and has_pay and renewed),
              "the collector was shown a receipt (success) although receipt=%s payment=%s renewed=%s were saved" % (has_receipt, has_pay, renewed))

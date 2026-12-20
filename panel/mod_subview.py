@@ -260,9 +260,11 @@ def subscriber_migrate(sid):
 
 
 @route("/subscribers/<int:sid>/balance", module="subscribers", methods=["POST"])
+@core.money_retry
 def subscriber_balance(sid):
     """Add Balance (the customer's page) and Take payment (All Subscribers): the amount goes straight into the
     customer's balance. From the list it comes back to the list (next) with the method in the ledger note."""
+    core.lock_customer(sid)               # the customer first, then the seller who pays (one order everywhere: audit B6)
     sub = _sub(sid)
     nxt = core.safe_next(request.form.get("next"))
     back = (lambda *_a: redirect(nxt)) if nxt else _back      # every answer returns to where the form was

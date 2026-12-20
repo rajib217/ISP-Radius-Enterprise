@@ -206,8 +206,10 @@ def trx_used(trx, skip=()):
         try:
             if q("SELECT 1 AS x FROM " + table + " WHERE trx_id = %s LIMIT 1", (trx,), one=True):
                 return label
-        except Exception:             # a table that does not exist yet
-            continue
+        except pymysql.err.ProgrammingError as exc:
+            if exc.args and exc.args[0] == 1146:       # a table that does not exist yet (older database): nothing booked there
+                continue
+            raise                                      # any other error: the answer is unknown, so do not say 'free' (audit A3)
     return ""
 
 

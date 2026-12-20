@@ -240,8 +240,10 @@ def sync_subscriber(cur, username, plan, status, expiry, static_ip, password=Non
         try:
             cur.execute("INSERT INTO coa_queue (username, reason, created_by) VALUES (%s, 'back to the package', 'system')",
                         (username,))
-        except Exception:          # table missing until install.sh is re-run; the RADIUS rows above are still written
-            pass
+        except Exception as exc:   # table missing until install.sh is re-run; the RADIUS rows above are still written
+            import db
+            if db.is_lock_error(exc):      # a deadlock rolled everything back: pass it on (audit E6)
+                raise
 
     cur.execute(
         "DELETE FROM radreply WHERE username = %s AND attribute = 'Framed-IP-Address'",

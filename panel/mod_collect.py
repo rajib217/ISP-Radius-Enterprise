@@ -336,8 +336,14 @@ def collect_visit(sid):
 
 # ===================================================================== take a payment
 @route("/collect/<int:sid>", module="subscribers", need="view", methods=["GET", "POST"])   # col.* keys decide
+@core.money_retry
 def collect_one(sid):
     _need_collector()
+    if request.method == "POST":
+        # Lock first, then read (plan 4.1, 5.1): the customer, then the collector's own row. Whoever waits here finds the
+        # first booking's result (the due is then 0, the daily total is complete) instead of booking the same money again.
+        core.lock_customer(sid)
+        q("SELECT id FROM panel_admins WHERE id = %s FOR UPDATE", (g.me["id"],), one=True)
     sub = _sub(sid)
     d = due_of(sub)
     if request.method == "GET":
@@ -560,6 +566,7 @@ def collect_report():
 
 
 @route("/collect/deposit", methods=["POST"])
+@core.money_retry
 def collect_deposit():
     """The collector hands over cash: it waits until their hirer confirms they got it."""
     _need_collector("col.deposit")
@@ -570,6 +577,7 @@ def collect_deposit():
     # Serialize deposits from this collector: two at once would both read the same cash in hand and together hand
     # over more than the collector holds. The row lock is held until this request commits (autocommit is off), so
     # the second deposit waits and then reads the hand after the first one landed.
+    get_db().rollback()                  # end the snapshot this request has been reading from, so what is read after the lock is current (E1)
     q("SELECT id FROM panel_admins WHERE id = %s FOR UPDATE", (g.me["id"],), one=True)
     h = cash_in_hand(g.me["id"])
     room = round(h["hand"] - h["pending"], 2)

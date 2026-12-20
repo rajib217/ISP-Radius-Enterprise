@@ -133,6 +133,14 @@ Nothing below was invented. Each item says what is missing and which work waits 
 * **Security review:** the hold refuses writes (not reads) while `backuplib` status says a restore is running; a worker that died stops holding after 15 minutes (`HOLD_STALE_SECONDS`). It is a layer, not a lock against someone with root.
 * **Not run here:** the real `mariadb`/`mariadb-dump` client path of `load_dump`/`make_dump` (replaced in tests by the disposable database's own commands); a systemd reboot; H17-H24.
 
+### Release R4: S3 (collection and transaction consistency; plan steps 1a, 1b in part)
+
+* **Built:** customer-first locking and fresh reads (`core.lock_customer`) in Collection, Renew, Activation, Add Balance, list Mass Renew; collector row locked for the daily limit; `core.money_retry` (up to 2 retries on deadlock / lock timeout); deadlocks no longer swallowed in appnotify, radius, undo_renewal, mod_bksms, db.module_off; TrxID check fails closed; relative guarded balance update on Renew-from-balance; charge bulk "paid" claim; deposit and recharge correction read after the lock; quick protection against deleting workflow payments.
+* **Tests (red on baseline, green now):** A3, B1, B2, B3, C1, C2, C4, E1, E2, E4, F1, F5. Controls B1c, C.chain, C.low_balance stay green. Full `tests/test_pages.py`: 450 ok, 0 failed (run before the last small db.py change; rerun needed).
+* **Still red by design (later phases):** A1/A1b/A2/A4/E16 (S5), C3/C5/U-04/E15 (S6), D2/E13 (S4), E5 (S7).
+* **NOT done in S3:** E11 (maintenance stale snapshot) and E8 have no test yet; `_resync` still reads a stale snapshot. B3d, U-07, U-08, U-09 not addressed.
+* **Migration:** none. **Rollback:** revert the commit.
+
 ## 6. Findings register: current status
 
 Statuses use the audit's words. A finding not listed in a release stays as it was in the audit: OPEN, UNVERIFIED or OWNER DECISION REQUIRED. Original severities are in
@@ -143,27 +151,27 @@ Statuses use the audit's words. A finding not listed in a release stays as it wa
 | A1 | A bKash TrxID entered by hand as a reseller top-up can be credited again when the portal confirms the same TrxID later (no race needed) | High (risk table s.14) | **OPEN** | - | No change yet |
 | A1b | A collector books TrxID T; a seller top-up checkout later settles with the same T and both are booked | High (grouped with A1) | **OPEN** | - | No change yet |
 | A2 | Collector and bKash SMS race on one TrxID: expiry +60 days from one payment | High | **OPEN** | - | No change yet |
-| A3 | `trx_used()` swallows every exception, so a failed lookup counts as 'not found' | High (grouped with A) | **OPEN** | - | No change yet |
+| A3 | `trx_used()` swallows every exception, so a failed lookup counts as 'not found' | High (grouped with A) | **FIXED (branch only, not deployed)** | R4 | Regression test red on the audited baseline, green after the S3 change (isolated database). Reconciliation of production balances NOT done (production not accessed). |
 | A4 | A TrxID that only sits in an `ignored`/`unmatched` SMS row is refused as 'already booked' though no money was booked | Not rated separately | **OPEN** | - | No change yet |
-| B1 | Two collectors collect from one expired customer at once: two receipts, +60 days | High | **OPEN** | - | No change yet |
-| B2 | Two collectors pay one unpaid charge at once: second money credited to nothing | High | **OPEN** | - | No change yet |
-| B3 | Daily collection limit is not safe under concurrency | Not rated separately (grouped with B1/B2: High) | **OPEN** | - | No change yet |
-| B6 | Lock order differs between workflows (seller then customer, against customer then seller): deadlock | High (E6 related) | **OPEN** | - | No change yet |
+| B1 | Two collectors collect from one expired customer at once: two receipts, +60 days | High | **FIXED (branch only, not deployed)** | R4 | Regression test red on the audited baseline, green after the S3 change (isolated database). Reconciliation of production balances NOT done (production not accessed). |
+| B2 | Two collectors pay one unpaid charge at once: second money credited to nothing | High | **FIXED (branch only, not deployed)** | R4 | Regression test red on the audited baseline, green after the S3 change (isolated database). Reconciliation of production balances NOT done (production not accessed). |
+| B3 | Daily collection limit is not safe under concurrency | Not rated separately (grouped with B1/B2: High) | **FIXED (branch only, not deployed)** | R4 | Regression test red on the audited baseline, green after the S3 change (isolated database). Reconciliation of production balances NOT done (production not accessed). |
+| B6 | Lock order differs between workflows (seller then customer, against customer then seller): deadlock | High (E6 related) | **FIXED (branch only, not deployed)** | R4 | Regression test red on the audited baseline, green after the S3 change (isolated database). Reconciliation of production balances NOT done (production not accessed). |
 | B3d | Deadlock between collections of different customers that already have RADIUS rows | Not rated separately | **UNVERIFIED** | - | No change yet |
-| C1 | Payment deleted, then the receipt voided: receipt says everything undone, expiry stays +30 days; payment delete leaves expiry, cost, upline profit, ch | High | **OPEN** | - | No change yet |
-| C2 | Deleting a reseller customer's renewal does not refund the reseller cost and keeps the upline margin; orphan `payment_credits` | Medium | **OPEN** | - | No change yet |
+| C1 | Payment deleted, then the receipt voided: receipt says everything undone, expiry stays +30 days; payment delete leaves expiry, cost, upline profit, ch | High | **PARTIALLY FIXED** | R4 | Quick protection: a payment made by a renewal, charge, collection or bKash cannot be deleted (test C1.delete_payment green). Void model not built (S6, BLOCKED). |
+| C2 | Deleting a reseller customer's renewal does not refund the reseller cost and keeps the upline margin; orphan `payment_credits` | Medium | **PARTIALLY FIXED** | R4 | Same quick protection (test C2 green); void/refund model not built (S6). |
 | C3 | Mass 'unpaid' on a collected charge makes the charge due again while receipt and payment remain | Not rated separately | **OPEN** | - | No change yet |
-| C4 | Mass 'paid' twice at once creates two payments for one charge | Not rated separately | **OPEN** | - | No change yet |
+| C4 | Mass 'paid' twice at once creates two payments for one charge | Not rated separately | **FIXED (branch only, not deployed)** | R4 | Regression test red on the audited baseline, green after the S3 change (isolated database). Reconciliation of production balances NOT done (production not accessed). |
 | C5 | Voiding the receipt of a charge matches charges by name, so a different same-name charge becomes unpaid | Not rated separately | **OPEN** | - | No change yet |
 | C6 | A void bKash receipt keeps its TrxID blocked for ever | Not rated separately | **OPEN** | - | No change yet |
-| E1 | Cash deposit: the collector row is locked but the next read uses the old snapshot, so the same cash is handed over twice | High | **OPEN** | - | No change yet |
-| E2 | Recharge correction applied twice by two requests (same stale-snapshot mistake) | High | **OPEN** | - | No change yet |
+| E1 | Cash deposit: the collector row is locked but the next read uses the old snapshot, so the same cash is handed over twice | High | **FIXED (branch only, not deployed)** | R4 | Regression test red on the audited baseline, green after the S3 change (isolated database). Reconciliation of production balances NOT done (production not accessed). |
+| E2 | Recharge correction applied twice by two requests (same stale-snapshot mistake) | High | **FIXED (branch only, not deployed)** | R4 | Regression test red on the audited baseline, green after the S3 change (isolated database). Reconciliation of production balances NOT done (production not accessed). |
 | E3 | Reverting a bKash renewal loses the customer's money (credit of `mod_bksms.py:175` / `bkash.py:320` not refunded) | High | **OPEN** | - | No change yet |
-| E4 | Renew from balance writes back a balance read earlier (`UPDATE subscribers SET balance = %s`) | Not rated separately | **OPEN** | - | No change yet |
+| E4 | Renew from balance writes back a balance read earlier (`UPDATE subscribers SET balance = %s`) | Not rated separately | **FIXED (branch only, not deployed)** | R4 | Regression test red on the audited baseline, green after the S3 change (isolated database). Reconciliation of production balances NOT done (production not accessed). |
 | E5 | POS approval codes have no uniqueness check; one slip can be used twice | Not rated separately | **OPEN** | - | No change yet |
-| E6 | Four places swallow every error, so a deadlock there can leave half a booking saved and a success shown | High (very low likelihood) | **OPEN** | - | No change yet |
+| E6 | Four places swallow every error, so a deadlock there can leave half a booking saved and a success shown | High (very low likelihood) | **FIXED (branch only, not deployed)** | R4 | Regression test red on the audited baseline, green after the S3 change (isolated database). Reconciliation of production balances NOT done (production not accessed). |
 | E7 | A failed database dump can pass as a good update backup (`true` ends the command group) | High | **FIXED (branch only, not deployed)** | R3 | Test E7.failed_dump: FAILS on the old update.sh (exit 0, backup kept), PASSES on the new one (stops with 'The database backup failed'). The real mariadb-dump was not run here (a fake failing dump was used). |
-| E8 | Mass renewal from the customer list is one large transaction | Medium | **OPEN** | - | No change yet |
+| E8 | Mass renewal from the customer list is one large transaction | Medium | **PARTIALLY FIXED** | R4 | Code: list Mass Renew is one customer per transaction. NO test written yet, so not FIXED. |
 | E9 | InnoDB `innodb_flush_log_at_trx_commit = 2` can lose the last second of saved payments after a power cut | High (very low likelihood) | **OWNER DECISION REQUIRED** | - | No change yet |
 | E10 | A portal payment for a deleted customer can never be booked (error, rollback, retried for ever) | Medium | **OPEN** | - | No change yet |
 | E11 | Maintenance can put a customer who just paid back into the expired group (stale snapshot in one transaction) | Medium (very low likelihood) | **UNVERIFIED** | - | No change yet |
