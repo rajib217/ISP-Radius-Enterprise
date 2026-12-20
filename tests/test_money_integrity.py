@@ -852,28 +852,176 @@ def _cmd(env):
     return shlex.split(v)
 
 
-@test("E21.numbers_after_restore", "E21 / plan test H3 (receipt numbers after loading an older backup)", order=100)
-def t_e21():
-    dump, load = _cmd("RACE_DUMP_CMD"), _cmd("RACE_LOAD_CMD")
-    col = mk_collector()
-    pay(col, cust("e21"), 500, uniq("e21t"))
-    path = os.path.join(tempfile.mkdtemp(prefix="e21."), "backup.sql")
-    with open(path, "wb") as fh:
-        r = subprocess.run(dump, stdout=fh, stderr=subprocess.PIPE, timeout=300)
+# ---- end-to-end restore helpers: the panel's own job_restore() runs; only the external database tools are replaced
+def _raw_dump_gz(label):
+    """A real dump of THIS disposable database (RACE_DUMP_CMD), gzipped into the panel's backup folder. Returns the file name."""
+    import gzip
+    import backuplib as bl
+    bl.ensure_dir()
+    r = subprocess.run(_cmd("RACE_DUMP_CMD"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
     if r.returncode != 0:
         raise NotRun("the dump command failed: %s" % r.stderr.decode("utf-8", "replace")[:200])
-    for _ in range(2):                               # receipts given out AFTER the backup was taken
-        pay(col, cust("e21"), 500, uniq("e21t"))
-    used_after = [int(r["id"]) for r in allq("SELECT id FROM collections")]
-    with open(path, "rb") as fh:
-        r = subprocess.run(load, stdin=fh, stderr=subprocess.PIPE, timeout=300)
+    name = "%s-race-%s.sql.gz" % (label, time.strftime("%Y%m%d-%H%M%S") + uniq("x"))
+    with gzip.open(os.path.join(bl.DIR, name), "wb") as fh:
+        fh.write(r.stdout)
+    return name
+
+
+def _raw_load_gz(path):
+    import gzip
+    load = _cmd("RACE_LOAD_CMD")
+    with gzip.open(path, "rb") as fh:
+        r = subprocess.run(load, input=fh.read(), stderr=subprocess.PIPE, timeout=300)
     if r.returncode != 0:
         raise NotRun("the load command failed: %s" % r.stderr.decode("utf-8", "replace")[:200])
+
+
+def _job_restore(backup_name, during=None):
+    """Run backuplib.job_restore(backup_name) for real. The two outside tools (mariadb-dump, mariadb) are replaced by the disposable
+    database's own commands, and the schema script is skipped (it needs the same client tool). `during()` runs in the middle of the
+    load, which is the moment the old code let payments through. Returns the final status dict."""
+    import backuplib as bl
+    keep = (bl.make_backup, bl.load_dump, bl.apply_schema)
+    safety = {}
+
+    def make_backup(label=""):
+        safety["name"] = _raw_dump_gz(label or "pre-restore")
+        return safety["name"]
+
+    def load_dump(path):
+        if during:
+            during()
+        _raw_load_gz(path)
+    bl.make_backup, bl.load_dump, bl.apply_schema = make_backup, load_dump, lambda: ""
+    try:
+        bl.job_restore(backup_name)
+    finally:
+        bl.make_backup, bl.load_dump, bl.apply_schema = keep
+    return bl.read_status()
+
+
+@test("E21.numbers_after_restore", "E21 / plan test H3 (receipt and ledger numbers after loading an older backup)", order=100)
+def t_e21():
+    col = mk_collector()
+    pay(col, cust("e21"), 500, uniq("e21t"))
+    old = _raw_dump_gz("manual")
+    for _ in range(2):                                # receipts given out AFTER the backup was taken
+        pay(col, cust("e21"), 500, uniq("e21t"))
+    used_after = [int(r["id"]) for r in allq("SELECT id FROM collections")]
+    st = _job_restore(old)
+    assert st.get("state") in ("ok", "error"), "the restore did not finish: %s" % st
     sid = cust("e21")
     pay(col, sid, 500, uniq("e21t"))
     new = one("SELECT id FROM collections WHERE subscriber_id=%s", (sid,))
     assert new and int(new["id"]) > max(used_after), \
-        "after loading the older backup the next receipt number (CR-%06d) is not higher than the highest one given before (CR-%06d)" % (int(new["id"]) if new else 0, max(used_after))
+        "after the restore the next receipt number (CR-%06d) is not higher than the highest one given out before it (CR-%06d)" % (int(new["id"]) if new else 0, max(used_after))
+
+
+@test("S2.hold_during_restore", "E19 (end to end: nothing is booked while job_restore() loads the database)", order=101)
+def t_s2_hold():
+    old = _raw_dump_gz("manual")
+    seen = {}
+
+    def during():
+        col, sid = mk_collector(), cust("s2h")
+        seen["sid"] = sid
+        seen["collect"] = pay(col, sid, 500, uniq("s2t"))
+        seen["collect_booked"] = bool(posted(sid))          # looked at NOW: the load that follows would erase it
+        sid2 = cust("s2h")
+        seen["sid2"] = sid2
+        seen["renew"] = client(admin_id()).post("/subscribers/%d/renew" % sid2, data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash"}).status_code
+        seen["renew_booked"] = bool(payments(sid2))
+        seen["sms"] = X["app"].test_client().post("/sms-in/not-a-real-token", data={"text": "x"}).status_code
+    st = _job_restore(old, during)
+    print("         restore status: %r; during-load results: %r" % ({k: st.get(k) for k in ("state", "msg")}, seen))
+    assert "sid" in seen, "the load hook never ran; restore status: %r" % (st,)
+    f = Failures()
+    f.expect(not seen.get("collect_booked"), "a collection was booked while the restore was loading (HTTP %s)" % seen.get("collect"))
+    f.expect(not seen.get("renew_booked"), "a Renew was booked while the restore was loading (HTTP %s)" % seen.get("renew"))
+    f.done()
+    # and the hold is gone afterwards: a collection works again
+    sid3, col = cust("s2h"), mk_collector()
+    pay(col, sid3, 500, uniq("s2t"))
+    assert posted(sid3), "payments stayed closed after the restore finished"
+
+
+@test("S2.checksum", "E23 (a backup file has a checksum and a changed byte is refused)")
+def t_s2_checksum():
+    import backuplib as bl
+    name = _raw_dump_gz("manual")
+    path = os.path.join(bl.DIR, name)
+    bl.write_checksum(path)
+    bl.verify_checksum(path)                           # untouched: no error
+    data = bytearray(open(path, "rb").read())
+    data[len(data) // 2] ^= 0xFF
+    open(path, "wb").write(bytes(data))
+    try:
+        bl.verify_checksum(path)
+    except bl.BackupError:
+        return
+    raise AssertionError("a backup with one changed byte passed the checksum")
+
+
+@test("S2.evidence_kept", "E20 (safety copies made before a restore are kept 5 years, not only the newest 3)")
+def t_s2_prune():
+    import backuplib as bl
+    bl.ensure_dir()
+    names = []
+    for i in range(5):
+        n = "pre-restore-race-prune%s-%d.sql.gz" % (uniq("p"), i)
+        open(os.path.join(bl.DIR, n), "wb").write(b"x")
+        names.append(n)
+    old = "pre-restore-race-prune%s-old.sql.gz" % uniq("p")
+    open(os.path.join(bl.DIR, old), "wb").write(b"x")
+    six_years = time.time() - 6 * 365 * 86400
+    os.utime(os.path.join(bl.DIR, old), (six_years, six_years))
+    bl.prune_local(7)
+    gone = [n for n in names if not os.path.exists(os.path.join(bl.DIR, n))]
+    assert not gone, "%d recent pre-restore safety copies were deleted by the automatic clean-up" % len(gone)
+    assert not os.path.exists(os.path.join(bl.DIR, old)), "a safety copy older than 5 years was kept for ever"
+
+
+@test("S2.queues_after_restore", "E24 (waiting SMS and disconnects that come back with a backup are not sent again)")
+def t_s2_queues():
+    oid = run("INSERT INTO outbox (channel, to_addr, body, status) VALUES ('sms', '01711111111', 'came back with the backup', 'pending')")
+    run("INSERT INTO coa_queue (username, reason) VALUES ('old-waiting-user', 'x')")
+    import backuplib as bl
+    bl.after_restore()                                 # the last step job_restore() runs on the freshly loaded database
+    r = one("SELECT status FROM outbox WHERE id=%s", (oid,))
+    assert r and r["status"] != "pending", "a message that was waiting in the backup is still pending and would be sent again"
+    assert not one("SELECT 1 x FROM coa_queue WHERE username='old-waiting-user'"), "a queued disconnect from the backup is still waiting"
+
+
+@test("S2.newer_tables_reported", "E12 (tables newer than the backup are kept and named in the restore result)", order=103)
+def t_s2_newer():
+    old = _raw_dump_gz("manual")
+    run("CREATE TABLE race_newer_than_backup (id INT PRIMARY KEY) ENGINE=InnoDB")
+    st = _job_restore(old)
+    assert "race_newer_than_backup" in (st.get("msg") or ""), "the restore result does not say that a table newer than the backup was kept: %r" % (st.get("msg") or "")[:200]
+
+
+@test("S2.fwsync_waits", "E26 (the firewall sync does not delete router rules while a restore runs)")
+def t_s2_fwsync():
+    import importlib.machinery
+    import importlib.util
+    path = os.path.join(ROOT, "deploy", "isp-panel-fwsync")
+    status = os.path.join(tempfile.mkdtemp(prefix="fw."), "status.json")
+    open(status, "w").write('{"state": "running", "kind": "restore", "started": %d}' % int(time.time()))
+    os.environ["ISP_PANEL_BACKUP_STATUS"] = status
+    try:
+        loader = importlib.machinery.SourceFileLoader("fwsync_under_test", path)
+        spec = importlib.util.spec_from_loader("fwsync_under_test", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        calls = []
+        mod.ufw = lambda *a: calls.append(a) or type("R", (), {"stdout": "Status: active", "stderr": ""})()
+        mod.wanted = lambda: set()                     # the restored table has no routers: every rule would be deleted
+        mod.current = lambda: {"203.0.113.9"}
+        mod.main()
+    finally:
+        os.environ.pop("ISP_PANEL_BACKUP_STATUS", None)
+    deleted = [c for c in calls if c and c[0] == "delete"]
+    assert not deleted, "the firewall sync deleted router rules while a restore was running: %s" % deleted
 
 
 # ============================================================================================ setup and runner
