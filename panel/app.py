@@ -4,6 +4,7 @@ import io
 import json
 import ipaddress
 import os
+import sys
 import re
 import secrets
 import shutil
@@ -47,7 +48,12 @@ core.ENDPOINT_NEED["tools"] = "view"   # testing a login changes nothing
 
 app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
-app.secret_key = os.environ.get("PANEL_SECRET_KEY") or secrets.token_hex(32)
+app.secret_key = os.environ.get("PANEL_SECRET_KEY") or ""
+if not app.secret_key:
+    if "gunicorn" in os.path.basename(sys.argv[0] if sys.argv else ""):
+        # Four workers with four different random keys would sign cookies differently and sign people out at random (audit N-09)
+        raise RuntimeError("PANEL_SECRET_KEY is not set in /etc/isp-panel/panel.env: refusing to start the panel without it.")
+    app.secret_key = secrets.token_hex(32)       # tests, the demo server, tools: one process, a fresh key is fine
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",

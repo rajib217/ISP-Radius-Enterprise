@@ -1037,6 +1037,211 @@ def t_s2_fwsync():
     assert not deleted, "the firewall sync deleted router rules while a restore was running: %s" % deleted
 
 
+# ============================================================================================ S3 completion: E8, E11, B3d, U-07..U-09
+@test("E8.mass_renew_one_by_one", "E8 (list Mass Renew: one customer per transaction; a deadlock skips only that customer)")
+def t_e8():
+    import mod_subs
+    import pymysql
+    rid, rname = mk_reseller(5000)
+    sids = [cust("e8", created_by=rname) for _ in range(4)]
+    keep, calls = mod_subs.do_renew, {"n": 0}
+
+    def flaky(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 3:                                   # the third customer meets a deadlock
+            raise pymysql.err.OperationalError(1213, "Deadlock found when trying to get lock; try restarting transaction")
+        return keep(*a, **k)
+    mod_subs.do_renew = flaky
+    try:
+        r = client(admin_id()).post("/subscribers/bulk", data={"_csrf": "ci", "action": "renew", "ids": [str(i) for i in sids]})
+    finally:
+        mod_subs.do_renew = keep
+    renewed = [i for i in sids if days_left(i) >= 29]
+    f = Failures()
+    f.expect(r.status_code in (200, 302), "the list answered HTTP %s" % r.status_code)
+    f.expect(len(renewed) == 3, "%d of 4 customers were renewed (should be 3: the one that met the deadlock is skipped)" % len(renewed))
+    f.expect(abs(balance_of("panel_admins", rid) - (5000 - 3 * 400)) < 0.01,
+             "reseller balance %.2f (should be %.2f: three packages charged, none for the skipped one)" % (balance_of("panel_admins", rid), 5000 - 1200))
+    f.done()
+
+
+@test("E11.maintenance_stale", "E11 (maintenance must not put a customer who paid meanwhile back into the expired group)")
+def t_e11():
+    import maintenance
+    import radius
+    db = X["db"]
+    sid = cust("e11")
+    name = one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+    plan = X["plan"]
+    c = db.connect()
+    cur = c.cursor()
+    radius.sync_subscriber(cur, name, plan, "active", one("SELECT expiry_date e FROM subscribers WHERE id=%s", (sid,))["e"], None, password="E11-pass1")
+    c.commit()
+    # the notice switches on AFTER his rows were written, so the maintenance batch finds him still outside the notice group
+    run("INSERT INTO settings (skey, svalue) VALUES ('expired_notice_on','1') ON DUPLICATE KEY UPDATE svalue='1'")
+    keep, state = maintenance._resync, {"done": False}
+
+    def paid_meanwhile(cur_, sub, p):
+        if not state["done"] and sub["id"] == sid:
+            state["done"] = True
+            o = db.connect()                                  # the customer pays on another connection, while maintenance runs
+            oc = o.cursor()
+            oc.execute("UPDATE subscribers SET expiry_date = CURDATE() + INTERVAL 30 DAY WHERE id = %s", (sid,))
+            radius.sync_subscriber(oc, name, plan, "active", one("SELECT CURDATE() + INTERVAL 30 DAY d")["d"], None)
+            o.commit()
+            o.close()
+        return keep(cur_, sub, p)
+    maintenance._resync = paid_meanwhile
+    try:
+        s = db.load_settings(cur)
+        maintenance.apply_plan_states(c, cur, s)
+    finally:
+        maintenance._resync = keep
+        run("DELETE FROM settings WHERE skey='expired_notice_on'")
+        c.close()
+    groups = [r["groupname"] for r in allq("SELECT groupname FROM radusergroup WHERE username=%s", (name,))]
+    assert state["done"], "setup: the customer was not picked up by the maintenance batch"
+    assert radius.EXPIRED_GROUP not in groups, "a customer who had just paid was put into the expired group by the maintenance batch (groups: %s)" % groups
+
+
+@test("B3d.neighbour_deadlock", "B3d (collections of different customers with RADIUS rows: no deadlock reaches a user; NOT reproduced on the baseline in 6 pairs, kept as a guard)", kind="control")
+def t_b3d():
+    import radius
+    C, db = X["C"], X["db"]
+    plan = X["plan"]
+
+    def real(prefix):
+        sid = cust(prefix)
+        name = one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+        c = db.connect()
+        cur = c.cursor()
+        radius.sync_subscriber(cur, name, plan, "active", one("SELECT expiry_date e FROM subscribers WHERE id=%s", (sid,))["e"], None, password="b3d-pass1")
+        c.commit()
+        c.close()
+        return sid
+    cols = [mk_collector(), mk_collector()]
+    f = Failures()
+    for k in range(6):
+        s1, s2 = real("zz%da" % k), real("zz%db" % k)
+        undo = gate(C, "post")
+        try:
+            res = together([lambda: pay(cols[0], s1, 500, uniq("b3dt")), lambda: pay(cols[1], s2, 500, uniq("b3dt"))])
+        finally:
+            undo()
+        f.expect(not any(isinstance(r, str) and ("1213" in r or "EXC" in r) for r in res), "pair %d: an error reached a request: %s" % (k, res))
+        f.expect(len(posted(s1)) == 1 and len(posted(s2)) == 1, "pair %d: both customers should have one receipt" % k)
+    f.done()
+
+
+@test("U07.bulk_vs_collect", "U-07 (bulk 'paid' and a collection on the same charge: one payment, the customer is locked first)")
+def t_u07():
+    C = X["C"]
+    sid, col = cust("u07", expired=False), mk_collector()
+    cid = run("INSERT INTO sub_charges (subscriber_id, name, amount) VALUES (%s,'Fee',300)", (sid,))
+    keep = C.post
+
+    def slow(*a):
+        time.sleep(1.5)                                       # the collector is "in the middle" of booking
+        return keep(*a)
+    C.post = slow
+    try:
+        def bulk():
+            time.sleep(0.4)
+            return client(admin_id()).post("/subscribers/charges/bulk", data={"_csrf": "ci", "action": "paid", "ids": str(cid)}).status_code
+        together([lambda: pay(col, sid, 300, uniq("u07t")), bulk])
+    finally:
+        C.post = keep
+    assert len(payments(sid)) == 1, "one charge of 300 gave %d payments (a collection and a bulk 'paid' both booked it)" % len(payments(sid))
+
+
+@test("U08.transfers_conserve", "U-08 (transfers and balance changes at once: no deadlock, money conserved)", kind="control")
+def t_u08():
+    sid, sname = mk_reseller(1000)
+    child = run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, balance, created_by) VALUES (%s,%s,'x','subreseller',%s,0,%s)",
+                (uniq("kid"), "kid", sid, sname))
+    run("UPDATE panel_admins SET balance=0 WHERE id=%s", (child,))
+
+    def give():
+        return client(sid).post("/my-users/balance", data={"_csrf": "ci", "user_id": str(child), "amount": "100", "method": "cash"}).status_code
+
+    def admin_gives():
+        return client(admin_id()).post("/admins/balance", data={"_csrf": "ci", "user_id": str(child), "amount": "50", "method": "cash", "from_parent": "1"}).status_code
+    res = together([give, give, admin_gives, admin_gives])
+    total = balance_of("panel_admins", sid) + balance_of("panel_admins", child)
+    assert not any(isinstance(r, str) for r in res), "a request failed with an error: %s" % res
+    assert abs(total - 1000) < 0.01, "money was created or lost: seller + child = %.2f (should stay 1000)" % total
+
+
+@test("U09.former_seller_collector", "U-09 (a person who was a seller and is a collector now: collecting while an old renewal is reverted; NOT reproduced on the baseline, kept as a guard)", kind="control")
+def t_u09():
+    rid, rname = mk_reseller(2000)
+    old = cust("u09", created_by=rname)
+    client(admin_id()).post("/subscribers/%d/renew" % old, data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash"})
+    paid = one("SELECT id FROM payments WHERE subscriber_id=%s", (old,))
+    assert paid, "setup: the renewal was not booked"
+    after_renew = balance_of("panel_admins", rid)
+    run("UPDATE panel_admins SET role='collector', parent_id=%s WHERE id=%s", (admin_id(), rid))     # now a collector
+    target = cust("u09b")
+    C = X["C"]
+    undo = gate(C, "post", 1)
+    try:
+        res = together([lambda: pay(rid, target, 500, uniq("u09t")),
+                        lambda: client(admin_id()).post("/subscribers/%d/revert" % old, data={"_csrf": "ci", "payment_id": str(paid["id"])}).status_code])
+    finally:
+        undo()
+    f = Failures()
+    f.expect(not any(isinstance(r, str) for r in res), "a request failed: %s" % res)
+    f.expect(abs(balance_of("panel_admins", rid) - (after_renew + 400)) < 0.01, "the refund of the old renewal is wrong: balance %.2f, should be %.2f" % (balance_of("panel_admins", rid), after_renew + 400))
+    f.expect(len(posted(target)) == 1, "the collection was not booked")
+    f.done()
+
+
+# ============================================================================================ S9 / S11 / S12 / plan step 3
+@test("S9.durability", "E9 (the installer sets innodb_flush_log_at_trx_commit = 1, decision D17)")
+def t_s9():
+    src = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
+    m = re.search(r"^innodb_flush_log_at_trx_commit\s*=\s*(\d)", src, re.M)
+    assert m and m.group(1) == "1", "install.sh sets innodb_flush_log_at_trx_commit = %s (1 saves every commit to disk before it is reported saved)" % (m.group(1) if m else "nothing")
+
+
+@test("N06.switch_attribution", "N-06 (an audited action in a switched profile names the real person)")
+def t_n06():
+    app, core = X["app"], X["core"]
+    from flask import g, session
+    with app.test_request_context("/"):
+        session["real_uid"] = admin_id()
+        g.me = {"id": X["reseller"], "username": "karim"}
+        core.audit("n06_test", "x", "something")
+        core.commit()
+    r = one("SELECT admin, detail FROM audit_log WHERE action='n06_test' ORDER BY id DESC LIMIT 1")
+    assert r and "admin" in (r["detail"] or "") and "switched" in (r["detail"] or ""), "the audit row does not name the real person: %r" % (r,)
+
+
+@test("N09.secret_key", "N-09 (gunicorn refuses to start without PANEL_SECRET_KEY)")
+def t_n09():
+    env = {k: v for k, v in os.environ.items() if k != "PANEL_SECRET_KEY"}
+    code = "import sys; sys.argv[0] = '/usr/bin/gunicorn'; sys.path.insert(0, %r); import app" % os.path.join(ROOT, "panel")
+    r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode != 0 and "PANEL_SECRET_KEY" in r.stderr, "the panel started under gunicorn without PANEL_SECRET_KEY (exit %d)" % r.returncode
+
+
+@test("N12.payment_indexes", "N-12 (payments has indexes for who received and who paid)")
+def t_n12():
+    keys = {r["i"]: r["c"] for r in allq("SELECT index_name i, GROUP_CONCAT(column_name ORDER BY seq_in_index) c FROM information_schema.statistics "
+                                       "WHERE table_schema = DATABASE() AND table_name = 'payments' GROUP BY index_name")}
+    cols = set(keys.values())
+    assert "received_by,paid_at" in cols and "payer_id,paid_at" in cols, "payments has no index on (received_by, paid_at) and (payer_id, paid_at): %s" % sorted(cols)
+
+
+@test("S6.links_by_id", "plan step 3 / C5 (a collection's charge payment is linked to its charge and receipt by id)")
+def t_links():
+    sid = cust("lk", expired=False)
+    run("INSERT INTO sub_charges (subscriber_id, name, amount) VALUES (%s,'Link',150)", (sid,))
+    pay(mk_collector(), sid, 150, uniq("lkt"))
+    p = one("SELECT p.charge_id, p.collection_id, c.id cid FROM payments p JOIN collections c ON c.subscriber_id = p.subscriber_id WHERE p.subscriber_id=%s", (sid,))
+    assert p and p["charge_id"] and p["collection_id"] == p["cid"], "the payment of a collected charge has no link to its charge and receipt: %r" % (p,)
+
+
 # ============================================================================================ setup and runner
 def setup():
     guard_env()
@@ -1061,7 +1266,7 @@ def setup():
 
     def guarded(cmd, *a, **k):
         first = os.path.basename(str(cmd[0] if isinstance(cmd, (list, tuple)) else cmd))
-        if first in ("bash", "wsl", "wsl.exe", "mariadb", "mariadb-dump", "mysql", "mysqldump"):
+        if first in ("bash", "wsl", "wsl.exe", "mariadb", "mariadb-dump", "mysql", "mysqldump") or first.lower().startswith("python"):
             return real_run(cmd, *a, **k)
         raise OSError("blocked in the money test (no processes except the test's own tools)")
     subprocess.run = guarded

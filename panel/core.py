@@ -128,6 +128,23 @@ def lock_customer(sid):
     return q("SELECT * FROM subscribers WHERE id = %s FOR UPDATE", (sid,), one=True)
 
 
+def lock_customers(sids):
+    """Lock several customers, always in id order (plan 4.1: one order everywhere, so two mass actions cannot deadlock each
+    other). Ends the old snapshot first, so what is read afterwards is current. Call before the first write of the request."""
+    ids = sorted({int(i) for i in sids if i})
+    get_db().rollback()
+    if ids:
+        q("SELECT id FROM subscribers WHERE id IN (%s) ORDER BY id FOR UPDATE" % ",".join(["%s"] * len(ids)), ids)
+
+
+def lock_people(ids):
+    """Lock several panel_admins rows (sellers, collectors) together, in id order, in ONE statement (plan 4.1 step 5), so
+    two transfers in opposite directions, or a person who was a seller and is a collector now, cannot deadlock (U-08, U-09)."""
+    ids = sorted({int(i) for i in ids if i})
+    if ids:
+        q("SELECT id FROM panel_admins WHERE id IN (%s) ORDER BY id FOR UPDATE" % ",".join(["%s"] * len(ids)), ids)
+
+
 def money_retry(fn):
     """Run a money page again, up to 2 more times, when MariaDB rolled it back for a deadlock or a lock timeout. Nothing was
     saved by the failed try, and nothing outside the database was touched, so a second try is safe. Flash messages of the
@@ -160,9 +177,20 @@ def cfg():
 
 def audit(action, target="", detail="", who=None):
     me = getattr(g, "me", None)
+    detail = str(detail)
+    try:                                   # "Switch profile": name the real person too, not only the account they switched into (N-06)
+        from flask import session as _session
+        real = _session.get("real_uid")
+        if real and me and int(real) != int(me["id"]):
+            if "real_name" not in g.__dict__:
+                r = q("SELECT username FROM panel_admins WHERE id = %s", (int(real),), one=True)
+                g.real_name = r["username"] if r else "#%s" % real
+            detail = ("%s [done by %s while switched into this account]" % (detail, g.real_name)).strip()
+    except RuntimeError:
+        pass
     x("INSERT INTO audit_log (admin, action, target, detail, ip) VALUES (%s, %s, %s, %s, %s)",
       ((who or (me["username"] if me else ""))[:64], action[:64], str(target)[:128],
-       str(detail)[:500], (request.remote_addr or "")[:45]))
+       detail[:500], (request.remote_addr or "")[:45]))
 
 
 def n(value):

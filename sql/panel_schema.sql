@@ -766,6 +766,15 @@ ALTER TABLE user_plans ADD COLUMN IF NOT EXISTS subreseller_profit DECIMAL(10,2)
 
 -- Profit report: who paid the package price for a payment, and how much (NULL = not a seller sale)
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS payer_id INT UNSIGNED NULL;
+-- dashboards, profiles and the profit report filter by who received / paid (audit N-12); additive, drop the keys to roll back
+ALTER TABLE payments ADD KEY IF NOT EXISTS idx_received (received_by, paid_at);
+ALTER TABLE payments ADD KEY IF NOT EXISTS idx_payer (payer_id, paid_at);
+-- links by id (plan step 3, audit C5/E22): which charge and which collection receipt a payment belongs to. NULL for payments made
+-- before this column existed (they keep the note-text search); additive, drop the columns and keys to roll back
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS charge_id INT UNSIGNED NULL;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS collection_id INT UNSIGNED NULL;
+ALTER TABLE payments ADD KEY IF NOT EXISTS idx_charge (charge_id);
+ALTER TABLE payments ADD KEY IF NOT EXISTS idx_collection (collection_id);
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS cost DECIMAL(10,2) NULL;
 
 -- Online balance top-ups (bKash)

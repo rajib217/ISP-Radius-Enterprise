@@ -475,9 +475,9 @@ def post(sub, d, amount, method, pos_ref, trx, token):
                             (sub["id"], -from_bal, float(cur.fetchone()["balance"]), ("Rest of %s from balance; %s" % (c["name"], note))[:255],
                              me["username"]))
         x("UPDATE sub_charges SET paid = 1, paid_at = NOW() WHERE id = %s AND paid = 0", (c["id"],))
-        insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by) "
-               "VALUES (%s, %s, %s, 0, %s, %s, %s)", (sub["id"], sub["username"], amt, label, ("Extra fee: %s; %s" % (c["name"], note))[:255],
-                                                      me["username"]))
+        insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by, charge_id, collection_id) "
+               "VALUES (%s, %s, %s, 0, %s, %s, %s, %s, %s)", (sub["id"], sub["username"], amt, label, ("Extra fee: %s; %s" % (c["name"], note))[:255],
+                                                              me["username"], c["id"], cid))
         left = round(max(left - amt, 0), 2)
         done.append("paid %s" % c["name"])
     # 3. the rest waits in the customer's balance (Ledger)
@@ -755,9 +755,12 @@ def _undo(c):
             cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
                         (sid, -net, float(cur.fetchone()["balance"]), "Void receipt %s" % c["receipt_no"], g.me["username"]))
     # 2. the charges it paid: unpaid again, their payments gone
-    for p in q("SELECT id, note FROM payments WHERE subscriber_id = %s AND days_added = 0 AND note REGEXP %s", (sid, tag)):
+    for p in q("SELECT id, note, charge_id FROM payments WHERE subscriber_id = %s AND days_added = 0 AND "
+               "(collection_id = %s OR (collection_id IS NULL AND note REGEXP %s))", (sid, c["id"], tag)):
         name = re.match(r"Extra fee: (.*?); ", p["note"] or "")
-        if name:
+        if p.get("charge_id"):         # linked by id: exactly the charge this payment paid, never a charge with the same name (audit C5)
+            x("UPDATE sub_charges SET paid = 0, paid_at = NULL WHERE id = %s AND paid = 1", (p["charge_id"],))
+        elif name:
             x("UPDATE sub_charges SET paid = 0, paid_at = NULL WHERE subscriber_id = %s AND name = %s AND paid = 1 "
               "ORDER BY paid_at DESC LIMIT 1", (sid, name.group(1)))
         x("DELETE FROM payments WHERE id = %s", (p["id"],))

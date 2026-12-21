@@ -174,9 +174,13 @@ def receipt(pid):
 
 
 @route("/payments/<int:pid>/delete", module="accounting", methods=["POST"])
+@core.money_retry
 def payment_delete(pid):
     if core.my_downline() is not None:
         abort(403)
+    first = q("SELECT subscriber_id FROM payments WHERE id = %s", (pid,), one=True) or abort(404)
+    if first["subscriber_id"]:
+        core.lock_customer(first["subscriber_id"])          # the customer first, like every booking (audit U-07)
     p = q("SELECT username, amount, days_added, note, payer_id FROM payments WHERE id = %s", (pid,), one=True) or abort(404)
     note = p.get("note") or ""
     made_by_a_workflow = (int(p["days_added"] or 0) > 0 or p.get("payer_id") or note.startswith("Extra fee:")

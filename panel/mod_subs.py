@@ -893,7 +893,9 @@ def _charge(cid):
 
 
 @route("/subscribers/charges/<int:cid>/paid", module="subscribers", methods=["POST"])
+@core.money_retry
 def charge_paid(cid):
+    core.lock_customer(_charge(cid)["subscriber_id"])      # the customer first (audit U-07)
     row = _charge(cid)
     with get_db().cursor() as cur:
         # only the request that turns it from unpaid to paid records the payment (a double click / second tab adds none)
@@ -910,8 +912,14 @@ def charge_paid(cid):
 
 
 @route("/subscribers/charges/<int:cid>/delete", module="subscribers", methods=["POST"])
+@core.money_retry
 def charge_delete(cid):
-    _charge(cid)
+    core.lock_customer(_charge(cid)["subscriber_id"])      # the customer first (audit U-07)
+    row = _charge(cid)
+    if row["paid"]:
+        # a paid charge has a payment and perhaps a receipt: deleting it leaves them without their charge (audit U-04)
+        flash("This charge is already paid, so it cannot be deleted. Void the receipt or revert the payment instead.", "error")
+        return redirect(url_for("charges"))
     x("DELETE FROM sub_charges WHERE id = %s", (cid,))
     audit("charge_deleted", "#%d" % cid)
     commit()

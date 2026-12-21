@@ -332,6 +332,7 @@ def pgw_log():
 
 # ===================================================================== invoice (extra charge) mass actions
 @route("/subscribers/charges/bulk", module="subscribers", methods=["POST"])
+@core.money_retry
 def charges_bulk():
     act = request.form.get("action", "")
     need = {"paid": "inv.mark_paid", "unpaid": "inv.mass_status", "delete": "inv.mass_delete"}.get(act)
@@ -346,8 +347,11 @@ def charges_bulk():
         flash("Tick one or more charges first.", "warn")
         return back
     names = core.my_downline()
-    rows = q("SELECT c.*, s.username, s.created_by FROM sub_charges c JOIN subscribers s ON s.id = c.subscriber_id WHERE c.id IN (%s)"
-             % ",".join(["%s"] * len(ids)), ids)
+    sql = ("SELECT c.*, s.username, s.created_by FROM sub_charges c JOIN subscribers s ON s.id = c.subscriber_id WHERE c.id IN (%s)"
+           % ",".join(["%s"] * len(ids)))
+    first = q(sql, ids)
+    core.lock_customers(r["subscriber_id"] for r in first)       # customers in id order, before any write (audit U-07)
+    rows = q(sql, ids)                                           # read again: what is paid NOW
     if names is not None:
         rows = [r for r in rows if r["created_by"] in names]
     n = 0
@@ -360,6 +364,9 @@ def charges_bulk():
                                                             "Extra fee: " + r["name"], g.me["username"]))
             n += 1
         elif act == "unpaid" and r["paid"]:
+            if q("SELECT 1 AS x FROM payments WHERE subscriber_id = %s AND days_added = 0 AND note LIKE %s AND note LIKE %s LIMIT 1",
+                 (r["subscriber_id"], "Extra fee: " + r["name"].replace("%", "\\%").replace("_", "\\_") + "%", "%receipt CR-%")):
+                continue                   # paid through a collection receipt: void the receipt instead (audit C3)
             x("UPDATE sub_charges SET paid = 0, paid_at = NULL WHERE id = %s", (r["id"],))
             # the payment that marking it paid wrote (same customer, amount and note) goes too
             pay = q("SELECT id FROM payments WHERE subscriber_id = %s AND amount = %s AND note = %s AND days_added = 0 "
@@ -368,6 +375,8 @@ def charges_bulk():
                 x("DELETE FROM payments WHERE id = %s", (pay["id"],))
             n += 1
         elif act == "delete":
+            if r["paid"]:
+                continue                   # a paid charge keeps its payment and receipt: not deleted (audit U-04)
             x("DELETE FROM sub_charges WHERE id = %s", (r["id"],))
             n += 1
     audit("charges_bulk", act, "%d charge(s)" % n)

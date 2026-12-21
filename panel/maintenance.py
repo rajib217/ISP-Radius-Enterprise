@@ -412,9 +412,15 @@ def record_usage(conn, cur, plans, today=None):
 
 
 def _resync(cur, sub, plan):
-    cur.execute("SELECT * FROM subscribers WHERE id = %s", (sub["id"],))
+    # A locking read returns the row as it is NOW, not as it was when this long transaction began: a customer who paid
+    # while the batch was running is written with his new expiry, never put back into the expired group (audit E11).
+    cur.execute("SELECT * FROM subscribers WHERE id = %s FOR UPDATE", (sub["id"],))
     row = cur.fetchone()
-    radius.sync_subscriber(cur, row["username"], plan, row["status"], row["expiry_date"], row["static_ip"])
+    if not row:
+        return
+    cur.execute("SELECT * FROM plans WHERE id = %s", (row["plan_id"],)) if row.get("plan_id") else None
+    fresh = cur.fetchone() if row.get("plan_id") else plan
+    radius.sync_subscriber(cur, row["username"], fresh or plan, row["status"], row["expiry_date"], row["static_ip"])
 
 
 def apply_plan_states(conn, cur, s):

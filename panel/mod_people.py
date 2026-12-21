@@ -205,6 +205,7 @@ def my_users():
 
 
 @route("/my-users/balance", methods=["POST"])
+@core.money_retry
 def user_transfer():
     """A seller gives balance to one of the people directly below them: it is taken from the seller's own balance."""
     if g.me["role"] not in core.SELLER_ROLES:
@@ -223,6 +224,7 @@ def user_transfer():
     except (ValueError, AssertionError):
         flash("Enter an amount (use a minus sign to take balance back).", "error")
         return redirect(url_for("my_users"))
+    core.lock_people([g.me["id"], row["id"]])      # both people at once, in id order (audit U-08)
     new = round(float(row["balance"] or 0) + amount, 2)
     if new < 0:
         flash("%s only has %.2f, so you cannot take back %.2f." % (row["username"], float(row["balance"] or 0), -amount), "error")
@@ -971,6 +973,7 @@ def admin_packages(aid):
 
 @route("/admins/balance", methods=["POST"])
 @_users_gate("usr.balance")
+@core.money_retry
 def admin_balance():
     uid = request.form.get("user_id", "")
     row = q("SELECT * FROM panel_admins WHERE id = %s", (int(uid),), one=True) if uid.isdigit() else None
@@ -1001,6 +1004,7 @@ def admin_balance():
         if not parent or parent["role"] not in core.SELLER_ROLES:
             parent = None
     note = request.form.get("note", "").strip()
+    core.lock_people([aid] + ([parent["id"]] if parent else []))    # both people at once, in id order (audit U-08)
     with get_db().cursor() as cur:
         if parent:
             cur.execute("UPDATE panel_admins SET balance = balance - %s WHERE id = %s AND balance - %s >= 0",
@@ -1396,6 +1400,9 @@ def admin_delete(aid):
                       "'retailer')", (aid,), one=True)["n"]
     if aid == g.me["id"]:
         flash("You cannot delete your own account.", "error")
+    elif float(row.get("balance") or 0) != 0:
+        # a person with a balance cannot be deleted: their renewals could no longer be reverted (audit E15), as for my_user_delete
+        flash("%s still has a balance of %.2f. Take it back first, then delete, or disable the account instead." % (row["username"], float(row["balance"])), "error")
     elif sellers_below:
         flash("%s cannot be deleted: %d user%s below them would be left without a parent. Move them first, or disable "
               "the account instead." % (row["username"], sellers_below, "" if sellers_below == 1 else "s"), "error")
