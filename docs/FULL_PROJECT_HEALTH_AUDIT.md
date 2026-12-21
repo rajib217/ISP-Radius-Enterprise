@@ -774,6 +774,20 @@ For each area: what the seven documents require (and which one said it), where t
 * **Owner decision or blocked by names:** see 11.14 and the master report.
 
 
+### 11.19 Remediation progress on the branch (update after releases R1-R5)
+
+This section does not change any original description, severity or source in 11.4; it only records what the remediation branch `remediation/s0-s1-password-safety-and-tests` has done. The full per-finding table, evidence, migrations and commits are in `docs/REMEDIATION_MASTER_REPORT.md`. Nothing here is deployed; production was not accessed, so no finding is verified against production data.
+
+| Status on the branch | Findings |
+|---|---|
+| FIXED (regression test red on `d14f67c`, green now; branch only, not deployed) | N-01, N-16, E7, E21, A3, B1, B2, B3, B6, C3, C4, E1, E2, E4, E6, E8, E11, E15, U-04, U-07, N-06, N-09, N-12 |
+| PARTIALLY FIXED | C1, C2 (dangerous deletes refused; void model not built), C5 (links for new payments only), E9 (installer only), E12, E19, E20, E22, E23, E24, E26 |
+| UNVERIFIED (not reproduced; guard test or defensive fix only) | B3d, U-08, U-09 |
+| OPEN with a failing test that belongs to a blocked phase | A1, A1b, A2, A4, E13, E16, E5 |
+| OPEN, no test yet, or blocked by an owner decision or by names | C6, E3, E10, E14, E17, E18, E25, U-01 to U-03, U-05, U-06, U-10, N-02 (production grants), N-03, N-04, N-05, N-07, N-08, N-10, N-13, N-14, N-15 |
+
+C1 and C2 were reported inconsistently once in a progress message. They are PARTIALLY FIXED: a green test for them means a dangerous deletion is refused; it is not the void and reversal the plan requires (plan step 4, blocked by plan step 0b and by decisions D4 amount, D11 and D15 names).
+
 ---
 
 ## 12. Critical and High-Risk Findings
