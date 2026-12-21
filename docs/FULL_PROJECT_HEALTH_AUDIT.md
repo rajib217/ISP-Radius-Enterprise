@@ -786,6 +786,8 @@ This section does not change any original description, severity or source in 11.
 | OPEN with a failing test that belongs to a blocked phase | A1, A1b, A2, A4, E13, E16, E5 |
 | OPEN, no test yet, or blocked by an owner decision or by names | C6, E3, E10, E14, E17, E18, E25, U-01 to U-03, U-05, U-06, U-10, N-02 (production grants), N-03, N-04, N-05, N-07, N-08, N-10, N-13, N-14, N-15 |
 
+Verified 2026-12-21 (HEAD `8966ae4`): the 47 money tests exist; N-12 is created by the install, update and restore schema paths and by an upgrade from the audited schema; E9 and N-09 are fixed in the repository only and their production status is UNVERIFIED; C5 is PARTIALLY FIXED; the six outstanding money tests (A.pairs, A2, A4, A.no_trxid, E13, E5) remain as dependencies. Decisions still needed: `docs/OWNER_DECISION_WORKSHEET.md`.
+
 C1 and C2 were reported inconsistently once in a progress message. They are PARTIALLY FIXED: a green test for them means a dangerous deletion is refused; it is not the void and reversal the plan requires (plan step 4, blocked by plan step 0b and by decisions D4 amount, D11 and D15 names).
 
 ---
