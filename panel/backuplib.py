@@ -382,12 +382,12 @@ def table_times(conn):
     return out
 
 
-PRE_RESTORE_KEEP_DAYS = 5 * 365      # decision D23: evidence is kept 5 years (unless the accountant says longer)
+PRE_RESTORE_KEEP_DAYS = 5 * 365      # evidence copies are kept 5 years (practical default, docs/REMEDIATION_POLICY.md)
 
 
 def prune_local(keep):
     """Keep the newest `keep` automatic / manual backups. Safety copies made before a restore are evidence: they stay
-    PRE_RESTORE_KEEP_DAYS (5 years, D23), not only the newest 3 (E20). Uploaded and Drive-downloaded files stay 30 days
+    PRE_RESTORE_KEEP_DAYS (5 years), not only the newest 3 (E20). Uploaded and Drive-downloaded files stay 30 days
     (the newest 3 always stay), so they cannot fill the disk."""
     rows = [r for r in list_backups() if r["kind"] in ("auto", "manual")]
     gone = rows[max(keep, 1):]

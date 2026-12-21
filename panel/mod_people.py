@@ -992,6 +992,8 @@ def admin_balance():
     except (ValueError, AssertionError):
         flash("Enter an amount (use a minus sign to take balance away).", "error")
         return redirect(back)
+    if amount > 0:
+        core.require_admin_payment_entry()          # a recharge of a reseller's account records money received
     new = round(float(row.get("balance") or 0) + amount, 2)
     if new < 0:
         flash("The balance cannot go below zero (it is %.2f)." % float(row.get("balance") or 0), "error")

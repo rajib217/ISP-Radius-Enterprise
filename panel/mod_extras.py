@@ -342,6 +342,8 @@ def charges_bulk():
         return back
     if not core.can_fn(need):
         abort(403)
+    if act == "paid":
+        core.require_admin_payment_entry()        # marking a charge paid records a payment
     ids = [int(i) for i in request.form.getlist("ids") if i.isdigit()][:1000]
     if not ids:
         flash("Tick one or more charges first.", "warn")

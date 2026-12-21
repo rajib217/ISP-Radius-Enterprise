@@ -1,5 +1,7 @@
 # S1 test coverage: which plan tests exist now, which cannot yet
 
+> **Note (2026-12-22):** references to owner decisions (D-numbers) in this file are historical; those requirements are superseded by `docs/REMEDIATION_POLICY.md`. Cases listed as 'Decision' are now governed by the practical defaults there.
+
 Scope of this file: step S1 of `docs/FULL_PROJECT_HEALTH_AUDIT.md` (section 13). Written on branch `remediation/s0-s1-password-safety-and-tests`.
 It maps every test of `docs/ACCOUNTING_COLLECTION_REMEDIATION_PLAN.md` (tests A-J, H17-H24 and the "Tests to add" list) to what was
 written, or says why it could not be written yet. **Nothing here fixes a money finding.** Every earlier finding stays OPEN (or

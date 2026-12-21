@@ -376,7 +376,7 @@ skip-name-resolve
 max_connections          = 500
 innodb_buffer_pool_size  = ${BUF_MB}M
 innodb_log_file_size     = 256M
-# 1 = every commit reaches the disk before it is reported saved (audit E9, decision D17); 2 could lose the last second after a power cut
+# 1 = every commit reaches the disk before it is reported saved (audit E9); 2 could lose the last second after a power cut
 innodb_flush_log_at_trx_commit = 1
 innodb_flush_method      = O_DIRECT
 innodb_io_capacity       = 1000

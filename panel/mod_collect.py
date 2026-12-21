@@ -338,7 +338,10 @@ def collect_visit(sid):
 @route("/collect/<int:sid>", module="subscribers", need="view", methods=["GET", "POST"])   # col.* keys decide
 @core.money_retry
 def collect_one(sid):
-    _need_collector()
+    if request.method == "POST":
+        core.require_admin_payment_entry()           # only the Administrator records a collection (a collector can still see the form)
+    if not (request.method == "POST" and g.me["role"] == "admin"):
+        _need_collector()
     if request.method == "POST":
         # Lock first, then read (plan 4.1, 5.1): the customer, then the collector's own row. Whoever waits here finds the
         # first booking's result (the due is then 0, the daily total is complete) instead of booking the same money again.

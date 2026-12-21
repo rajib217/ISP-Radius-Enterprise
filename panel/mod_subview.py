@@ -274,6 +274,8 @@ def subscriber_balance(sid):
     except (ValueError, AssertionError):
         flash("Enter an amount (use a minus sign to take money off the balance).", "error")
         return back(sid)
+    if amount > 0:
+        core.require_admin_payment_entry()          # adding money to a customer's balance records a payment
     new = round(float(sub["balance"] or 0) + amount, 2)
     if new < 0:                       # nobody takes more than the customer has (office staff included)
         flash("The customer's balance cannot go below zero (it is %.2f)." % float(sub["balance"] or 0), "error")

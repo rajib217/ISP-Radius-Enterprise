@@ -590,6 +590,7 @@ def _names(rows, limit=8):
 
 
 @route("/subscribers/mass-activate", module="subscribers", methods=["POST"])
+@core.admin_enters_payments
 def subscribers_mass_activate():
     """Mass Activation: renew every ticked customer on their current package or a chosen one.
       balance: only customers whose balance covers the price are activated (paid from the balance), others skipped
@@ -681,6 +682,7 @@ MASS_PAY_METHODS = ("cash", "bKash", "Nagad", "bank", "other")
 
 
 @route("/subscribers/mass-payment", module="subscribers", methods=["POST"])
+@core.admin_enters_payments
 def subscribers_mass_payment():
     """Mass Payment: add the same amount to the balance of every ticked customer (Ledger: Balance Topup). A seller pays
     it from their own balance, as with Add Balance on one customer. Activation can then take it from the balance."""
@@ -730,6 +732,7 @@ def subscribers_mass_payment():
 
 
 @route("/subscribers/activate", module="subscribers", methods=["POST"])
+@core.admin_enters_payments
 @core.money_retry
 def subscriber_activate():
     f = request.form
@@ -893,6 +896,7 @@ def _charge(cid):
 
 
 @route("/subscribers/charges/<int:cid>/paid", module="subscribers", methods=["POST"])
+@core.admin_enters_payments
 @core.money_retry
 def charge_paid(cid):
     core.lock_customer(_charge(cid)["subscriber_id"])      # the customer first (audit U-07)

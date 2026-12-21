@@ -1174,6 +1174,7 @@ def subscriber_view(sid):
 
 
 @app.route("/subscribers/<int:sid>/renew", methods=["POST"])
+@core.admin_enters_payments
 @core.money_retry
 def subscriber_renew(sid):
     sub = core.lock_customer(sid) or abort(404)        # lock first, read the customer as he is now (audit B6, E4)
@@ -1368,6 +1369,8 @@ def subscribers_bulk():
         return redirect(back)
     if action == "delete" and g.me["role"] != "admin":
         abort(403)
+    if action == "renew":
+        core.require_admin_payment_entry()        # a bulk renewal records a payment for every customer
     if action == "settings" and not core.can_fn("sub.mass_settings"):
         abort(403)                       # Mass Settings needs its own tick
     marks = ",".join(["%s"] * len(ids))

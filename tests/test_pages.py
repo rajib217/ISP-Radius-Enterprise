@@ -264,6 +264,14 @@ def check_rules(flask_app, ids):
             s["csrf"] = "ci"; s["uid"] = uid
         return c
 
+    # Payment entry is Administrator-only (core.require_admin_payment_entry). Most of the rules below were written when resellers and
+    # collectors could also record payments; what they check is the ACCOUNTING (reseller cost, margins, revert, receipts, limits),
+    # not who may enter the payment. So the entry gate is lifted for this long block only and put back before the S0 and
+    # payment-entry checks at the end; the gate itself is tested there and in tests/test_money_integrity.py (PAY.*).
+    import core as _gate_core
+    _real_gate = _gate_core.require_admin_payment_entry
+    _gate_core.require_admin_payment_entry = lambda: None
+
     names = {r: one("SELECT label FROM plans WHERE id = %s", (r,))["label"] for r in (1, 2, 3)}
     adm_pkgs = client(ids["admin"]).get("/my-packages").get_data(as_text=True)
     adm_home = client(ids["admin"]).get("/").get_data(as_text=True)
@@ -6284,6 +6292,22 @@ def check_rules(flask_app, ids):
     _cf_src = open(os.path.join(ROOT, "panel", "templates", "collect_form.html"), encoding="utf-8").read()
     check("for chip in (500, 1000, 2000)" in _cf_src and "due.total >= chip" in _cf_src,
           "quick chips are rendered only when the due covers them")
+    _gate_core.require_admin_payment_entry = _real_gate          # the payment-entry gate is back in force
+    # ---- Administrator-only payment entry: the gate itself, on real routes
+    _pe_sub = one("SELECT id, username, created_by FROM subscribers WHERE created_by = 'karim' LIMIT 1") or one("SELECT id, username, created_by FROM subscribers LIMIT 1")
+    _pe_pay = one("SELECT COUNT(*) AS n FROM payments")["n"]
+    for _who, _uid in (("reseller", ids["reseller"]), ("sub-reseller", ids["subreseller"])):
+        _c = client(_uid)
+        _codes = (_c.post("/payments/add", data={"_csrf": "ci", "username": _pe_sub["username"], "amount": "10", "method": "cash"}).status_code,
+                  _c.post("/subscribers/%d/renew" % _pe_sub["id"], data={"_csrf": "ci", "days": "30", "amount": "0"}).status_code,
+                  _c.post("/subscribers/%d/balance" % _pe_sub["id"], data={"_csrf": "ci", "amount": "10", "method": "cash"}).status_code,
+                  _c.post("/subscribers/mass-payment", data={"_csrf": "ci", "ids": str(_pe_sub["id"]), "amount": "10", "method": "cash"}).status_code)
+        check(_codes == (403, 403, 403, 403), "payment entry: %s is refused on payments/add, renew, add balance and mass payment (got %s)" % (_who, _codes))
+    check(one("SELECT COUNT(*) AS n FROM payments")["n"] == _pe_pay, "payment entry: the refused requests recorded nothing")
+    _ap = adm.post("/payments/add", data={"_csrf": "ci", "username": _pe_sub["username"], "amount": "10", "method": "cash"}).status_code
+    check(_ap in (200, 302) and one("SELECT COUNT(*) AS n FROM payments")["n"] == _pe_pay + 1, "payment entry: the administrator can record a payment")
+    check(client(ids["reseller"]).get("/payments").status_code < 500 and adm.get("/payments").status_code == 200,
+          "payment entry: payment history pages still open (the rule is about entering, not reading)")
     # ---- S0: no unsafe password value reaches FreeRADIUS (audit finding N-01); the checks live in tests/test_password_safety.py
     import test_password_safety
     test_password_safety.run_checks(check, flask_app, ids, db, radius)

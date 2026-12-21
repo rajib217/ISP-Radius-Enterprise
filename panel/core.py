@@ -119,6 +119,24 @@ def commit():
     get_db().commit()
 
 
+def require_admin_payment_entry():
+    """Policy: only the Administrator role may create / enter / record a payment. Checked on the server for every interactive
+    payment-entry route (a hidden button is not enough). Gateway and SMS callbacks, the customer portal and background jobs are
+    not people typing a payment: they are protected by their own verified token or customer session and do not call this."""
+    me = getattr(g, "me", None)
+    if not me or me.get("role") != "admin":
+        abort(403)
+
+
+def admin_enters_payments(fn):
+    """Route decorator: refuse everyone but the Administrator before anything else runs."""
+    @wraps(fn)
+    def wrapper(*a, **k):
+        require_admin_payment_entry()
+        return fn(*a, **k)
+    return wrapper
+
+
 def lock_customer(sid):
     """Step 1 of every money transaction (plan 4.1/5.1): end the snapshot this request has been reading from, lock the
     customer's row, and return it as it is NOW. Reads after this see everything that was committed before the lock, so a

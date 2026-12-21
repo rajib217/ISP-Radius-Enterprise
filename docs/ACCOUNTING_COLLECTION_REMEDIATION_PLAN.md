@@ -1,5 +1,8 @@
 # Accounting and collection: audit and remediation plan
 
+> **NOTICE (2026-12-22): owner-decision requirements in this document are SUPERSEDED and no longer active.** The owner removed the Owner Decision process (questions D1-D27, N-D1 to N-D5, the worksheet, per-step sign-off, appointed named people and deputies, second-person approval of ordinary voids). The current policy is `docs/REMEDIATION_POLICY.md`. This document is kept unchanged below as **historical evidence**: its findings, designs, tests and risk analyses remain valid; only the approval and appointment gates (sections 13, 15, 16.6, 17 and the "Blocks"/"Approval of the step" columns) are withdrawn.
+
+
 **Revision 4: Restore, Idempotency, Approval and Void Linkage Corrections**
 
 With **correction 4.1**: closing payments safely, the evidence copy, hash fields, duties, and pass and fail criteria.

@@ -135,6 +135,7 @@ def payments_export():
 
 
 @route("/payments/add", module="accounting", methods=["POST"])
+@core.admin_enters_payments
 def payment_add():
     """Record money that does not renew the connection (installation fee, device sale, old dues)."""
     f = request.form

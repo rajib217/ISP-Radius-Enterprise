@@ -183,11 +183,26 @@ def admin_id():
 
 
 def mk_collector(parent=None, tag="col"):
+    """An account that posts collections. Since payment entry is administrator-only this is an administrator account (the name is kept
+    because many tests were written for collectors); use mk_real_collector() for a collector role."""
+    name = uniq(tag)
+    return run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, created_by) "
+               "VALUES (%s,%s,'x','admin',NULL,'admin')", (name, name))
+
+
+def mk_real_collector(parent=None, tag="rcol"):
     parent = parent or admin_id()
     name = uniq(tag)
     pname = one("SELECT username u FROM panel_admins WHERE id=%s", (parent,))["u"]
     return run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, created_by) "
                "VALUES (%s,%s,'x','collector',%s,%s)", (name, name, parent, pname))
+
+
+def give_cash(col, amount=500):
+    """Cash a collector holds, entered directly (a collector can no longer post a collection; an administrator does)."""
+    sid = cust("cash")
+    return run("INSERT INTO collections (receipt_no, subscriber_id, username, collector_id, amount, method, status) VALUES (%s,%s,'x',%s,%s,'cash','posted')",
+               (uniq("CR-T"), sid, col, amount))
 
 
 def mk_reseller(balance, cost=400, profit=100, tag="rs"):
@@ -596,8 +611,8 @@ def t_f5():
 @test("E1.deposit", "E1 (cash handed over twice)")
 def t_e1():
     C = X["C"]
-    col = mk_collector()
-    pay(col, cust("e1"), 500, uniq("e1t"))
+    col = mk_real_collector()
+    give_cash(col, 500)
     undo = gate(C, "_need_collector")
     try:
         together([lambda: client(col).post("/collect/deposit", data={"_csrf": "ci", "amount": "500"}).status_code] * 2)
@@ -1181,23 +1196,23 @@ def t_u09():
     assert paid, "setup: the renewal was not booked"
     after_renew = balance_of("panel_admins", rid)
     run("UPDATE panel_admins SET role='collector', parent_id=%s WHERE id=%s", (admin_id(), rid))     # now a collector
-    target = cust("u09b")
+    give_cash(rid, 500)
     C = X["C"]
-    undo = gate(C, "post", 1)
+    undo = gate(C, "_need_collector")
     try:
-        res = together([lambda: pay(rid, target, 500, uniq("u09t")),
+        res = together([lambda: client(rid).post("/collect/deposit", data={"_csrf": "ci", "amount": "500"}).status_code,
                         lambda: client(admin_id()).post("/subscribers/%d/revert" % old, data={"_csrf": "ci", "payment_id": str(paid["id"])}).status_code])
     finally:
         undo()
     f = Failures()
     f.expect(not any(isinstance(r, str) for r in res), "a request failed: %s" % res)
     f.expect(abs(balance_of("panel_admins", rid) - (after_renew + 400)) < 0.01, "the refund of the old renewal is wrong: balance %.2f, should be %.2f" % (balance_of("panel_admins", rid), after_renew + 400))
-    f.expect(len(posted(target)) == 1, "the collection was not booked")
+    f.expect(float(one("SELECT COALESCE(SUM(amount),0) t FROM collection_deposits WHERE collector_id=%s", (rid,))["t"]) == 500, "the hand-over was not recorded once")
     f.done()
 
 
 # ============================================================================================ S9 / S11 / S12 / plan step 3
-@test("S9.durability", "E9 (the installer sets innodb_flush_log_at_trx_commit = 1, decision D17)")
+@test("S9.durability", "E9 (the installer sets innodb_flush_log_at_trx_commit = 1, the durability setting)")
 def t_s9():
     src = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
     m = re.search(r"^innodb_flush_log_at_trx_commit\s*=\s*(\d)", src, re.M)
@@ -1240,6 +1255,99 @@ def t_links():
     pay(mk_collector(), sid, 150, uniq("lkt"))
     p = one("SELECT p.charge_id, p.collection_id, c.id cid FROM payments p JOIN collections c ON c.subscriber_id = p.subscriber_id WHERE p.subscriber_id=%s", (sid,))
     assert p and p["charge_id"] and p["collection_id"] == p["cid"], "the payment of a collected charge has no link to its charge and receipt: %r" % (p,)
+
+
+# ============================================================================================ Administrator-only payment entry
+def _money_state():
+    return (one("SELECT COUNT(*) c FROM payments")["c"], one("SELECT COUNT(*) c FROM sub_ledger")["c"], one("SELECT COUNT(*) c FROM user_ledger")["c"],
+            one("SELECT COUNT(*) c FROM topups")["c"], one("SELECT COUNT(*) c FROM collections")["c"],
+            str(one("SELECT COALESCE(SUM(balance),0) b FROM subscribers")["b"]), str(one("SELECT COALESCE(SUM(balance),0) b FROM panel_admins")["b"]))
+
+
+def _entry_routes(owner):
+    """(name, function(client) -> status) for every interactive route that records a payment. `owner` is the username that owns the customers
+    created for the attempt (a seller's own customer, so the old scope rules would have allowed the seller)."""
+    def sub(expired=True):
+        return cust("pe", expired=expired, created_by=owner)
+
+    def name_of(sid):
+        return one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+
+    def charge(sid):
+        return run("INSERT INTO sub_charges (subscriber_id, name, amount) VALUES (%s,'PE',100)", (sid,))
+    pid = X["plan"]["id"]
+    return [
+        ("payments/add", lambda c: c.post("/payments/add", data={"_csrf": "ci", "username": name_of(sub()), "amount": "100", "method": "cash"}).status_code),
+        ("collect", lambda c: c.post("/collect/%d" % sub(), data={"_csrf": "ci", "form_token": uniq("pe"), "method": "cash", "amount": "500"}).status_code),
+        ("renew", lambda c: c.post("/subscribers/%d/renew" % sub(), data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash"}).status_code),
+        ("activate", lambda c: c.post("/subscribers/activate", data={"_csrf": "ci", "username": name_of(sub()), "plan_id": str(pid), "payment": "on", "method": "cash", "amount": "500"}).status_code),
+        ("mass-activate", lambda c: c.post("/subscribers/mass-activate", data={"_csrf": "ci", "ids": str(sub()), "method": "cash"}).status_code),
+        ("mass-payment", lambda c: c.post("/subscribers/mass-payment", data={"_csrf": "ci", "ids": str(sub()), "amount": "100", "method": "cash"}).status_code),
+        ("bulk renew", lambda c: c.post("/subscribers/bulk", data={"_csrf": "ci", "action": "renew", "ids": str(sub())}).status_code),
+        ("add balance", lambda c: c.post("/subscribers/%d/balance" % sub(), data={"_csrf": "ci", "amount": "100", "method": "cash"}).status_code),
+        ("charge paid", lambda c: c.post("/subscribers/charges/%d/paid" % charge(sub(False)), data={"_csrf": "ci"}).status_code),
+        ("charges bulk paid", lambda c: c.post("/subscribers/charges/bulk", data={"_csrf": "ci", "action": "paid", "ids": str(charge(sub(False)))}).status_code),
+        ("reseller bKash recharge", lambda c: c.post("/bkash-payments/add", data={"_csrf": "ci", "user_id": str(X["reseller"]), "trx_id": new_trx(), "amount": "100"}).status_code),
+        ("reseller balance", lambda c: c.post("/admins/balance", data={"_csrf": "ci", "user_id": str(X["reseller"]), "amount": "100", "method": "cash"}).status_code),
+    ]
+
+
+@test("PAY.non_admin_denied", "Administrator-only payment entry: every non-administrator role is refused on every payment-entry route, and nothing is written")
+def t_pay_denied():
+    rid, rname = mk_reseller(5000)
+    sub_id = run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, balance, created_by) VALUES (%s,%s,'x','subreseller',%s,3000,%s)",
+                 (uniq("sr"), "sr", rid, rname))
+    srname = one("SELECT username u FROM panel_admins WHERE id=%s", (sub_id,))["u"]
+    col = run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, created_by) VALUES (%s,%s,'x','collector',%s,'admin')", (uniq("co"), "co", admin_id()))
+    staff = [r["id"] for r in allq("SELECT id FROM panel_admins WHERE role NOT IN ('admin','reseller','subreseller','retailer','collector') LIMIT 2")]
+    actors = [("reseller", rid, rname), ("subreseller", sub_id, srname), ("collector", col, "admin")] + [("staff#%d" % i, i, "admin") for i in staff]
+    f = Failures()
+    for label, uid, owner in actors:
+        for rname_, call in _entry_routes(owner):
+            before = _money_state()
+            code = call(client(uid))
+            after = _money_state()
+            f.expect(code == 403, "%s on '%s': HTTP %s (should be 403)" % (label, rname_, code))
+            f.expect(before == after, "%s on '%s': money tables changed" % (label, rname_))
+    f.done()
+
+
+@test("PAY.admin_allowed", "Administrator-only payment entry: the administrator can record a payment on every payment-entry route", kind="control")
+def t_pay_admin():
+    f = Failures()
+    for rname_, call in _entry_routes("admin"):
+        before = _money_state()
+        code = call(client(admin_id()))
+        after = _money_state()
+        f.expect(code in (200, 302), "administrator on '%s': HTTP %s" % (rname_, code))
+        f.expect(before != after, "administrator on '%s': nothing was recorded" % rname_)
+    f.done()
+
+
+@test("PAY.system_paths_work", "Administrator-only payment entry: authenticated system paths (portal checkout, bKash SMS, seller top-up checkout) still book", kind="control")
+def t_pay_system():
+    f = Failures()
+    for source in ("bKash SMS", "portal checkout", "seller top-up checkout"):
+        f.expect(book(source, new_trx()), "%s did not book a fresh TrxID" % source)
+    r = X["app"].test_client().post("/sms-in/not-the-token", data={"text": "x"})
+    f.expect(r.status_code in (403, 404), "an SMS post with a wrong token answered HTTP %s" % r.status_code)
+    f.done()
+
+
+@test("PAY.reads_unchanged", "Administrator-only payment entry: payment history and receipts are still readable (no read permission was changed)", kind="control")
+def t_pay_reads():
+    sid, col = cust("rd"), mk_collector()
+    pay(col, sid, 500, uniq("rdt"))
+    p = one("SELECT id FROM payments WHERE subscriber_id=%s", (sid,))
+    f = Failures()
+    for url in ("/payments", "/payments/%d/receipt" % p["id"], "/collections"):
+        code = client(admin_id()).get(url).status_code
+        f.expect(code == 200, "administrator GET %s answered HTTP %s" % (url, code))
+    rid, _n = mk_reseller(0)
+    for url in ("/payments", "/collections"):
+        code = client(rid).get(url).status_code
+        f.expect(code < 500, "reseller GET %s answered HTTP %s" % (url, code))
+    f.done()
 
 
 # ============================================================================================ setup and runner

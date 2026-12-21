@@ -1,5 +1,7 @@
 # Full Project Health Audit and Implementation Readiness Assessment
 
+> **NOTICE (2026-12-22): owner-decision requirements are SUPERSEDED.** Wherever this audit mentions owner decisions D1-D27, N-D1 to N-D5, the decision worksheet, approvals, named people or "OWNER DECISION REQUIRED", that is the state on 2026-12-20 and is **no longer an active requirement**. The active policy is `docs/REMEDIATION_POLICY.md` (practical defaults, administrator-only payment entry, genuine technical prerequisites only). The findings and their evidence are unchanged.
+
 **Project:** ISP RADIUS Enterprise panel (Flask, MariaDB, FreeRADIUS, MikroTik)
 **Audited commit:** `d14f67ceb48c27fb7e3e55d869bb3243973cc9ce` (2026-12-13, "radius login"), branch `main`, equal to `origin/main`
 **Audit date:** 2026-12-20
@@ -336,6 +338,9 @@ Columns: 1 original ID, 2 original description, 3 original severity, 4 original 
 A finding becomes FIXED only when (a) the code change is reviewed, (b) its listed regression test exists and passes in CI and on an isolated database, and (c) for money tables, a rehearsal on a restored copy shows totals identical before and after. Until then it stays OPEN.
 
 ### 11.6 Owner decisions D1-D27 carried over unchanged
+
+> **Superseded 2026-12-22 (historical):** no longer an active requirement; see `docs/REMEDIATION_POLICY.md` section 3 for the practical default that replaced each question.
+
 
 **Update 2026-12-21:** the owner's message adopted the documented recommended defaults as a blanket (no answer per decision, no names or values). Names, signatures, monetary limits and facts are still missing: see the master report (section 3 and 4). The table below is the earlier document's wording, unchanged, with its 'not received' columns as they were on 2026-12-20.
 
@@ -786,6 +791,8 @@ This section does not change any original description, severity or source in 11.
 | OPEN with a failing test that belongs to a blocked phase | A1, A1b, A2, A4, E13, E16, E5 |
 | OPEN, no test yet, or blocked by an owner decision or by names | C6, E3, E10, E14, E17, E18, E25, U-01 to U-03, U-05, U-06, U-10, N-02 (production grants), N-03, N-04, N-05, N-07, N-08, N-10, N-13, N-14, N-15 |
 
+**Update 2026-12-22:** the owner-decision process was removed (see `docs/REMEDIATION_POLICY.md`) and payment entry is now Administrator-only (R7). Finding statuses below are unchanged by that.
+
 Verified 2026-12-21 (HEAD `8966ae4`): the 47 money tests exist; N-12 is created by the install, update and restore schema paths and by an upgrade from the audited schema; E9 and N-09 are fixed in the repository only and their production status is UNVERIFIED; C5 is PARTIALLY FIXED; the six outstanding money tests (A.pairs, A2, A4, A.no_trxid, E13, E5) remain as dependencies. Decisions still needed: `docs/OWNER_DECISION_WORKSHEET.md`.
 
 C1 and C2 were reported inconsistently once in a progress message. They are PARTIALLY FIXED: a green test for them means a dangerous deletion is refused; it is not the void and reversal the plan requires (plan step 4, blocked by plan step 0b and by decisions D4 amount, D11 and D15 names).
@@ -916,6 +923,9 @@ Every one of the 52 earlier findings appears in this table or in 13.1.
 ---
 
 ## 14. Required Owner Decisions
+
+> **Superseded 2026-12-22 (historical):** no longer an active requirement; see `docs/REMEDIATION_POLICY.md` section 3 for the practical default that replaced each question.
+
 
 **0 of 27 earlier decisions (D1-D27) are answered**; the text is in section 11.6. The audit adds these questions, which are new:
 

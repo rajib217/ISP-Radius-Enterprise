@@ -1,9 +1,7 @@
 # Remediation master report
 
 **Project:** ISP RADIUS Enterprise panel. **Branch:** `remediation/s0-s1-password-safety-and-tests` (local; never pushed, never merged).
-**Authority:** owner message of 2026-12-21, "Full Remediation Authorization, S0 to S12". It authorises the work and the documented recommended defaults
-for owner decisions. It does **not** authorise a merge, a push to `main` or any production deployment, and it does not supply names, signatures,
-monetary limits, retention facts or server details. Those are on the BLOCKED list (section 4).
+**Authority and policy:** the owner's messages of 2026-12-21 and 2026-12-22. On 2026-12-22 the owner **removed the Owner Decision process** (D1-D27, N-D1 to N-D5, the worksheet, per-step sign-off, named appointments, second-person approval). The active rules are in `docs/REMEDIATION_POLICY.md`. Nothing here authorises a merge, a push to `main` or a production deployment.
 **CI note:** `.github/workflows/deploy.yml` runs only on a push to `main` (or by hand) and deploys production after its five jobs pass. Nothing was pushed, so nothing ran
 on GitHub and nothing deployed. The same checks were run locally (see each release).
 **Production:** not accessed or modified by any release below.
@@ -17,86 +15,26 @@ kept. No payment or ledger hard deletion in new code; void and reversal records 
 reviewed for backward compatibility and rollback; money-table changes rehearsed on a restored backup (an isolated copy) before they are called ready. A finding is FIXED only after
 its regression tests pass and the reconciliation checks that apply to it succeed. One release at a time; stop before deployment.
 
-## 2. Execution plan
+## 2. Active remediation plan (technical prerequisites only)
 
-| Phase | Scope | Findings | Depends on | Status |
+Replaces the earlier plan and its decision and BLOCKED tables (they were owner-decision based and are withdrawn; the history is in git and in the superseded sections of the audit documents). The practical default that replaced each old question is in `docs/REMEDIATION_POLICY.md` section 3.
+
+| Phase | Scope | Findings | Real technical prerequisite | Status |
 |---|---|---|---|---|
-| S0 | FreeRADIUS password security | N-01, N-16, N-02 (review) | - | DONE in R1 (production grants step BLOCKED: server details) |
-| S1 | Regression and concurrency tests | N-11 and tests for every money finding | S0 | DONE in R1; more tests added with each phase (blocked plan tests listed in 11.13) |
-| Recon | Historical reconciliation of the seven documents | all 52 historical findings | - | DONE in R2 (documentation; commit below) |
-| S2 | Backup and restore safety | E7, E12, E19, E20, E21, E23, E24, E25, E26, U-06 | plan 0 code part: none. 0a: D22, D24. 0b: D11, D19, D20, D22, D25, D26 and a whole test machine | PARTLY ALLOWED: E7 + interim protections (R3). **0a (encryption) and 0b (restore tool) BLOCKED** |
-| S3 | Collection and transaction consistency (plan 1a, 1b) | B1, B2, B3, B3d, B6, C4, E1, E2, E4, E6, E8, E11, A3, U-07, U-08, U-09 | plan 0 code part; query 0 (production settings: Unknown) | ALLOWED (isolated database) |
-| S4 | Idempotency for all money forms (plan 1c) | E13 | plan: 0b and 1b, D11 (name), D21 | **BLOCKED by plan 0b / D11** |
-| S5 | Global TrxID registry and bKash security (plan 2a, 2b) | A1, A1b, A2, A4, C6, E16, U-01, U-02, U-03, N-03 | plan: 0b, 1c; D7, D10, D11 (names); D13 (window time) | **BLOCKED** |
-| S6 | Payment void and ledger reversal (plan 3, 4) | C1, C2, C3, C5, U-04, U-10, E3, E14, E15, E22 | 3: 1b and D8. 4: 1c, 2a, 3; D4 amount, D11, D15 (names) | plan step 3 (links, view) ALLOWED after S3; **step 4 (void, approval) BLOCKED** |
-| S7 | Reconciliation and database constraints (plan 5, nightly check) | N-04, N-05, U-05, E5 | 5: 2a, 4 | Read-only checks may be written early; constraints and reports wait for S5/S6 |
-| S8 | Portal, gateway and maintenance edge cases | E8, E10, E11, E17, E18, U-03 | D7, D10 (names) | PARTLY ALLOWED (E8, E11, E17 with S3/S2); review lists BLOCKED |
-| S9 | Database durability | E9 | D17 (adopted) | ALLOWED on the isolated database; production setting only at deployment |
-| S10 | Restore side effects | E24, E26 | inside plan 0b | Interim protections with S2 |
-| S11 | Audit attribution and password policy | N-06, N-07, N-13 | N-D5 (values) | Audit attribution ALLOWED; password values BLOCKED |
-| S12 | Performance and reliability | N-08, N-09, N-10, N-12, N-14, N-15 | - | ALLOWED |
-
-## 3. Decision register (D1-D27 and N-D1 to N-D5)
-
-Evidence of approval for every ADOPTED row: Owner message of 2026-12-21: 'Use the explicitly documented recommended defaults for decisions where a recommended default exists' (blanket; no per-decision signature). A decision that needs a name, signature, monetary limit, location or other fact the owner has not supplied is **BLOCKED**
-for that part; the code is built so it works safely without it (for example voids that need approval stay closed until approvers are named).
-
-| ID | Approved recommendation | Missing owner-supplied information | Implementation dependency | Evidence of approval | Status |
-|---|---|---|---|---|---|
-| D1 | A void bKash receipt's TrxID may be used again for the right customer, by an administrator only | - | S6 (void) and S5 (registry release) | Owner message 2026-12-21 (blanket default) | **ADOPTED** |
-| D2 | A collector may use a TrxID that waits as an unmatched SMS, if the amount is the same | - | S5 | Owner message 2026-12-21 (blanket default) | **ADOPTED** |
-| D3 | Reverting a bKash renewal puts the money in the customer's balance and takes the reseller's credit back | - | S6 | Owner message 2026-12-21 (blanket default) | **ADOPTED** |
-| D4 | Staff with the tick may void within 48 hours, administrators after that | The amount limit above which a void needs more approval (a monetary threshold) | S6 | Owner message 2026-12-21 (blanket default) | **PARTLY ADOPTED, amount limit BLOCKED** |
-| D5 | Voiding a payment may NOT change a closed month | The rule for when a month is 'closed' needs a month-close date or flag the owner confirms (default: a month closes when the owner or accountant marks it) | S6, S7 | Owner message 2026-12-21 (blanket default) | **ADOPTED (mechanism built, no month closed by code)** |
-| D6 | TrxID required for customer and reseller balance; optional for Activation at first | - | S5 | Owner message 2026-12-21 (blanket default) | **ADOPTED** |
-| D7 | One named person reviews and corrects old errors | The person's NAME | S5 (review list), data clean-up | None for the missing part | **BLOCKED: name** |
-| D8 | Payments are never deleted, only marked void | - | S6 | Owner message 2026-12-21 (blanket default) | **ADOPTED** |
-| D9 | A TrxID may be used again when the payer cannot be proven: administrator only, with a reason, marked 'no evidence' | - | S5, S6 | Owner message 2026-12-21 (blanket default) | **ADOPTED** |
-| D10 | One named person handles payments bKash took but the panel could not book, daily; refunds outside the panel | The person's NAME | S8 (review list) | None for the missing part | **BLOCKED: name** |
-| D11 | One named person restores a backup on a separate server with no connection to production | The person's NAME and the server's location/details | S2 (restore tool), rehearsals | None for the missing part | **BLOCKED: name, server** |
-| D12 | A TrxID is NOT free again after a recharge is corrected to 0 | - | S5 | Owner message 2026-12-21 (blanket default) | **ADOPTED** |
-| D13 | The panel may be stopped for the registry release (maintenance window) | The actual day, hour and length of the window | S5 deployment (not before the owner approves deployment) | Owner message 2026-12-21 (blanket default) | **ADOPTED in principle; window BLOCKED** |
-| D14 | Remove bKash from Mass Payment | - | S5 | Owner message 2026-12-21 (blanket default) | **ADOPTED** |
-| D15 | Two real people named by the owner as second approver and deputy (option A) | The names; signatures | S6 approvals | None for the missing part | **BLOCKED: names. Until given, voids that need approval stay closed (plan J9)** |
-| D16 | SMS money in the wrong balance may be moved: only what is still there | - | S6 | Owner message 2026-12-21 (blanket default) | **ADOPTED** |
-| D17 | Safer setting against power cuts (innodb_flush_log_at_trx_commit = 1), after measuring speed | - | S9 (measure on the isolated database; the setting reaches production only when the owner approves deployment) | Owner message 2026-12-21 (blanket default) | **ADOPTED** |
-| D18 | Message to the customer after a void: in-app message only | - | S6 | Owner message 2026-12-21 (blanket default) | **ADOPTED** |
-| D19 | One named person (not the one who took that money) enters lost bookings again after a restore | The person's NAME | S2 procedure | None for the missing part | **BLOCKED: name** |
-| D20 | Restoring by hand, outside the tool, is forbidden once the tool exists | - | S2 | Owner message 2026-12-21 (blanket default) | **ADOPTED** |
-| D21 | A money form is valid for 12 hours | - | S4 | Owner message 2026-12-21 (blanket default) | **ADOPTED** |
-| D22 | Two copies of each key, held by different people or in different places (a USB disk or another server as second place) | WHO keeps the keys and WHERE the second copy is | S2 (encryption can only be switched on after this) | None for the missing part | **BLOCKED: people, places** |
-| D23 | Evidence is kept 5 years after the list of lost bookings is settled, unless the accountant says longer | The accountant's confirmation (optional) | S2, S6 | Owner message 2026-12-21 (blanket default) | **ADOPTED (5 years)** |
-| D24 | Encrypt new backups; delete the old readable ones only after a new one has been restored as a test | Key custody (D22) before it can be switched on; the deletion of old files is an operation for the owner | S2 | Owner message 2026-12-21 (blanket default) | **ADOPTED; switch-on BLOCKED by D22** |
-| D25 | Two different named people: one runs a restore, one checks it independently | Both NAMES | S2 | None for the missing part | **BLOCKED: names** |
-| D26 | A restore may NOT go ahead without an off-site copy; an exception only in writing for that one restore | Where the off-site copy lives | S2 | Owner message 2026-12-21 (blanket default) | **ADOPTED; off-site location BLOCKED** |
-| D27 | A void of a receipt or recharge paid by bKash always needs approval | Needs D15 (names) to be usable | S6 | Owner message 2026-12-21 (blanket default) | **ADOPTED; usable only after D15** |
-| N-D1 | Refuse passwords that start and end with a quote or back quote; list existing ones (usernames only) | - | S0 (done); the owner runs the scan on production | Owner message 2026-12-21 (blanket default) | **ADOPTED, code done in S0** |
-| N-D2 | Limit the FreeRADIUS database account to the tables it needs | Who applies the grants on the server, when, and the FreeRADIUS account name there | S0 review done; installer change in S12/S9 release; production change is an operation | Owner message 2026-12-21 (blanket default) | **ADOPTED; production step BLOCKED: server details** |
-| N-D3 | Move the bKash SMS token to a header; compare bookings with the bKash statement daily | The amount limit for auto-booking (a monetary threshold); whether the phone app can send a header; who compares the statement | S5 | Owner message 2026-12-21 (blanket default) | **PARTLY ADOPTED; limit and header support BLOCKED** |
-| N-D4 | Backups: say whether Google Drive or another copy is used and who holds panel.env | The facts (is Drive on? who holds the settings key?) | S2 | None for the missing part | **BLOCKED: facts** |
-| N-D5 | Longer minimum for new passwords; a separate portal login | The minimum length and the form of the portal login | S11 | None for the missing part | **BLOCKED: values** |
-
-## 4. BLOCKED list (information the owner must supply)
-
-Nothing below was invented. Each item says what is missing and which work waits for it. Independent work continues.
-
-| # | Item | What is missing | Work that waits |
-|---|---|---|---|
-| 1 | D4 | The amount limit above which a void needs more approval (a monetary threshold) | S6 |
-| 2 | D7 | The person's NAME | S5 (review list), data clean-up |
-| 3 | D10 | The person's NAME | S8 (review list) |
-| 4 | D11 | The person's NAME and the server's location/details | S2 (restore tool), rehearsals |
-| 5 | D13 | The actual day, hour and length of the window | S5 deployment (not before the owner approves deployment) |
-| 6 | D15 | The names; signatures | S6 approvals |
-| 7 | D19 | The person's NAME | S2 procedure |
-| 8 | D22 | WHO keeps the keys and WHERE the second copy is | S2 (encryption can only be switched on after this) |
-| 9 | D24 | Key custody (D22) before it can be switched on; the deletion of old files is an operation for the owner | S2 |
-| 10 | D25 | Both NAMES | S2 |
-| 11 | D26 | Where the off-site copy lives | S2 |
-| 12 | N-D2 | Who applies the grants on the server, when, and the FreeRADIUS account name there | S0 review done; installer change in S12/S9 release; production change is an operation |
-| 13 | N-D3 | The amount limit for auto-booking (a monetary threshold); whether the phone app can send a header; who compares the statement | S5 |
-| 14 | N-D4 | The facts (is Drive on? who holds the settings key?) | S2 |
-| 15 | N-D5 | The minimum length and the form of the portal login | S11 |
+| S0 | FreeRADIUS password security | N-01, N-16, N-02 | applying the grants on a live server is a server task (see the grants review) | DONE on the branch (R1) |
+| S1 | Regression and concurrency tests | N-11, all money findings | isolated database | DONE (R1, extended each release) |
+| S2 | Backup and restore safety | E7, E12, E19-E21, E23-E26, U-06 | encryption needs a key file outside the backups; the full restore tool needs a systemd test machine | E7, E21 FIXED; others PARTIAL (interim protections, R3) |
+| S3 | Collection and transaction consistency | A3, B1, B2, B3, B3d, B6, C4, E1, E2, E4, E6, E8, E11, U-07-U-09 | none | DONE (R4, R5) |
+| PAY | Administrator-only payment entry | (new rule) | none | DONE (R7) |
+| S4 | Idempotency for every money form | E13 | a new table `op_requests` with its restore rule | NEXT |
+| S5 | TrxID registry and bKash controls | A1, A1b, A2, A4, C6, E16, E5, U-01-U-03, N-03 | a short panel stop during that one release | after S4 |
+| S6 | Void and reversal model | C1, C2, C3, C5, E3, E14, E15, E22, U-04, U-10 | after S4 and S5 (it reuses their locks and keys); plan step 3 view and readers need a before/after totals comparison | partly done (links, deletion guards) |
+| S7 | Reconciliation job and constraints | N-04, N-05, U-05 | after S6 | later |
+| S8 | Portal, gateway and maintenance edge cases | E10, E17, E18 | after S5 | later |
+| S9 | Durability | E9 | applying it to a live server is a server task | DONE in the installer (R5); production UNVERIFIED |
+| S10 | Restore side effects | E24, E26 | same as S2 | partial |
+| S11 | Audit attribution and password policy | N-06, N-07, N-13 | none | N-06 done; password minimum (8) to do |
+| S12 | Performance and reliability | N-08, N-09, N-10, N-12, N-14, N-15 | none | N-09, N-12 done; rest to do |
 
 ## 5. Releases
 
@@ -159,12 +97,22 @@ Nothing below was invented. Each item says what is missing and which work waits 
 * **Tests exist in the repository:** `tests/test_money_integrity.py` lists 47 tests (the ids named in this report are all present); `tests/test_password_safety.py`, `tests/test_freeradius_password_literal.py`, `tests/check_freeradius_grants.sh`, `tests/race_db_up.sh`. Last results: `test_pages.py` 450 ok / 0 failed; money suite 41 passed / 6 failed; unit files exit 0.
 * **N-12:** confirmed in the real install, update and restore paths, and on an upgrade from the audited schema (see the N-12 row).
 * **Statuses kept as instructed:** C1, C2, C5 PARTIALLY FIXED; B3d, U-08, U-09 UNVERIFIED; E9 and N-09 production deployment status UNVERIFIED.
-* **Six outstanding money tests (dependencies, not weakened):** A.pairs, A2, A4, A.no_trxid need the TrxID registry (S5, plan 2a); E13 needs request keys (S4, plan 1c); E5 needs a POS-code uniqueness rule (S5/S7). All of S4/S5 wait for plan step 0b (restore tool) and the names in `docs/OWNER_DECISION_WORKSHEET.md`.
+* **Six outstanding money tests (dependencies, not weakened):** A.pairs, A2, A4, A.no_trxid need the TrxID registry (S5, plan 2a); E13 needs request keys (S4, plan 1c); E5 needs a POS-code uniqueness rule (S5/S7). All of S4/S5 wait for plan step 0b (restore tool) and the names in `docs/OWNER_DECISION_WORKSHEET.md` (removed in R7; superseded).
 * **Production:** not accessed. No push, merge or deploy.
+
+### Release R7: owner-decision process removed; Administrator-only payment entry
+
+* **Commit:** see the git log (message "Remove the owner-decision process; Administrator-only payment entry").
+* **Documentation:** `docs/OWNER_DECISION_WORKSHEET.md` deleted (it stays in git history). New `docs/REMEDIATION_POLICY.md` (practical defaults, the payment-entry route map, safeguards that stay, genuine technical prerequisites, simplified sequence). The historical plan and the audit now start with a notice that their owner-decision requirements are superseded; their findings, evidence and designs are unchanged. This report's decision register and BLOCKED list were replaced by section 2 (technical prerequisites only). Code comments that cited decision numbers were reworded.
+* **Code:** `core.require_admin_payment_entry()` and `@core.admin_enters_payments`; applied to `/payments/add`, `/collect/<id>` (POST), `/subscribers/<id>/renew`, `/subscribers/activate`, mass-activate, mass-payment, bulk renew, Add Balance (positive amount), charge paid (single and bulk), `/bkash-payments/add`, `/admins/balance` (positive amount). Administrator may post a collection (previously only the collector role could). Trusted callbacks, SMS intake, portal self-activation and auto renew are not human-role checks and were not changed.
+* **Tests:** new money tests PAY.non_admin_denied (red before: reseller, sub-reseller, collector and staff could record payments on most routes), PAY.admin_allowed, PAY.system_paths_work, PAY.reads_unchanged; 5 checks added to `tests/test_pages.py`. The legacy accounting block of `test_pages.py` (reseller/collector flows written when they could enter payments) now runs with the entry gate lifted, because it checks accounting arithmetic, not who may enter; the gate is tested separately and back in force before the S0 and payment-entry checks. Money tests that used collectors to post collections now use administrator accounts (`mk_collector`), and the cash-in-hand tests insert a collection directly (`give_cash`). No test was removed or relaxed to pass.
+* **Results (fresh isolated databases):** `tests/test_pages.py` 455 ok, 0 failed; money suite 51 tests: 45 passed, 6 failed (A.pairs, A2, A4, A.no_trxid, E13.double_submit, E5.pos_code: the same six outstanding tests of S4/S5). The plan test `D2` (a manual Renew racing a collection) passed in this run and failed in an earlier one: it depends on which request wins, because a manual Renew does not check whether the package was just renewed. It stays a defect test; the fix belongs with request keys (S4).
+* **Not changed:** read permissions of payment history, receipts and reports. `/my-users/balance` (a seller moving their own balance) and `/collect/deposit` are not payment entry and are unchanged.
+* **Production:** not accessed or changed. No push, merge or deploy.
 
 ## 6. Findings register: current status
 
-Statuses use the audit's words. A finding not listed in a release stays as it was in the audit: OPEN, UNVERIFIED or OWNER DECISION REQUIRED. Original severities are in
+Statuses use the audit's words. A finding not listed in a release stays as it was in the audit: OPEN or UNVERIFIED. Original severities are in
 `docs/FULL_PROJECT_HEALTH_AUDIT.md` section 11.4 and are not changed.
 
 | ID | Description | Original severity | Status now | Release | Evidence / note |
@@ -202,7 +150,7 @@ Statuses use the audit's words. A finding not listed in a release stays as it wa
 | E15 | A person with a balance can be deleted; their renewals can no longer be reverted | Not rated separately | **FIXED (branch only, not deployed)** | R5 | Test E15.delete_with_balance red on d14f67c, green now (a person with a balance cannot be deleted). |
 | E16 | The TrxID in bKash's own answer is not cleaned or checked (only cut to 64) | Not rated separately | **OPEN** | - | No change yet |
 | E17 | Old maintenance code keeps running during an update | Not rated separately | **OPEN** | - | No change yet |
-| E18 | A bKash payment not confirmed within 3 days is never checked again (row stays `pending`) | Medium | **OWNER DECISION REQUIRED** | - | No change yet |
+| E18 | A bKash payment not confirmed within 3 days is never checked again (row stays `pending`) | Medium | **OPEN** | - | No change yet |
 | E19 | Payments go on while a restore runs | High (only when someone restores) | **PARTIALLY FIXED** | R3 | Interim hold: money requests, SMS intake, modem, maintenance refuse while a restore runs (S2.hold_during_restore, E19.payments_during_restore: red on baseline, green now; job_restore drains open transactions first). NOT the plan's design (stop all services, lock the database account, root command): H17-H24 NOT RUN. |
 | E20 | Only the newest 3 safety copies are kept | High (only when someone restores) | **PARTIALLY FIXED** | R3 | Safety copies made before a restore are kept 5 years (D23) instead of the newest 3 (S2.evidence_kept). The off-site copy requirement (D22/D26) is not built. |
 | E21 | Receipt and payment numbers can be given out again after loading an older dump | High (only when someone restores) | **FIXED (branch only, not deployed)** | R3 | job_restore captures every table's next row number and applies it after the load (E21.numbers_after_restore through the real job_restore, with a real dump and load: red on baseline, green now). The panel's own mariadb client path (load_dump) was replaced by the disposable database's command in the test. |
@@ -215,14 +163,14 @@ Statuses use the audit's words. A finding not listed in a release stays as it wa
 | U-02 | Accepted TrxID lengths differ by entry point (collector 8-12, by hand 6-20, SMS 6-20) | Not rated | **OPEN** | - | No change yet |
 | U-03 | A `working` SMS row left by a stopped service hides and blocks that TrxID | Not rated | **UNVERIFIED** | - | No change yet |
 | U-04 | `charge_delete` and mass 'delete' remove charges that are already paid | Not rated | **FIXED (branch only, not deployed)** | R5 | Test U04.delete_paid_charge red on d14f67c, green now (single and bulk delete refuse a paid charge). |
-| U-05 | Audit trail for deletion is weak (username and amount only) and audit rows are purged after 365 days | Not rated | **OWNER DECISION REQUIRED** | - | No change yet |
+| U-05 | Audit trail for deletion is weak (username and amount only) and audit rows are purged after 365 days | Not rated | **OPEN** | - | No change yet |
 | U-06 | The backup that update.sh takes leaves out some tables (the history tables are ignored), so it is not a complete way back | Not rated | **UNVERIFIED** | - | No change yet |
 | U-07 | Four writers skip the customer row (payment_delete, charge_paid, charge_delete, charges_bulk): deadlocks return when they mix with other workflows | Not rated (modelled: 9 deadlock pairs of 253) | **FIXED (branch only, not deployed)** | R5 | Charge paid/delete/bulk and payment delete lock the customer first; test U07.bulk_vs_collect: 2 payments for one charge on d14f67c and on the previous commit, 1 now. A deadlock between these writers was NOT reproduced; the double payment was. |
 | U-08 | Seller-to-seller transfers (user_transfer, admin_balance) and auto renew lock rows in an order that is not by id | Not rated | **UNVERIFIED** | R5 | Defensive fix (people rows locked together in id order in user_transfer and admin_balance). A deadlock was NOT reproduced on the baseline; test U08.transfers_conserve is a control (money conserved, no error) and passes both before and after. |
 | U-09 | A person can be a seller in old records and a collector now: voiding an old renewal can refund a collector, and one row is locked at two different ste | Not rated | **UNVERIFIED** | R5 | Not reproduced: test U09.former_seller_collector passes on the baseline too, so it is a guard only. |
 | U-10 | Old payments without exact links (links_complete = 0) cannot be voided when their notes do not add up: they need an ordinary correction | Not rated ('Open risk' in 16.7) | **OPEN** | - | No change yet |
 | N-01 | A stored customer password written between back quotes is run by FreeRADIUS as an expression (including its SQL function) | Critical (audit) | **FIXED (branch only, not deployed)** | R1 | S0 tests 23/23 pass inside test_pages and standalone; live FreeRADIUS test passes. Existing data on production NOT scanned (owner runs deploy/scan-unsafe-radius-passwords.sql). |
-| N-02 | The FreeRADIUS database account has write access to every table of the panel database | High (audit) | **OWNER DECISION REQUIRED** | R1 | Least-privilege grants proven on the isolated database; production grants not changed (server details missing). |
+| N-02 | The FreeRADIUS database account has write access to every table of the panel database | High (audit) | **OPEN** | R1 | Least-privilege grants proven on the isolated database; production grants not changed (server details missing). |
 | N-03 | The bKash SMS booking path trusts unauthenticated text, and its secret token is part of the URL that web server and gunicorn logs record | High (audit) | **OPEN** | - | No change yet |
 | N-04 | No database-level integrity: 0 foreign keys and 0 CHECK constraints in `sql/panel_schema.sql`; money tables are mutable rows | High (audit) | **OPEN** | - | No change yet |
 | N-05 | No reconciliation, no period close: balances are cached numbers and nothing checks them against the ledger lines | High (audit) | **OPEN** | - | No change yet |

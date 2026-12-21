@@ -2,7 +2,7 @@
 
 **Status: review only.** Nothing in this document was applied to any real database. The grants below were tried only on a
 throw-away MariaDB 10.11.10 on the developer's machine (`tests/check_freeradius_grants.sh`). Changing grants or credentials on the
-production server needs the owner's **separate written approval** (decision N-D2 of `docs/FULL_PROJECT_HEALTH_AUDIT.md`).
+production server is a normal server task for whoever runs the server (no owner sign-off form); follow section 5 and keep the rollback line ready.
 
 ## 1. What is true today
 
@@ -77,6 +77,6 @@ installed on the test machine). That is why section 5 exists.
 
 ## 6. What is not covered
 
-* The panel's own database account keeps wide rights on purpose (Backup > Restore needs CREATE, DROP, ALTER). Splitting the panel into its own database is the stronger fix and is an owner decision (N-D2).
+* The panel's own database account keeps wide rights on purpose (Backup > Restore needs CREATE, DROP, ALTER). Splitting the panel into its own database is the stronger fix and is a design choice for later (not blocking).
 * A separate database for the panel would also remove the shared-table risk entirely. It needs a migration plan and is outside S0.
 * Production grants were **not** read or changed by this work.
