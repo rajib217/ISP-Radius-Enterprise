@@ -762,10 +762,11 @@ def t_c1():
     sid, col = cust("c1d"), mk_collector()
     pay(col, sid, 500, uniq("c1t"))
     p = one("SELECT id FROM payments WHERE subscriber_id=%s", (sid,))
-    client(admin_id()).post("/payments/%d/delete" % p["id"], data={"_csrf": "ci"})
-    still_there = bool(one("SELECT 1 x FROM payments WHERE id=%s", (p["id"],)))
+    client(admin_id()).post("/payments/%d/delete" % p["id"], data={"_csrf": "ci", "reason": "c1 test"})
+    row = one("SELECT voided_at FROM payments WHERE id=%s", (p["id"],))
+    still_there = bool(row) and row["voided_at"] is None          # a void marks the row: it only counts as gone when it is not live
     f = Failures()
-    if not still_there:       # if it may be deleted at all, everything it did must be undone
+    if not still_there:       # if it may be voided at all, everything it did must be undone
         f.expect(days_left(sid) < 0, "payment gone but the customer still has %d days" % days_left(sid))
         f.expect(not posted(sid), "payment gone but the collection receipt is still 'posted'")
     f.done()
@@ -778,12 +779,14 @@ def t_c2():
     before = balance_of("panel_admins", rid)
     client(admin_id()).post("/subscribers/%d/renew" % sid, data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash"})
     p = one("SELECT id FROM payments WHERE subscriber_id=%s", (sid,))
-    client(admin_id()).post("/payments/%d/delete" % p["id"], data={"_csrf": "ci"})
-    gone = not one("SELECT 1 x FROM payments WHERE id=%s", (p["id"],))
+    client(admin_id()).post("/payments/%d/delete" % p["id"], data={"_csrf": "ci", "reason": "c2 test"})
+    row = one("SELECT voided_at FROM payments WHERE id=%s", (p["id"],))
+    gone = not row or row["voided_at"] is not None
     f = Failures()
+    f.expect(not row or row["voided_at"] is not None, "the reseller customer's renewal was neither voided nor refused")
     if gone:
         f.expect(abs(balance_of("panel_admins", rid) - before) < 0.01, "payment gone but the reseller cost was not refunded (balance %.2f, was %.2f)" % (balance_of("panel_admins", rid), before))
-        f.expect(not allq("SELECT 1 FROM payment_credits WHERE payment_id=%s", (p["id"],)), "payment gone but its profit rows are left behind")
+        f.expect(not allq("SELECT 1 FROM payment_credits_live WHERE payment_id=%s", (p["id"],)), "payment gone but its profit rows are left behind")
     f.done()
 
 
@@ -3377,6 +3380,101 @@ def t_s6_sms_route():
     f.expect(one("SELECT status FROM sms_payments WHERE id=%s", (row["id"],))["status"] == "renewed", "a two-letter reason was accepted")
     client(admin_id()).post("/bkash-sms-payments/%d/void" % row["id"], data={"_csrf": "ci", "reason": "booked by mistake"})
     f.expect(one("SELECT status FROM sms_payments WHERE id=%s", (row["id"],))["status"] == "unmatched" and days_left(sid) < 0, "the route did not undo the booking")
+    f.done()
+
+
+# ---- S6 parts 5 and 6: nothing is hard-deleted; voids are listed; voiding returns every report to what it was before the payment
+@test("S6.payment_delete_is_a_void", "S6 part 6 (the old Delete payment is a void: a reason is required, the row stays marked, a plain payment may be voided by who could delete it, a renewal only by the Administrator; no code path deletes from payments or payment_credits)")
+def t_s6_delete():
+    f = Failures()
+    adm = client(admin_id())
+    sid = cust("pd1", expired=False)
+    uname = one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+    adm.post("/payments/add", data={"_csrf": "ci", "username": uname, "amount": "150", "method": "cash", "note": "device"})
+    pid = one("SELECT id FROM payments WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (sid,))["id"]
+    adm.post("/payments/%d/delete" % pid, data={"_csrf": "ci"})
+    f.expect(one("SELECT voided_at FROM payments WHERE id=%s", (pid,))["voided_at"] is None, "a payment was voided without a reason")
+    adm.post("/payments/%d/delete" % pid, data={"_csrf": "ci", "reason": "typed twice"})
+    f.expect(one("SELECT COUNT(*) c FROM payments WHERE id=%s", (pid,))["c"] == 1 and one("SELECT voided_at FROM payments WHERE id=%s", (pid,))["voided_at"] is not None, "the payment was deleted or not marked void")
+    s2 = cust("pd1")
+    rp = _renew(s2)
+    staff = [r["id"] for r in allq("SELECT id FROM panel_admins WHERE role NOT IN ('admin','reseller','subreseller','retailer','collector') LIMIT 1")]
+    if staff:
+        code = client(staff[0]).post("/payments/%d/delete" % rp, data={"_csrf": "ci", "reason": "staff tries"}).status_code
+        f.expect(one("SELECT voided_at FROM payments WHERE id=%s", (rp,))["voided_at"] is None, "a non-administrator voided a renewal (HTTP %s)" % code)
+    adm.post("/payments/%d/delete" % rp, data={"_csrf": "ci", "reason": "renewal void by the Administrator"})
+    f.expect(one("SELECT voided_at FROM payments WHERE id=%s", (rp,))["voided_at"] is not None and days_left(s2) < 0, "the Administrator could not void a renewal from Payments")
+    import glob
+    for fn in glob.glob(os.path.join(ROOT, "panel", "*.py")):
+        t = open(fn, encoding="utf-8").read()
+        f.expect("DELETE FROM payments" not in t and "DELETE FROM payment_credits" not in t, "%s still deletes payments or profit rows" % os.path.basename(fn))
+    f.done()
+
+
+@test("S6.voids_page", "S6 part 6 (the Voids page lists every void with its reason, who, what it did, the refund still owed and the TrxID released; Administrator only)")
+def t_s6_voids_page():
+    f = Failures()
+    sid = cust("pv1")
+    pid = _renew(sid)
+    _void(pid, "listed void reason")
+    rid, rname = mk_reseller(10)
+    f.expect(client(rid).get("/payments/voids").status_code == 403, "a non-administrator opened the Voids page")
+    page = client(admin_id()).get("/payments/voids").get_data(as_text=True)
+    f.expect("listed void reason" in page and "payments #%d" % pid in page and "payment marked void" in page, "the void is not listed with its reason and effects")
+    page2 = client(admin_id()).get("/payments/voids?q=listed+void&kind=renewal").get_data(as_text=True)
+    f.expect("listed void reason" in page2, "the filter lost the void")
+    f.expect("listed void reason" not in client(admin_id()).get("/payments/voids?kind=topup").get_data(as_text=True), "the kind filter does not filter")
+    f.done()
+
+
+def _money_tokens(html):
+    """Every amount with two decimals shown on a page, as a sorted list (the report totals and rows), without the page chrome."""
+    body = html[html.find("<main"):] if "<main" in html else html
+    return sorted(re.findall(r"\d[\d,]*\.\d\d", re.sub(r"<script.*?</script>", "", body, flags=re.S)))
+
+
+@test("S6.totals_before_after", "S6 part 5 (voiding returns every report to exactly what it was before the money came in: payments list, dashboard, daily report, reports, profit, accounting summary, cashflow; for a reseller renewal, a receipt with a charge and a recharge)")
+def t_s6_totals():
+    f = Failures()
+    adm = client(admin_id())
+    # the Ledger page is left out on purpose: it is the HISTORY of balance movements, and a void adds its own reversing lines to it (append-only)
+    pages = ["/payments", "/reports", "/reports?tab=profit", "/reports/daily", "/accounting/summary", "/cashflow"]
+
+    def snap():
+        return {u: _money_tokens(adm.get(u).get_data(as_text=True)) for u in pages}
+
+    def same(label, a, b):
+        for u in pages:
+            if a[u] != b[u]:
+                extra = [x for x in b[u] if x not in a[u]][:4]
+                f.expect(False, "%s: %s differs after the void (new figures %s)" % (label, u, extra))
+    rid, rname = mk_reseller(5000)
+    sid = cust("tb1", created_by=rname)
+    base = snap()
+    pid = _renew(sid, amount="613.37")
+    during = snap()
+    f.expect(any(during[u] != base[u] for u in pages), "set-up: the renewal changed no report at all")
+    f.expect(_void(pid, "totals check")[0] == "ok", "void refused")
+    same("reseller renewal", base, snap())
+    s2 = cust("tb2")
+    run("INSERT INTO sub_charges (subscriber_id, name, amount) VALUES (%s,'Cable',211.11)", (s2,))
+    base2 = snap()
+    pay(mk_collector(), s2, 711.11, uniq("tb"))
+    c = one("SELECT id FROM collections WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (s2,))
+    f.expect(_void_c(c["id"], "totals check")[0] == "ok", "receipt void refused")
+    after2 = snap()
+    for u in pages:
+        if u in ("/payments", "/reports", "/reports?tab=profit", "/accounting/summary"):   # lists of receipts/collections are another module: only the payment figures are compared
+            f.expect(base2[u] == after2[u], "receipt: %s differs after the void" % u)
+    base3 = snap()
+    trx = new_trx()
+    adm.post("/bkash-payments/add", data={"_csrf": "ci", "user_id": str(rid), "trx_id": trx, "amount": "422.22", "note": "totals"})
+    lid = one("SELECT ledger_id FROM topups WHERE trx_id=%s", (trx,))["ledger_id"]
+    f.expect(snap()["/cashflow"] != base3["/cashflow"], "set-up: the recharge changed no cashflow figure")
+    adm.post("/cashflow/topup/%d/correct" % lid, data={"_csrf": "ci", "amount": "0", "reason": "totals check", "allow_negative": "1"})
+    after3 = snap()
+    for u in ("/payments", "/reports", "/reports/daily", "/accounting/summary"):
+        f.expect(base3[u] == after3[u], "recharge: %s differs after the cancel" % u)
     f.done()
 
 

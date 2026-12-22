@@ -4362,8 +4362,8 @@ def check_rules(flask_app, ids):
     _rev0 = st.post("/payments/%d/delete" % _pay["id"], data={"_csrf": "ci"}).status_code if _pay else 0
     ticks("support", ["pay.module", "inv.module", "inv.reverse"])
     _pays = st.get("/payments").get_data(as_text=True)
-    _rev1 = st.post("/payments/%d/delete" % _pay["id"], data={"_csrf": "ci"}).status_code if _pay else 0
-    check(_pay and _rcpt == 200 and _rev0 == 403 and _rev1 == 302 and not one("SELECT id FROM payments WHERE note = 'ci receipt'")
+    _rev1 = st.post("/payments/%d/delete" % _pay["id"], data={"_csrf": "ci", "reason": "ci void"}).status_code if _pay else 0
+    check(_pay and _rcpt == 200 and _rev0 == 403 and _rev1 == 302 and not one("SELECT id FROM payments WHERE note = 'ci receipt' AND voided_at IS NULL") and one("SELECT id FROM payments WHERE note = 'ci receipt'")
           and "/delete" in _pays, "a reseller opens the receipt of their own payment; staff reverse a payment only with Reverse")
     run("DELETE FROM payments WHERE note = 'ci receipt'")
     # ---- subscriber ID shown as RN01 (Settings > Subscriber > Subscriber ID Prefix), typed any way

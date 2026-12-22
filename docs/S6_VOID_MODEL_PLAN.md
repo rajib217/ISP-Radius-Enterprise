@@ -93,3 +93,7 @@ D-S6-1 to D-S6-4 are decided (section 4). Next: approve part 1 (read-only ground
 ## 10. Part 4 as built (2026-12-23)
 
 Done differently from the first outline, to avoid two rules for one thing: (a) a bKash renewal paid online or by SMS is already voided through `void_payment` (part 3, E3), so part 4 adds to that function instead of a separate portal void: it marks the gateway row (`voided` / back to Needs a match) and takes `refund_outside`; (b) a seller's recharge was already cancellable through Cashflow's correction to 0, so that path now calls `void_topup`; (c) only the SMS balance booking needed a new function (`void_sms`). Details and the one reading of D-S6-2 (c) that I chose are in report R16. Voids by row: payments (`payments`), receipts (`collections`), SMS balance (`sub_ledger`), recharges (`user_ledger`): one void per source row, enforced by the unique key; a re-booked SMS can be voided again because each booking writes its own ledger line.
+
+## 11. Parts 5 and 6 as built (2026-12-23)
+
+Part 5: the readers were switched in part 3 (55 places, views `payments_live` / `payment_credits_live`); part 5 became the check: test `S6.totals_before_after` (generated data). Part 6: Payments > Delete is a void; the Voids page `/payments/voids`; no `DELETE FROM payments` / `payment_credits` is left in `panel/`. Open after S6: the real-data comparison (needs a copy), an in-panel way to make the "ordinary correction" for rows the void refuses (U-10), S7 (reconciliation job and constraints).

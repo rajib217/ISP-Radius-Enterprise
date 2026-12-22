@@ -194,31 +194,52 @@ def receipt(pid):
 
 @route("/payments/<int:pid>/delete", module="accounting", methods=["POST"])
 @core.money_retry
+@core.idempotent("payment_void", target=lambda k: k["pid"])
 def payment_delete(pid):
+    """Void a payment (the URL keeps its old name). Nothing is deleted: the payment is marked void and a void record names every row the
+    void wrote (voidlib.void_payment). A plain payment (an installation fee, a device sale) may be voided by the person who could delete it
+    before; a renewal, a bKash renewal or anything that moved a balance only by the Administrator. A reason is required."""
+    import voidlib
     if core.my_downline() is not None:
         abort(403)
-    first = q("SELECT subscriber_id FROM payments_live WHERE id = %s", (pid,), one=True) or abort(404)
-    if first["subscriber_id"]:
-        core.lock_customer(first["subscriber_id"])          # the customer first, like every booking (audit U-07)
-    p = q("SELECT username, amount, days_added, note, payer_id FROM payments_live WHERE id = %s", (pid,), one=True) or abort(404)
-    note = p.get("note") or ""
-    made_by_a_workflow = (int(p["days_added"] or 0) > 0 or p.get("payer_id") or note.startswith("Extra fee:")
-                          or "receipt CR-" in note or q("SELECT 1 AS x FROM payment_credits_live WHERE payment_id = %s LIMIT 1", (pid,), one=True)
-                          or q("SELECT 1 AS x FROM portal_payments WHERE payment_ref = %s LIMIT 1", (pid,), one=True)
-                          or q("SELECT 1 AS x FROM sms_payments WHERE payment_id = %s LIMIT 1", (pid,), one=True))
-    if made_by_a_workflow:
-        # A renewal, a charge, a collection or a bKash payment moved the customer's expiry, the seller's balance or a receipt.
-        # Deleting only the payment row leaves all of that behind (audit C1, C2). Until the void function exists (S6),
-        # use Revert Last Invoice, or void the receipt (Collections), which undo everything together.
-        flash("This payment came from a renewal, a charge, a collection or a bKash payment, so it cannot be deleted here: the "
-              "customer's expiry, the seller's balance and the receipt would be left behind. Use Revert Last Invoice or void the "
-              "receipt instead. Nothing was changed.", "error")
+    p = q("SELECT id, days_added, collection_id, payer_id FROM payments_live WHERE id = %s", (pid,), one=True) or abort(404)
+    if (int(p["days_added"] or 0) > 0 or p.get("payer_id")) and g.me["role"] != "admin":
+        abort(403)
+    reason = request.form.get("reason", "").strip()
+    try:
+        voidlib.void_payment(pid, reason, max_age_hours=None if g.me["role"] == "admin" else 48)
+    except voidlib.VoidRefused as e:
+        core.get_db().rollback()
+        flash("Not voided: %s Nothing was changed." % e, "error")
         return redirect(url_for("payments"))
-    x("DELETE FROM payments WHERE id = %s", (pid,))
-    audit("payment_deleted", p["username"], "%s" % p["amount"])
     commit()
-    flash("Payment record deleted. The customer's expiry date was not changed.", "success")
+    flash("Payment #%d is void. Nothing was deleted: the payment is marked and what it did is undone." % pid, "success")
     return redirect(url_for("payments"))
+
+
+@route("/payments/voids", module="accounting")
+def payment_voids():
+    """Administrator only: every void, newest first, with who, why, what it wrote, a refund still owed and a released TrxID."""
+    if g.me["role"] != "admin":
+        abort(403)
+    kind = request.args.get("kind", "")
+    text = request.args.get("q", "").strip()[:64]
+    where, params = [], []
+    if kind in ("renewal", "payment", "collection", "sms_balance", "topup"):
+        where.append("v.kind = %s")
+        params.append(kind)
+    if text:
+        where.append("(v.reason LIKE %s OR v.voided_by LIKE %s OR s.username LIKE %s OR v.trx_released LIKE %s)")
+        params += ["%" + text + "%"] * 4
+    rows = q("SELECT v.*, s.username AS customer FROM payment_voids v LEFT JOIN subscribers s ON s.id = v.customer_id" +
+             ((" WHERE " + " AND ".join(where)) if where else "") + " ORDER BY v.id DESC LIMIT 500", params)
+    effects = {}
+    if rows:
+        ids = [r["id"] for r in rows]
+        for e in q("SELECT void_id, GROUP_CONCAT(effect ORDER BY id SEPARATOR '; ') AS fx FROM void_lines WHERE void_id IN (%s) GROUP BY void_id"
+                   % ",".join(["%s"] * len(ids)), ids):
+            effects[e["void_id"]] = e["fx"]
+    return render_template("voids.html", rows=rows, effects=effects, kind=kind, text=text)
 
 
 # ===================================================================== cashflow
