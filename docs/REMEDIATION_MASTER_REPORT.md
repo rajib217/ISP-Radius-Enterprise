@@ -38,6 +38,8 @@ Replaces the earlier plan and its decision and BLOCKED tables (they were owner-d
 
 ## 5. Releases
 
+> Release notes R1 to R6 were written while the owner-decision process existed. Any block by a decision number or a named person mentioned in them is **superseded** by section 2 above and by `docs/REMEDIATION_POLICY.md`.
+
 ### Release R1: S0 (password security) and S1 (regression tests)
 
 * **Commit:** `da41b1e` on `remediation/s0-s1-password-safety-and-tests` (parent `d14f67c`).
@@ -110,6 +112,39 @@ Replaces the earlier plan and its decision and BLOCKED tables (they were owner-d
 * **Not changed:** read permissions of payment history, receipts and reports. `/my-users/balance` (a seller moving their own balance) and `/collect/deposit` are not payment entry and are unchanged.
 * **Production:** not accessed or changed. No push, merge or deploy.
 
+### Release R8: review of 81268d7 and S4 plan (documentation and tests, not committed)
+
+* **Review of `81268d7`:** diff read in full. The gate (`core.require_admin_payment_entry`) is applied as designed. Findings: (1) the route map in `docs/REMEDIATION_POLICY.md` said the customer portal spends the customer's balance; wrong: the portal only starts a bKash checkout and the money is booked by the verified callback; corrected. (2) A scan of every POST route that writes money tables found only four ungated ones, all intended: recharge correction, seller-to-child transfer, ledger reverse and `/add-balance` (a reseller starting their own bKash checkout; no money is recorded until the callback). (3) The page-suite gate lift had no `finally` and no fixture; replaced by a context manager that always restores the rule, plus a restore in `main()`, plus a test for it. No other defect found in the code.
+* **New tests (not committed):** PAY.switched_profile, PAY.callbacks_authenticated, PAY.customer_and_auto, PAY.unchanged_paths, PAY.gate_fixture_restores; PAY.non_admin_denied now covers retailer and every other built-in and custom role.
+* **S4:** plan only, `docs/S4_REQUEST_KEYS_PLAN.md`. Not implemented.
+* **Production:** not accessed. No push, merge, deploy; no commit made in this step.
+
+### Release R9: S4 request keys (implemented, uncommitted)
+
+* Design and as-built differences: `docs/S4_REQUEST_KEYS_PLAN.md` (section 13). Table `op_requests`; signed key in every form; claim after the customer lock; per-customer keys in mass actions; `seen_expiry` on the Renew form (D2).
+* **Tests:** 14 new S4 tests plus E13 and D2. Against the code of `81268d7` with the same tests: 12 of 16 failed (the 4 that passed there: D2, `S4.collection_two_forms_one_key`, `S4.new_form_new_booking` and `S4.table_and_key`; the last passes only because the test database always receives the new schema). With the new code all 16 pass. Full money suite 70 tests: 65 pass; failing: A.pairs, A2, A4, A.no_trxid (S5) and E5 (POS code), unchanged. `tests/test_pages.py` 455 ok, 0 failed. OLT and PON unit tests exit 0; SNMPv3 exit 1 once when run at the same time as the large suites and exit 0 in four runs alone (timing sensitivity of its local test agent, not investigated).
+* **D2, five runs:** 5 of 5 PASS (with `S4.d2_stale_form` and E13). Earlier runs on the old code: FAIL, PASS, FAIL, FAIL, PASS. The fix is verified for forms that send `seen_expiry`.
+* **Migration:** `CREATE TABLE IF NOT EXISTS op_requests` in `sql/panel_schema.sql`, applied three times without error; rollback = revert the code (old code ignores the table and the hidden fields; the old code was run against a database with the table in the baseline test run). **Not applied to production.**
+* **Deployment:** ordinary reload. Pages opened before the release carry no key and are refused once with "Open the page again". Not deployed.
+* **Backup/restore:** the dump holds `op_requests` and its rows (test); after a restore `session_epoch` changes and every earlier form is refused (test through the real `job_restore`). A restore on production was not run.
+* **Not committed.** Not pushed, merged or deployed; production not accessed.
+
+### Release R10: S4 final verification (uncommitted)
+
+* **Browser check (built-in browser, local panel on 127.0.0.1:8765, disposable database `race_browser`, then stopped):** Add Balance (validation failure, a new key after the reload, double-click: one booking of 50, a second separate payment with its own key), Renew (the same form sent three times, one aborted by the browser: one renewal), Collection (double-click on Confirm: one receipt; same key on two forms: one receipt), Activation (one POST, one activation; the form sent three times again: nothing more), Mass Activation (a refusal by a seller's low balance left no key; after the cause was fixed a double-click gave one activation per customer; the same form sent three times added nothing). The browser's own double-click guard stops the second POST in most forms, so the server's replay was proven with the same form body re-sent from the page (`fetch`), not by a real network cut. Not done in the browser: a real network interruption; the back button (the browser reloads the page, which brings a NEW key and the current expiry, so it is a new legitimate submission, not a replay); Bulk Renew (`/subscribers/bulk` action `renew`): **no screen in the UI sends it**, only the test client was used.
+* **Defect found by the browser check and fixed:** the Administrator got 403 when OPENING a collection form (only the POST had been opened to the administrator in `81268d7`), so the administrator could not record a collection from the screen. `collect_one` now lets the administrator open the form; the collector still cannot post. New test `PAY.admin_opens_collect_form`.
+* **Renew dialog:** `subscriber_view.html` has a Renew dialog but nothing in the UI opens it (`?renew=1` looks for a button that does not exist). The working renewal screens are Activation and Mass Activation. Not changed.
+* **Concurrency:** `S4.concurrent_integrity` (renew and activation with two different keys at once, and from the customer's balance for one payment) passes 5 of 5 together with D2, `S4.d2_stale_form` and E13. The server serialises on the customer row; two deliberate renewals without a stale-form field are both honoured (+60 days, two payments, charged twice, ledgers consistent); a balance that pays once pays once. What the server cannot tell is a duplicate that has a different key and no `seen_expiry`: that is a rule question (see the final report).
+* **SNMPv3:** one failure (exit 1) was seen once while the page suite, the money suite and the OLT and PON tests were running together; the output of that run was not kept. It was not reproduced in 18 runs under that same combination, 14 runs beside the page suite, 12 runs with every CPU core saturated, and 7 runs alone. Cause not proven. The test uses a 1 second timeout with one retry against a local UDP agent, so a stall of the agent thread is the most likely cause; this is a timing hypothesis, not a finding.
+* **Final results:** `test_pages.py` 455 ok / 0 failed; money suite 72 tests: 67 passed, 5 failed (A.pairs, A2, A4, A.no_trxid for S5; E5 for the POS code); OLT, PON, SNMPv3 exit 0.
+
+### Release R11: stale-form check on Activation (uncommitted)
+
+* The Activation form now carries `seen_expiry` (hidden field `act-seen`, filled by `activation.js` from the lookup of the chosen customer, disabled until a customer is chosen). Under the customer lock `subscriber_activate` refuses the request when the current expiry differs ("renewed or changed while this page was open"), before any charge. The check applies only when the field is sent; the real form always sends it. Test `S4.activation_stale_form` (red before, green after; also checks that a fresh form still works and that the page and script carry the field).
+* **Browser check (built-in browser, disposable database, panel stopped afterwards):** the Activation page filled `seen_expiry` with the customer's expiry; after the expiry was changed in the database while the page was open, pressing Activate showed "was renewed or changed while this page was open" and booked nothing (payments stayed at 2); a freshly opened page then activated normally (3 payments, expiry +30 days).
+* **Results:** 73 test(s): 68 passed, 5 failed, 0 not run; failing: A.pairs, A2, A4, A.no_trxid (S5) and E5 (POS code). `tests/test_pages.py` 455 ok, 0 failed. D2, E13, `S4.d2_stale_form`, `S4.activation_stale_form`, `S4.concurrent_integrity`: 5 of 5 runs passed. OLT, PON and SNMPv3 exit 0.
+* Still not covered: a request without `seen_expiry` (a hand-made request) is protected against double submission by its key but not against a deliberate second renewal with a different key.
+
 ## 6. Findings register: current status
 
 Statuses use the audit's words. A finding not listed in a release stays as it was in the audit: OPEN or UNVERIFIED. Original severities are in
@@ -152,7 +187,7 @@ Statuses use the audit's words. A finding not listed in a release stays as it wa
 | E17 | Old maintenance code keeps running during an update | Not rated separately | **OPEN** | - | No change yet |
 | E18 | A bKash payment not confirmed within 3 days is never checked again (row stays `pending`) | Medium | **OPEN** | - | No change yet |
 | E19 | Payments go on while a restore runs | High (only when someone restores) | **PARTIALLY FIXED** | R3 | Interim hold: money requests, SMS intake, modem, maintenance refuse while a restore runs (S2.hold_during_restore, E19.payments_during_restore: red on baseline, green now; job_restore drains open transactions first). NOT the plan's design (stop all services, lock the database account, root command): H17-H24 NOT RUN. |
-| E20 | Only the newest 3 safety copies are kept | High (only when someone restores) | **PARTIALLY FIXED** | R3 | Safety copies made before a restore are kept 5 years (D23) instead of the newest 3 (S2.evidence_kept). The off-site copy requirement (D22/D26) is not built. |
+| E20 | Only the newest 3 safety copies are kept | High (only when someone restores) | **PARTIALLY FIXED** | R3 | Safety copies made before a restore are kept 5 years instead of the newest 3 (S2.evidence_kept). The off-site copy requirement (D22/D26) is not built. |
 | E21 | Receipt and payment numbers can be given out again after loading an older dump | High (only when someone restores) | **FIXED (branch only, not deployed)** | R3 | job_restore captures every table's next row number and applies it after the load (E21.numbers_after_restore through the real job_restore, with a real dump and load: red on baseline, green now). The panel's own mariadb client path (load_dump) was replaced by the disposable database's command in the test. |
 | E22 | Ledger lines do not name their payment; Revert deletes the profit records; links live in note text | Not rated separately | **PARTIALLY FIXED** | R5 | Plan step 3, first part only: payments.charge_id and collection_id exist and are written for charge payments of a collection. Not done: the view payments_live, voided_at, links for renewal payments, ledger-line links, switching the readers. |
 | E23 | Backups are not encrypted and have no checksum | High (likelihood unknown) | **PARTIALLY FIXED** | R3 | A sha256 sidecar is written for every new backup and checked before a restore (S2.checksum). Encryption and key management are BLOCKED (D22 names/places). |

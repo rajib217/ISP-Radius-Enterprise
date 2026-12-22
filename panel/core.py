@@ -143,7 +143,9 @@ def lock_customer(sid):
     second booking that waited here finds the first one's result (audit B1, B2, E4). Call it before any seller or collector
     row is touched: the same order everywhere, customer first, then the people (audit B6)."""
     get_db().rollback()
-    return q("SELECT * FROM subscribers WHERE id = %s FOR UPDATE", (sid,), one=True)
+    row = q("SELECT * FROM subscribers WHERE id = %s FOR UPDATE", (sid,), one=True)
+    claim_op()                       # the form's request key (if any) is written now, in this transaction
+    return row
 
 
 def lock_customers(sids):
@@ -153,6 +155,7 @@ def lock_customers(sids):
     get_db().rollback()
     if ids:
         q("SELECT id FROM subscribers WHERE id IN (%s) ORDER BY id FOR UPDATE" % ",".join(["%s"] * len(ids)), ids)
+    claim_op()
 
 
 def lock_people(ids):
@@ -161,6 +164,169 @@ def lock_people(ids):
     ids = sorted({int(i) for i in ids if i})
     if ids:
         q("SELECT id FROM panel_admins WHERE id IN (%s) ORDER BY id FOR UPDATE" % ",".join(["%s"] * len(ids)), ids)
+
+
+# ===================================================================== request keys (S4): one submitted form, one result
+OP_MAX_AGE = 12 * 3600          # a money form is valid 12 hours (as long as a sign-in)
+OP_SALT = "op-key"
+OP_PAYLOAD_VER = 1
+
+
+class OpReplay(Exception):
+    """The form was already saved: carries the answer to give instead of booking again."""
+    def __init__(self, response):
+        super().__init__("already saved")
+        self.response = response
+
+
+def op_signer(secret=None):
+    from flask import current_app
+    from itsdangerous import URLSafeTimedSerializer
+    return URLSafeTimedSerializer(secret or current_app.secret_key, salt=OP_SALT)
+
+
+def op_identity():
+    """Who a key belongs to: the signed-in staff user, else the signed-in customer (portal forms)."""
+    from flask import session
+    me = getattr(g, "me", None)
+    if me:
+        return "u%s" % me["id"]
+    return "c%s" % session.get("cid", "") if session.get("cid") else ""
+
+
+def make_op_key(identity=None, epoch=None):
+    """A fresh signed key for one form instance. The signature covers the key, who it was made for and session_epoch (which changes at
+    every restore, so every form opened before a restore is refused)."""
+    import secrets
+    from flask import session
+    return op_signer().dumps({"k": secrets.token_hex(16), "u": identity if identity is not None else op_identity(),
+                              "e": epoch if epoch is not None else session.get("ep", "")})
+
+
+def op_key_input():
+    from markupsafe import Markup
+    return Markup('<input type="hidden" name="op_key" value="%s">' % make_op_key())
+
+
+def _op_fingerprint(action, target, item):
+    """SHA-256 of what the form said, written one fixed way (amounts as two decimals, lists sorted). Prices and balances looked up at
+    booking time are NOT in it: they change because of the booking itself."""
+    import hashlib
+    import json
+    fields = {}
+    for k in sorted(request.form.keys()):
+        if k in ("_csrf", "op_key", "next", "form_token", "seen_expiry"):
+            continue
+        vals = request.form.getlist(k)
+        norm = []
+        for v in vals:
+            v = v.strip()
+            if k in ("amount", "received", "fee"):
+                try:
+                    v = "%.2f" % float(v or 0)
+                except ValueError:
+                    pass
+            norm.append(v)
+        fields[k] = sorted(norm) if k in ("ids",) else norm
+    blob = json.dumps({"v": OP_PAYLOAD_VER, "a": action, "t": target, "i": item, "f": fields}, sort_keys=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def set_op(action, target=0, item=0):
+    """Check the form's key and remember to claim it. The claim itself is made by lock_customer / lock_customers (after the customer
+    row is locked and the old snapshot ended) or by claim_op(). Raises HTTP 400 before anything is booked when the key is missing,
+    wrong, for another user, or older than 12 hours."""
+    from itsdangerous import BadSignature, SignatureExpired
+    token = request.form.get("op_key", "")
+    try:
+        data = op_signer().loads(token, max_age=OP_MAX_AGE)
+    except SignatureExpired:
+        abort(400, "This form is older than 12 hours. Open the page again.")
+    except BadSignature:
+        abort(400, "This form has no valid request key. Open the page again, then send it.")
+    from flask import session
+    if data.get("u") != op_identity() or data.get("e") != session.get("ep", ""):
+        abort(400, "This form was made for another sign-in. Open the page again.")
+    amount = None
+    try:
+        amount = round(float(request.form.get("amount") or 0), 2) if request.form.get("amount") not in (None, "") else None
+    except ValueError:
+        amount = None
+    g.op_claim = {"key": data["k"], "item": int(item), "action": action, "target": int(target or 0), "amount": amount,
+                  "hash": _op_fingerprint(action, int(target or 0), int(item))}
+
+
+def op_check():
+    """Check the form's request key (HTTP 400 when missing, wrong, for another user or too old) without claiming anything. Mass actions
+    call it first and then claim one key row per customer with set_op(item=customer)."""
+    set_op("check")
+    g.pop("op_claim", None)
+
+
+def _replay_response(row):
+    from flask import flash, redirect, url_for
+    flash("Already saved%s. This form was already sent, so nothing was booked again." % (
+        " at %s" % row["created_at"].strftime("%d %b %H:%M") if row.get("created_at") else ""), "warn")
+    if row.get("result_kind") == "payment" and row.get("result_id"):
+        return redirect(url_for("receipt", pid=row["result_id"]))
+    return redirect(safe_next(request.form.get("next")) or request.referrer or "/")
+
+
+def claim_op():
+    """Write the key row in the money transaction and decide: new (go on), already saved with the same content (OpReplay: answer with
+    the first result, book nothing), or a different request using the same key (HTTP 400, nothing booked). Step 0 of the lock order
+    would be before the customer lock, but the customer lock has to end the old snapshot, which would undo the row; claiming right
+    after the lock is equivalent, because two requests with one key and different customers cannot wait for each other."""
+    c = g.pop("op_claim", None)
+    if not c:
+        return
+    import secrets
+    nonce = secrets.token_hex(8)
+    me = getattr(g, "me", None)
+    with get_db().cursor() as cur:
+        # ON DUPLICATE KEY UPDATE takes the write lock at once (a plain INSERT that meets a duplicate takes a shared lock and
+        # three requests with one key can deadlock); a second request waits here until the first commits or rolls back
+        cur.execute("INSERT INTO op_requests (op_key, item, action, actor_id, target_id, amount, payload_ver, payload_hash, nonce, "
+                    "completed_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()) ON DUPLICATE KEY UPDATE op_key = op_key",
+                    (c["key"], c["item"], c["action"], me["id"] if me else 0, c["target"], c["amount"], OP_PAYLOAD_VER, c["hash"], nonce))
+        cur.execute("SELECT * FROM op_requests WHERE op_key = %s AND item = %s FOR UPDATE", (c["key"], c["item"]))
+        row = cur.fetchone()
+    if row["nonce"] == nonce:
+        g.op_last = (c["key"], c["item"])
+        return                                  # new: this request owns the key until its commit
+    get_db().rollback()
+    if (row["actor_id"] != (me["id"] if me else 0) or row["action"] != c["action"] or row["target_id"] != c["target"]
+            or row["payload_hash"] != c["hash"]):
+        abort(400, "This form was already used for a different request. Open the page again.")
+    raise OpReplay(_replay_response(row))
+
+
+def op_result(kind, rid):
+    """Name what the booking produced (a receipt number), in the same transaction, for a later 'already saved' answer."""
+    last = g.get("op_last")
+    if last:
+        x("UPDATE op_requests SET result_kind = %s, result_id = %s, completed_at = NOW() WHERE op_key = %s AND item = %s", (kind, rid, last[0], last[1]))
+
+
+def idempotent(action, target=None, immediate=False):
+    """Route decorator for a money form. Put it directly above the function and BELOW money_retry, so a retry after a deadlock claims
+    the key again (the rollback removed it). `target(kwargs)` gives the customer id the form is about. immediate=True claims at once
+    (for routes that lock no customer). GET requests pass through."""
+    def deco(fn):
+        @wraps(fn)
+        def wrapper(*a, **k):
+            if request.method != "POST":
+                return fn(*a, **k)
+            set_op(action, target(k) if target else 0)
+            try:
+                if immediate:
+                    get_db().rollback()
+                    claim_op()
+                return fn(*a, **k)
+            except OpReplay as r:
+                return r.response
+        return wrapper
+    return deco
 
 
 def money_retry(fn):

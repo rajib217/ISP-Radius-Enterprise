@@ -775,6 +775,28 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS charge_id INT UNSIGNED NULL;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS collection_id INT UNSIGNED NULL;
 ALTER TABLE payments ADD KEY IF NOT EXISTS idx_charge (charge_id);
 ALTER TABLE payments ADD KEY IF NOT EXISTS idx_collection (collection_id);
+
+-- S4: one row per submitted money form (per customer in a mass action). A form carries a signed key; the key row is written in the
+-- SAME transaction as the money, so a saved key always means the money was saved. A second submit finds the row and books nothing.
+-- Rows older than 30 days are deleted by maintenance (a form is valid for 12 hours). Additive; old code ignores the table.
+CREATE TABLE IF NOT EXISTS op_requests (
+  op_key       CHAR(32)      NOT NULL,
+  item         INT UNSIGNED  NOT NULL DEFAULT 0,
+  action       VARCHAR(32)   NOT NULL,
+  actor_id     INT UNSIGNED  NOT NULL,
+  target_id    INT UNSIGNED  NOT NULL DEFAULT 0,
+  amount       DECIMAL(12,2) NULL,
+  payload_ver  SMALLINT UNSIGNED NOT NULL DEFAULT 1,
+  payload_hash CHAR(64)      NOT NULL,
+  nonce        CHAR(16)      NOT NULL,
+  state        VARCHAR(12)   NOT NULL DEFAULT 'done',
+  result_kind  VARCHAR(16)   NOT NULL DEFAULT '',
+  result_id    INT UNSIGNED  NULL,
+  created_at   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  completed_at DATETIME      NULL,
+  PRIMARY KEY (op_key, item),
+  KEY idx_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS cost DECIMAL(10,2) NULL;
 
 -- Online balance top-ups (bKash)

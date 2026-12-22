@@ -623,10 +623,19 @@ def subscribers_mass_activate():
     notify = f.get("notify") == "on"
     done, low, no_plan, not_allowed, bad_date, other = [], [], [], [], [], []
     stopped = ""
+    core.op_check()                    # the form's request key must be valid before anything is booked
+    already = []
     for sub in subs:
+        try:                           # one key row per customer: a re-sent form skips the customers already done (audit E13)
+            core.set_op("mass_activate", sub["id"], sub["id"])
+            core.lock_customer(sub["id"])
+        except core.OpReplay:
+            already.append(sub["username"])
+            continue
         plan = chosen or _plan(sub["plan_id"])
         if not plan:
             no_plan.append(sub["username"])
+            get_db().rollback()
             continue
         if not core.plan_allowed(plan["id"], sub["plan_id"]):
             not_allowed.append(sub["username"])
@@ -655,6 +664,7 @@ def subscribers_mass_activate():
                 stopped = res["error"]
                 break
             other.append(sub["username"])
+    get_db().rollback()                # a customer that was skipped has no booking: his key row must not be saved
     audit("mass_activation", "%d subscribers" % len(done), "%s, %s" % (dict(MASS_METHODS)[mode],
                                                                          (chosen["label"] or chosen["name"]) if chosen else "current package"))
     import mod_bulkjobs
@@ -671,9 +681,11 @@ def subscribers_mass_activate():
                       (other, "balance changed meanwhile, try again")):
         if rows:
             flash("Skipped %d (%s): %s." % (len(rows), why, _names(rows)), "warn")
+    if already:
+        flash("Skipped %d (already saved by this form): %s." % (len(already), _names(already)), "warn")
     if stopped:
         flash("Stopped after %d: %s" % (len(done), stopped), "error")
-    if not done and not stopped and not any((low, no_plan, not_allowed, bad_date, other)):
+    if not done and not stopped and not already and not any((low, no_plan, not_allowed, bad_date, other)):
         flash("Nobody was activated.", "warn")
     return redirect(back)
 
@@ -701,8 +713,15 @@ def subscribers_mass_payment():
         flash("Choose a method and enter an amount above zero.", "error")
         return redirect(back)
     seller = g.me["role"] in core.SELLER_ROLES
-    done, stopped = [], ""
+    done, stopped, already = [], "", []
+    core.op_check()
     for sub in subs:
+        try:                           # one key row per customer (audit E13)
+            core.set_op("mass_payment", sub["id"], sub["id"])
+            core.lock_customer(sub["id"])
+        except core.OpReplay:
+            already.append(sub["username"])
+            continue
         if seller:
             ok, have = core.seller_pays(amount, "Mass payment to %s" % sub["username"])
             if not ok:
@@ -726,6 +745,8 @@ def subscribers_mass_payment():
         done.append(sub["username"])
     if done:
         flash("%.2f added to the balance of %d subscriber(s)." % (amount, len(done)), "success")
+    if already:
+        flash("Skipped %d (already saved by this form): %s." % (len(already), _names(already)), "warn")
     if stopped:
         flash("Stopped after %d: %s. Add balance to yourself first." % (len(done), stopped), "error")
     return redirect(back)
@@ -734,6 +755,7 @@ def subscribers_mass_payment():
 @route("/subscribers/activate", module="subscribers", methods=["POST"])
 @core.admin_enters_payments
 @core.money_retry
+@core.idempotent("activate")
 def subscriber_activate():
     f = request.form
     back = core.safe_next(f.get("next")) or url_for("subscriber_activation")
@@ -743,6 +765,14 @@ def subscriber_activate():
         flash("Choose a subscriber from the list.", "error")
         return redirect(back)
     _own(sub)
+    seen = f.get("seen_expiry")
+    now_exp = sub["expiry_date"].isoformat() if sub.get("expiry_date") else ""
+    if seen is not None and seen != now_exp:
+        # the page showed another expiry: a collection, another activation or a renewal changed it while the page was open (audit D2)
+        get_db().rollback()
+        flash("%s was renewed or changed while this page was open (expiry now %s, the page showed %s). Nothing was saved: open the customer again, check, then activate if it is still needed."
+              % (sub["username"], now_exp or "none", seen or "none"), "error")
+        return redirect(back)
     try:
         plan_id = int(f.get("plan_id") or sub["plan_id"] or 0)
     except ValueError:
@@ -898,6 +928,7 @@ def _charge(cid):
 @route("/subscribers/charges/<int:cid>/paid", module="subscribers", methods=["POST"])
 @core.admin_enters_payments
 @core.money_retry
+@core.idempotent("charge_paid", target=lambda k: k["cid"])
 def charge_paid(cid):
     core.lock_customer(_charge(cid)["subscriber_id"])      # the customer first (audit U-07)
     row = _charge(cid)

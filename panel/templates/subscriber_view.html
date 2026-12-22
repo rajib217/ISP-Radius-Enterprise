@@ -315,7 +315,7 @@
 
 <dialog class="modal" id="renew-dlg" aria-labelledby="renew-title">
   <form method="post" action="{{ url_for('subscriber_renew', sid=sub.id) }}">
-    {{ csrf_input() }}
+    {{ csrf_input() }}<input type="hidden" name="seen_expiry" value="{{ sub.expiry_date.isoformat() if sub.expiry_date else '' }}">
     <div class="modal-head"><h2 id="renew-title">Renew {{ sub.username }}</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
     <div class="modal-body">
       <p class="muted">The package length is added to the current expiry, or to today if it has already passed (months and years are real calendar months and years). Change the days to add a custom period. The account is activated. The amount includes active taxes and extra fees.</p>

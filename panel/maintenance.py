@@ -637,6 +637,12 @@ def main():
                 "ON DUPLICATE KEY UPDATE online = VALUES(online)", (online,))
     conn.commit()
 
+    try:                       # request keys: a form is valid 12 hours, so rows older than 30 days can never be replayed
+        cur.execute("DELETE FROM op_requests WHERE created_at < NOW() - INTERVAL 30 DAY LIMIT 5000")
+        conn.commit()
+    except Exception:          # the table does not exist until update.sh has applied the schema
+        conn.rollback()
+
     try:
         record_traffic(conn, cur)
     except Exception as exc:   # a missing table (install.sh not re-run yet) must not stop the rest of the job

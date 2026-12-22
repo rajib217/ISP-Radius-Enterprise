@@ -974,6 +974,7 @@ def admin_packages(aid):
 @route("/admins/balance", methods=["POST"])
 @_users_gate("usr.balance")
 @core.money_retry
+@core.idempotent("admin_balance", immediate=True)
 def admin_balance():
     uid = request.form.get("user_id", "")
     row = q("SELECT * FROM panel_admins WHERE id = %s", (int(uid),), one=True) if uid.isdigit() else None

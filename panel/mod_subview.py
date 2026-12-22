@@ -261,6 +261,7 @@ def subscriber_migrate(sid):
 
 @route("/subscribers/<int:sid>/balance", module="subscribers", methods=["POST"])
 @core.money_retry
+@core.idempotent("balance", target=lambda k: k["sid"])
 def subscriber_balance(sid):
     """Add Balance (the customer's page) and Take payment (All Subscribers): the amount goes straight into the
     customer's balance. From the list it comes back to the list (next) with the method in the ledger note."""

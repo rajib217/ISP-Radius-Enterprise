@@ -12,6 +12,7 @@ A page fails when it answers 500 or raises. 403 (no permission) and 404 (no such
 machine: subprocess calls (ping, radclient, sudo) and outgoing HTTP are blocked for the run.
 Exit code 0 = all pages fine, 1 = at least one page failed (each is printed, and annotated on GitHub).
 """
+import contextlib
 import json
 import os
 import re
@@ -249,6 +250,29 @@ def run(sql, args=()):
         conn.close()
 
 
+_REAL_PAYMENT_GATE = []          # the production rule, remembered the first time it is lifted
+
+
+@contextlib.contextmanager
+def payment_gate_lifted():
+    """Lift the Administrator-only payment-entry rule for a block of legacy ACCOUNTING checks that were written when other roles could
+    enter payments. The real rule is put back when the block ends, also when a check raises, and main() puts it back once more."""
+    import core
+    if not _REAL_PAYMENT_GATE:
+        _REAL_PAYMENT_GATE.append(core.require_admin_payment_entry)
+    core.require_admin_payment_entry = lambda: None
+    try:
+        yield
+    finally:
+        core.require_admin_payment_entry = _REAL_PAYMENT_GATE[0]
+
+
+def restore_payment_gate():
+    if _REAL_PAYMENT_GATE:
+        import core
+        core.require_admin_payment_entry = _REAL_PAYMENT_GATE[0]
+
+
 def check_rules(flask_app, ids):
     """Package limits for sellers and the money rules of Activation. Returns a list of failure sentences."""
     bad = []
@@ -268,9 +292,8 @@ def check_rules(flask_app, ids):
     # collectors could also record payments; what they check is the ACCOUNTING (reseller cost, margins, revert, receipts, limits),
     # not who may enter the payment. So the entry gate is lifted for this long block only and put back before the S0 and
     # payment-entry checks at the end; the gate itself is tested there and in tests/test_money_integrity.py (PAY.*).
-    import core as _gate_core
-    _real_gate = _gate_core.require_admin_payment_entry
-    _gate_core.require_admin_payment_entry = lambda: None
+    _gate_stack = contextlib.ExitStack()
+    _gate_stack.enter_context(payment_gate_lifted())
 
     names = {r: one("SELECT label FROM plans WHERE id = %s", (r,))["label"] for r in (1, 2, 3)}
     adm_pkgs = client(ids["admin"]).get("/my-packages").get_data(as_text=True)
@@ -6292,7 +6315,7 @@ def check_rules(flask_app, ids):
     _cf_src = open(os.path.join(ROOT, "panel", "templates", "collect_form.html"), encoding="utf-8").read()
     check("for chip in (500, 1000, 2000)" in _cf_src and "due.total >= chip" in _cf_src,
           "quick chips are rendered only when the due covers them")
-    _gate_core.require_admin_payment_entry = _real_gate          # the payment-entry gate is back in force
+    _gate_stack.close()                                           # the payment-entry gate is back in force
     # ---- Administrator-only payment entry: the gate itself, on real routes
     _pe_sub = one("SELECT id, username, created_by FROM subscribers WHERE created_by = 'karim' LIMIT 1") or one("SELECT id, username, created_by FROM subscribers LIMIT 1")
     _pe_pay = one("SELECT COUNT(*) AS n FROM payments")["n"]
@@ -6334,6 +6357,8 @@ def main():
     import app as panel
     flask_app = panel.app
     flask_app.config.update(TESTING=False, PROPAGATE_EXCEPTIONS=True)
+    import opkey_client
+    flask_app.test_client_class = opkey_client.OpKeyClient      # every POST carries a fresh request key, like a browser form
 
     cur_conn = db.connect(); c = cur_conn.cursor()
     c.execute("SELECT token FROM portal_payments WHERE id = 1"); token = c.fetchone()["token"]
@@ -6386,7 +6411,10 @@ def main():
             print("::error file=%s,line=%s::%s %s (as %s): %s" % (f, line or 1, ep, url, role, msg.replace("\n", " ")))
     print("== %d page(s) failed" % len(failures) if failures else "== all pages answered without errors")
     print("== business rules")
-    broken = check_rules(flask_app, ids)
+    try:
+        broken = check_rules(flask_app, ids)
+    finally:
+        restore_payment_gate()          # the production rule is back in force whatever happened above
     for b in broken:
         if GH:
             print("::error file=tests/test_pages.py,line=1::Rule failed: %s" % b)

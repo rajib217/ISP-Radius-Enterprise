@@ -298,7 +298,7 @@ def inject():
         "show_credit": cfg()["show_credit"] == "1" if "uid" in session else False,
         "copyright_text": cfg()["copyright_text"] if "uid" in session else "",
         "currency": cfg()["currency"] if "uid" in session else "",
-        "csrf_input": lambda: Markup('<input type="hidden" name="_csrf" value="%s">' % session["csrf"]),
+        "csrf_input": lambda: Markup('<input type="hidden" name="_csrf" value="%s">' % session["csrf"]) + core.op_key_input(),
         "csrf_value": session["csrf"],
         "endpoint": request.endpoint or "",
         "today": date.today(),
@@ -1176,8 +1176,17 @@ def subscriber_view(sid):
 @app.route("/subscribers/<int:sid>/renew", methods=["POST"])
 @core.admin_enters_payments
 @core.money_retry
+@core.idempotent("renew", target=lambda k: k["sid"])
 def subscriber_renew(sid):
     sub = core.lock_customer(sid) or abort(404)        # lock first, read the customer as he is now (audit B6, E4)
+    seen = request.form.get("seen_expiry")
+    now_exp = sub["expiry_date"].isoformat() if sub.get("expiry_date") else ""
+    if seen is not None and seen != now_exp:
+        # the form showed another expiry: a collection, an activation or another renewal changed it meanwhile (audit D2)
+        get_db().rollback()
+        flash("%s was renewed or changed while this page was open (expiry now %s, the page showed %s). Nothing was saved: check the customer, then renew again if it is still needed."
+              % (sub["username"], now_exp or "none", seen or "none"), "error")
+        return redirect(url_for("subscriber_view", sid=sid))
     back = safe_next(request.form.get("next")) or url_for("subscriber_view", sid=sid)   # the list's Renew drawer returns to the list
     try:
         days = int(request.form.get("days", "0"))
@@ -1440,9 +1449,16 @@ def subscribers_bulk():
         done = skipped = 0
         stopped = ""
         busy = 0
+        core.op_check()
+        already = 0
         for s in subs:
             # one customer per transaction (audit E8): lock him first, book, commit; a deadlock or a lock timeout skips only him
-            s = core.lock_customer(s["id"])
+            try:                       # one request-key row per customer: a re-sent form renews only the customers not done yet (E13)
+                core.set_op("bulk_renew", s["id"], s["id"])
+                s = core.lock_customer(s["id"])
+            except core.OpReplay:
+                already += 1
+                continue
             if not s:
                 skipped += 1
                 continue
@@ -1466,12 +1482,15 @@ def subscribers_bulk():
                     raise
                 get_db().rollback()
                 busy += 1
+        get_db().rollback()            # a customer that was skipped has no booking: his key row must not be saved
         audit("bulk_renew", "%d subscribers" % done)
         mod_bulkjobs.record("renew", len(subs), done, len(subs) - done,
                             note=("Stopped: %s" % stopped) if stopped else ("%d skipped (no plan)" % skipped if skipped else ""))
         commit()
         flash("%d payment(s) recorded and renewed%s." % (done, ", %d skipped (no plan)" % skipped if skipped else ""),
               "success")
+        if already:
+            flash("Skipped %d customer(s): this form had already renewed them." % already, "warn")
         if busy:
             flash("%d customer(s) were busy (another booking was running) and were not renewed. Nothing was saved for them: renew them again." % busy, "warn")
         if stopped:

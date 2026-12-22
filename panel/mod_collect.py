@@ -337,10 +337,11 @@ def collect_visit(sid):
 # ===================================================================== take a payment
 @route("/collect/<int:sid>", module="subscribers", need="view", methods=["GET", "POST"])   # col.* keys decide
 @core.money_retry
+@core.idempotent("collect", target=lambda k: k["sid"])
 def collect_one(sid):
     if request.method == "POST":
         core.require_admin_payment_entry()           # only the Administrator records a collection (a collector can still see the form)
-    if not (request.method == "POST" and g.me["role"] == "admin"):
+    if g.me["role"] != "admin":          # the Administrator opens the form and posts the receipt; the collector can only look at the form
         _need_collector()
     if request.method == "POST":
         # Lock first, then read (plan 4.1, 5.1): the customer, then the collector's own row. Whoever waits here finds the

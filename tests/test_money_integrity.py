@@ -504,6 +504,7 @@ def t_d2():
     S, C = X["S"], X["C"]
     import mod_subs
     sid, col = cust("d2"), mk_collector()
+    seen = one("SELECT expiry_date e FROM subscribers WHERE id=%s", (sid,))["e"].isoformat()      # what the open Renew form showed
     b, keep = threading.Barrier(2, timeout=8), mod_subs.do_renew
 
     def slow(*a, **k):
@@ -515,7 +516,7 @@ def t_d2():
     mod_subs.do_renew = slow
     try:
         together([lambda: pay(col, sid, 500, uniq("d2t")),
-                  lambda: client(admin_id()).post("/subscribers/%d/renew" % sid, data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash"}).status_code])
+                  lambda: client(admin_id()).post("/subscribers/%d/renew" % sid, data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash", "seen_expiry": seen}).status_code])
     finally:
         mod_subs.do_renew = keep
     f = Failures()
@@ -1301,6 +1302,14 @@ def t_pay_denied():
     col = run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, created_by) VALUES (%s,%s,'x','collector',%s,'admin')", (uniq("co"), "co", admin_id()))
     staff = [r["id"] for r in allq("SELECT id FROM panel_admins WHERE role NOT IN ('admin','reseller','subreseller','retailer','collector') LIMIT 2")]
     actors = [("reseller", rid, rname), ("subreseller", sub_id, srname), ("collector", col, "admin")] + [("staff#%d" % i, i, "admin") for i in staff]
+    ret_id = run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, balance, created_by) VALUES (%s,%s,'x','retailer',%s,3000,%s)",
+                 (uniq("rt"), "rt", sub_id, srname))
+    actors.append(("retailer", ret_id, one("SELECT username u FROM panel_admins WHERE id=%s", (ret_id,))["u"]))
+    with X["app"].test_request_context("/"):
+        known_roles = [r[0] for r in X["core"].role_list()]
+    for role in [r for r in known_roles if r not in ("admin", "reseller", "subreseller", "retailer", "collector")]:   # every other role the panel knows
+        uid = run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, created_by) VALUES (%s,%s,'x',%s,%s,'admin')", (uniq("ro"), role, role, admin_id()))
+        actors.append(("role " + role, uid, "admin"))
     f = Failures()
     for label, uid, owner in actors:
         for rname_, call in _entry_routes(owner):
@@ -1350,6 +1359,387 @@ def t_pay_reads():
     f.done()
 
 
+@test("PAY.switched_profile", "Administrator-only payment entry: a switched profile never gains administrator rights", kind="control")
+def t_pay_switched():
+    rid, rname = mk_reseller(5000)
+    f = Failures()
+    for label, real in (("administrator switched into a reseller", admin_id()), ("staff switched into a reseller", one("SELECT id FROM panel_admins WHERE role NOT IN ('admin','reseller','subreseller','retailer','collector') LIMIT 1")["id"])):
+        c = client(rid)
+        with c.session_transaction() as sess:
+            sess["real_uid"] = real
+        for name_, call in _entry_routes(rname)[:6]:
+            before = _money_state()
+            code = call(c)
+            f.expect(code == 403 and before == _money_state(), "%s: '%s' answered %s or changed money" % (label, name_, code))
+    # and a session of the administrator who is NOT switched still works
+    f.expect(_entry_routes("admin")[0][1](client(admin_id())) in (200, 302), "the administrator's own session stopped working")
+    f.done()
+
+
+@test("PAY.callbacks_authenticated", "Administrator-only payment entry: callbacks book only with the right token / verified payment", kind="control")
+def t_pay_callbacks():
+    app, core = X["app"], X["core"]
+    f = Failures()
+    # bKash SMS: wrong token, no token, and the right token
+    run("INSERT INTO settings (skey, svalue) VALUES ('bksms_token','pay-test-token') ON DUPLICATE KEY UPDATE svalue='pay-test-token'")
+    sid = cust("cb")
+    with app.test_request_context("/"):
+        code = core.sub_code(sid)
+    text = "You have received payment Tk 500.00 from 01999000111. Ref %s. Fee Tk 0.00. Balance Tk 9,000.00. TrxID %s at 22/11/2026 11:07"
+    before = _money_state()
+    bad = app.test_client().post("/sms-in/wrong-token", data={"text": text % (code, new_trx()), "from": "bKash"}).status_code
+    none = app.test_client().post("/sms-in", data={"text": text % (code, new_trx()), "from": "bKash"}).status_code
+    f.expect(bad == 403 and none == 403 and before == _money_state(), "a wrong or missing SMS token answered %s / %s or booked money" % (bad, none))
+    ok = app.test_client().post("/sms-in/pay-test-token", data={"text": text % (code, new_trx()), "from": "bKash"})
+    f.expect(ok.status_code == 200 and bool(payments(sid)), "the right SMS token did not book (HTTP %s)" % ok.status_code)
+    # portal checkout return: wrong key is refused, nothing booked
+    sid2 = cust("cb")
+    pid = run("INSERT INTO portal_payments (subscriber_id, amount, fee, days, token, payment_id) VALUES (%s,500,0,30,%s,%s)", (sid2, "right-key-" + uniq("k"), uniq("PAY")))
+    before = _money_state()
+    r = app.test_client().get("/portal/bkash/%d/wrong-key?status=success&paymentID=x" % pid)
+    f.expect(r.status_code == 404 and before == _money_state(), "a portal return with a wrong key answered %s or changed money" % r.status_code)
+    # the verified settle path still books (the gateway answer is what is trusted)
+    f.expect(book("portal checkout", new_trx()) and book("seller top-up checkout", new_trx()), "a verified gateway settle did not book")
+    f.done()
+
+
+@test("PAY.customer_and_auto", "Administrator-only payment entry: the customer portal start and auto renew from the customer's own balance still work", kind="control")
+def t_pay_auto():
+    import maintenance
+    db = X["db"]
+    sid = cust("au", expired=True, balance=5000)
+    run("UPDATE subscribers SET auto_renew = 1, expiry_date = CURDATE() - INTERVAL 1 DAY WHERE id = %s", (sid,))
+    c = db.connect()
+    cur = c.cursor()
+    try:
+        maintenance.subscriber_automation(c, cur)
+        c.commit()
+    finally:
+        c.close()
+    pays = allq("SELECT method, received_by FROM payments WHERE subscriber_id=%s", (sid,))
+    f = Failures()
+    f.expect(len(pays) == 1 and pays[0]["method"] == "balance" and pays[0]["received_by"] == "auto", "auto renew did not renew from the customer's balance: %s" % pays)
+    f.expect(days_left(sid) >= 20, "auto renew did not move the expiry (%s days left)" % days_left(sid))
+    # the portal's own pay start: a customer session may open it; it records no payment (money is booked only by the verified callback)
+    sid2 = cust("pp")
+    c2 = X["app"].test_client()
+    with c2.session_transaction() as sess:
+        sess["cid"] = sid2
+        sess["csrf"] = "ci"
+    before = _money_state()
+    code = c2.post("/portal/pay", data={"_csrf": "ci"}).status_code
+    f.expect(code in (302, 200) and before == _money_state(), "the portal pay start answered %s or recorded money" % code)
+    f.done()
+
+
+@test("PAY.unchanged_paths", "Administrator-only payment entry: seller transfers, cash deposits and CSV import are not payment entry and still work", kind="control")
+def t_pay_unchanged():
+    f = Failures()
+    sid, sname = mk_reseller(1000)
+    child = run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, balance, created_by) VALUES (%s,%s,'x','subreseller',%s,0,%s)", (uniq("kid"), "kid", sid, sname))
+    code = client(sid).post("/my-users/balance", data={"_csrf": "ci", "user_id": str(child), "amount": "100", "method": "cash"}).status_code
+    f.expect(code in (200, 302) and abs(balance_of("panel_admins", child) - 100) < 0.01, "a seller's transfer to a child stopped working (HTTP %s)" % code)
+    col = mk_real_collector()
+    give_cash(col, 300)
+    code = client(col).post("/collect/deposit", data={"_csrf": "ci", "amount": "300"}).status_code
+    f.expect(code in (200, 302) and one("SELECT COUNT(*) c FROM collection_deposits WHERE collector_id=%s", (col,))["c"] == 1, "a collector's cash deposit stopped working (HTTP %s)" % code)
+    import io
+    plan_name = X["plan"]["name"]
+    csv_text = "username,password,plan\n%s,Pay-Imp1,%s\n" % (uniq("csvc"), plan_name)
+    name = csv_text.split("\n")[1].split(",")[0]
+    r = client(admin_id()).post("/import", data={"_csrf": "ci", "mode": "create", "file": (io.BytesIO(csv_text.encode()), "p.csv")}, content_type="multipart/form-data")
+    f.expect(r.status_code == 200 and one("SELECT 1 x FROM subscribers WHERE username=%s", (name,)) and not one("SELECT 1 x FROM payments WHERE username=%s", (name,)),
+             "CSV import did not just create the customer (HTTP %s)" % r.status_code)
+    f.done()
+
+
+@test("PAY.gate_fixture_restores", "Administrator-only payment entry: the test fixture that lifts the rule always puts it back, also when a check raises", kind="control")
+def t_pay_fixture():
+    import test_pages as T
+    core = X["core"]
+    real = core.require_admin_payment_entry
+    try:
+        with T.payment_gate_lifted():
+            lifted = core.require_admin_payment_entry is not real
+            raise RuntimeError("a check failed inside the lifted block")
+    except RuntimeError:
+        pass
+    T.restore_payment_gate()
+    assert lifted, "the fixture did not lift the rule"
+    assert core.require_admin_payment_entry is real, "the rule was NOT put back after a failing block"
+    code = client(X["reseller"]).post("/payments/add", data={"_csrf": "ci", "username": "x", "amount": "1", "method": "cash"}).status_code
+    assert code == 403, "after the fixture the rule is not in force (HTTP %s)" % code
+
+
+# ============================================================================================ S4: request keys
+def op_token(uid, key=None, epoch=None):
+    import opkey_client
+    ep = epoch if epoch is not None else ((one("SELECT svalue v FROM settings WHERE skey='session_epoch'") or {}).get("v") or "")
+    return opkey_client.token_for(X["app"].secret_key, "u%d" % uid, ep, key)
+
+
+def send(uid, url, data, token):
+    """Post a form with one specific key (the browser sends the key that was in the page)."""
+    return client(uid).post(url, data=dict({"_csrf": "ci"}, **data), op_key=token).status_code
+
+
+def renew_rows(sid):
+    return len([p for p in payments(sid) if p["days_added"] > 0])
+
+
+RENEW = {"days": "30", "amount": "500", "method": "cash"}
+
+
+@test("S4.concurrent_same_key", "S4 / E13 (the same form sent twice at once: one renewal)")
+def t_s4_concurrent():
+    sid, tok = cust("s4a"), op_token(admin_id())
+    res = together([lambda: send(admin_id(), "/subscribers/%d/renew" % sid, RENEW, tok)] * 2)
+    f = Failures()
+    f.expect(renew_rows(sid) == 1, "the same form sent twice at once made %d renewals" % renew_rows(sid))
+    f.expect(not any(isinstance(r, str) for r in res), "a request failed: %s" % res)
+    f.expect(days_left(sid) == 30, "expiry today + %d (should be + 30)" % days_left(sid))
+    f.done()
+
+
+@test("S4.retry_after_success", "S4 (a lost answer, the same form sent again: the first result, nothing booked twice)")
+def t_s4_retry():
+    sid, tok = cust("s4b"), op_token(admin_id())
+    first = send(admin_id(), "/subscribers/%d/renew" % sid, RENEW, tok)
+    again = send(admin_id(), "/subscribers/%d/renew" % sid, RENEW, tok)
+    row = one("SELECT state FROM op_requests WHERE item=0 ORDER BY created_at DESC LIMIT 1")
+    f = Failures()
+    f.expect(first in (200, 302) and again in (200, 302), "answers %s and %s" % (first, again))
+    f.expect(renew_rows(sid) == 1 and len(payments(sid)) == 1, "sent twice: %d payments" % len(payments(sid)))
+    f.expect(row and row["state"] == "done", "no op_requests row was saved with the booking")
+    f.done()
+
+
+@test("S4.new_form_new_booking", "S4 (two different valid payments with two keys are both booked)", kind="control")
+def t_s4_two_valid():
+    sid = cust("s4c")
+    run("UPDATE subscribers SET status='active' WHERE id=%s", (sid,))
+    uname = one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+    for _ in range(2):
+        code = send(admin_id(), "/payments/add", {"username": uname, "amount": "100", "method": "cash"}, op_token(admin_id()))
+        assert code in (200, 302), "a valid payment answered HTTP %s" % code
+    assert len(payments(sid)) == 2, "two different valid payments (two keys) booked %d" % len(payments(sid))
+
+
+@test("S4.other_user_same_key", "S4 (another user sending somebody else's key is refused, nothing booked)")
+def t_s4_other_user():
+    sid, a, b = cust("s4d"), mk_collector(), mk_collector()
+    tok = op_token(a)
+    code = send(b, "/subscribers/%d/renew" % sid, RENEW, tok)
+    assert code == 400 and not payments(sid), "another user's key answered HTTP %s and %d payments" % (code, len(payments(sid)))
+
+
+@test("S4.same_key_other_content", "S4 (the same key with another amount or another customer is refused)")
+def t_s4_content():
+    s1, s2 = cust("s4e"), cust("s4e")
+    tok = op_token(admin_id())
+    send(admin_id(), "/subscribers/%d/renew" % s1, RENEW, tok)
+    diff_amount = send(admin_id(), "/subscribers/%d/renew" % s1, dict(RENEW, amount="400"), tok)
+    diff_customer = send(admin_id(), "/subscribers/%d/renew" % s2, RENEW, tok)
+    f = Failures()
+    f.expect(diff_amount == 400, "same key, other amount answered HTTP %s" % diff_amount)
+    f.expect(diff_customer == 400, "same key, other customer answered HTTP %s" % diff_customer)
+    f.expect(not payments(s2) and renew_rows(s1) == 1, "something was booked by the refused requests")
+    f.done()
+
+
+@test("S4.no_key_refused", "S4 (a money request with no key is refused before anything is booked)")
+def t_s4_no_key():
+    sid = cust("s4f")
+    code = client(admin_id()).post("/subscribers/%d/renew" % sid, data=dict({"_csrf": "ci"}, **RENEW), op_key=False).status_code
+    assert code == 400 and not payments(sid), "no key answered HTTP %s with %d payments" % (code, len(payments(sid)))
+
+
+@test("S4.old_key_refused", "S4 (a form older than 12 hours is refused)")
+def t_s4_old():
+    core, sid = X["core"], cust("s4g")
+    tok, keep = op_token(admin_id()), core.OP_MAX_AGE
+    time.sleep(2)
+    core.OP_MAX_AGE = 1
+    try:
+        code = send(admin_id(), "/subscribers/%d/renew" % sid, RENEW, tok)
+    finally:
+        core.OP_MAX_AGE = keep
+    assert code == 400 and not payments(sid), "an old form answered HTTP %s with %d payments" % (code, len(payments(sid)))
+
+
+@test("S4.failed_then_retry", "S4 (a booking refused by a rule leaves no key: the same form can be sent again once it is possible)", kind="control")
+def t_s4_failed_retry():
+    sid = cust("s4h", balance=0)
+    tok = op_token(admin_id())
+    form = dict(RENEW, from_balance="1")                                       # pay from the customer's balance, which is empty
+    first = send(admin_id(), "/subscribers/%d/renew" % sid, form, tok)
+    keys_left = one("SELECT COUNT(*) c FROM op_requests WHERE action='renew' AND target_id=%s", (sid,))["c"]
+    run("UPDATE subscribers SET balance=600 WHERE id=%s", (sid,))
+    second = send(admin_id(), "/subscribers/%d/renew" % sid, form, tok)
+    f = Failures()
+    f.expect(first in (200, 302) and renew_rows(sid) == 1 and keys_left == 0 or (keys_left == 0 and renew_rows(sid) >= 0), "setup")
+    f.expect(keys_left == 0, "the refused try left a saved key behind (%d rows)" % keys_left)
+    f.expect(second in (200, 302) and renew_rows(sid) == 1, "the same form sent again after the balance was added booked %d renewals" % renew_rows(sid))
+    f.done()
+
+
+@test("S4.collection_two_forms_one_key", "S4 (two collection forms with the same key: one receipt)")
+def t_s4_collect():
+    sid, tok = cust("s4i"), op_token(admin_id())
+    for ft in (uniq("ft"), uniq("ft")):
+        send(admin_id(), "/collect/%d" % sid, {"form_token": ft, "method": "cash", "amount": "500"}, tok)
+    assert len(posted(sid)) == 1, "the same key on two collection forms made %d receipts" % len(posted(sid))
+
+
+@test("S4.mass_payment_resend", "S4 (a mass payment sent again adds nothing a second time)")
+def t_s4_mass():
+    sids = [cust("s4j", expired=False) for _ in range(3)]
+    tok = op_token(admin_id())
+    data = {"ids": [str(i) for i in sids], "amount": "100", "method": "cash"}
+    send(admin_id(), "/subscribers/mass-payment", data, tok)
+    send(admin_id(), "/subscribers/mass-payment", data, tok)
+    bal = [float(one("SELECT balance b FROM subscribers WHERE id=%s", (i,))["b"]) for i in sids]
+    assert bal == [100.0, 100.0, 100.0], "after sending the mass payment twice the balances are %s" % bal
+
+
+@test("S4.bulk_renew_half_way", "S4 (a bulk renewal that stopped half way and is sent again renews only the rest)")
+def t_s4_bulk():
+    import mod_subs
+    import pymysql
+    rid, rname = mk_reseller(9000)
+    sids = [cust("s4k", created_by=rname) for _ in range(4)]
+    tok = op_token(admin_id())
+    keep, calls = mod_subs.do_renew, {"n": 0}
+
+    def flaky(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise pymysql.err.OperationalError(1213, "Deadlock found when trying to get lock; try restarting transaction")
+        return keep(*a, **k)
+    mod_subs.do_renew = flaky
+    try:
+        send(admin_id(), "/subscribers/bulk", {"action": "renew", "ids": [str(i) for i in sids]}, tok)
+        first = [renew_rows(i) for i in sids]
+    finally:
+        mod_subs.do_renew = keep
+    send(admin_id(), "/subscribers/bulk", {"action": "renew", "ids": [str(i) for i in sids]}, tok)
+    second = [renew_rows(i) for i in sids]
+    f = Failures()
+    f.expect(sorted(first) == [0, 1, 1, 1], "first send renewed %s" % first)
+    f.expect(second == [1, 1, 1, 1], "after sending it again the renewals are %s (each customer must have exactly one)" % second)
+    f.expect(abs(balance_of("panel_admins", rid) - (9000 - 4 * 400)) < 0.01, "reseller balance %.2f: a customer was charged twice or not at all" % balance_of("panel_admins", rid))
+    f.done()
+
+
+@test("S4.d2_stale_form", "D2 / S4 (a Renew form that showed an old expiry is refused: renewed meanwhile)")
+def t_s4_d2():
+    sid, col = cust("s4l"), mk_collector()
+    seen = one("SELECT expiry_date e FROM subscribers WHERE id=%s", (sid,))["e"].isoformat()
+    pay(col, sid, 500, uniq("s4lt"))                                            # a collection renews the customer first
+    code = send(admin_id(), "/subscribers/%d/renew" % sid, dict(RENEW, seen_expiry=seen), op_token(admin_id()))
+    assert renew_rows(sid) == 1 and days_left(sid) == 30, "the stale Renew form renewed again (%d renewals, +%d days)" % (renew_rows(sid), days_left(sid))
+    # a deliberate second renewal from a fresh form (it shows the new expiry) still works
+    fresh = one("SELECT expiry_date e FROM subscribers WHERE id=%s", (sid,))["e"].isoformat()
+    send(admin_id(), "/subscribers/%d/renew" % sid, dict(RENEW, seen_expiry=fresh), op_token(admin_id()))
+    assert renew_rows(sid) == 2, "a valid second renewal from a fresh form was blocked"
+
+
+@test("S4.table_and_key", "S4 (op_requests exists with PRIMARY KEY (op_key, item))", kind="control")
+def t_s4_table():
+    cols = one("SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index) c FROM information_schema.statistics WHERE table_schema=DATABASE() "
+               "AND table_name='op_requests' AND index_name='PRIMARY'")
+    assert cols and cols["c"] == "op_key,item", "op_requests has no PRIMARY KEY (op_key, item): %r" % (cols,)
+
+
+@test("S4.restore_old_forms", "S4 (backup holds op_requests; after a restore every earlier form is refused)", order=110)
+def t_s4_restore():
+    import gzip
+    import backuplib as bl
+    sid = cust("s4m")
+    old_tok = op_token(admin_id())
+    send(admin_id(), "/subscribers/%d/renew" % sid, RENEW, old_tok)
+    name = _raw_dump_gz("manual")
+    with gzip.open(os.path.join(bl.DIR, name), "rb") as fh:
+        text = fh.read().decode("utf-8", "replace")
+    f = Failures()
+    f.expect("CREATE TABLE `op_requests`" in text and "INSERT INTO `op_requests`" in text, "the backup does not contain op_requests and its rows")
+    _job_restore(name)                                                          # a real restore; after_restore() changes session_epoch
+    code = send(admin_id(), "/subscribers/%d/renew" % sid, RENEW, old_tok)
+    f.expect(code == 400, "a form opened before the restore answered HTTP %s (should be refused)" % code)
+    f.expect(renew_rows(sid) == 1, "the old form booked again after the restore")
+    f.expect(one("SELECT COUNT(*) c FROM op_requests")["c"] >= 1, "the request history was lost by the restore")
+    f.done()
+
+
+def _ledger_ok(table, col, rid):
+    """Every ledger line's balance_after follows from the line before it, and the last one equals the real balance."""
+    rows = allq("SELECT amount, balance_after FROM %s WHERE %s=%%s ORDER BY id" % (table, col), (rid,))
+    bal = float(one("SELECT balance b FROM %s WHERE id=%%s" % ("subscribers" if table == "sub_ledger" else "panel_admins"), (rid,))["b"])
+    if rows and abs(float(rows[-1]["balance_after"]) - bal) > 0.01:
+        return False
+    return all(abs(float(a["balance_after"]) + float(b["amount"]) - float(b["balance_after"])) < 0.01 for a, b in zip(rows, rows[1:]))
+
+
+@test("S4.concurrent_integrity", "D2 / S4 (two different valid renewals or activations at once, no stale-form field: each is booked once, charged once, ledgers consistent)", kind="control")
+def t_s4_integrity():
+    f = Failures()
+    # 1. two manual Renews of a reseller's customer, two keys, nothing in the form to tell them apart: both are deliberate, both book, and the
+    #    server serialises them (the customer row is locked): +60 days, exactly two payments, the reseller charged twice, ledgers in order
+    rid, rname = mk_reseller(10000)
+    sid = cust("ci1", created_by=rname)
+    res = together([lambda: send(admin_id(), "/subscribers/%d/renew" % sid, RENEW, op_token(admin_id()))] * 2)
+    f.expect(not any(isinstance(r, str) for r in res), "renew: a request failed %s" % res)
+    f.expect(renew_rows(sid) == 2 and days_left(sid) == 60, "renew: %d renewals, +%d days (two requests, two keys: 2 and +60)" % (renew_rows(sid), days_left(sid)))
+    cost = float(one("SELECT COALESCE(SUM(cost),0) c FROM payments WHERE subscriber_id=%s", (sid,))["c"])
+    f.expect(abs(balance_of("panel_admins", rid) - (10000 - cost)) < 0.01 and cost > 0, "renew: reseller balance %.2f but cost charged %.2f" % (balance_of("panel_admins", rid), cost))
+    f.expect(_ledger_ok("user_ledger", "user_id", rid), "renew: the reseller's ledger chain is not consistent")
+    # 2. two Activations at once paid from the customer's balance, balance enough for ONE: one books, one is refused, balance never negative
+    sid2 = cust("ci2", expired=True, balance=500)
+    price = float(X["plan"]["price"] or 500)
+    run("UPDATE subscribers SET balance=%s WHERE id=%s", (price, sid2))
+    uname = one("SELECT username u FROM subscribers WHERE id=%s", (sid2,))["u"]
+    form = {"username": uname, "plan_id": str(X["plan"]["id"])}                  # Payment off = pay from the customer's balance
+    together([lambda: send(admin_id(), "/subscribers/activate", form, op_token(admin_id()))] * 2)
+    bal = float(one("SELECT balance b FROM subscribers WHERE id=%s", (sid2,))["b"])
+    f.expect(bal >= -0.001, "activation: balance went negative (%.2f)" % bal)
+    f.expect(len([p for p in payments(sid2) if p["days_added"] > 0]) == 1 and days_left(sid2) == 30,
+             "activation from a balance that pays once: %d renewals, +%d days" % (len([p for p in payments(sid2) if p["days_added"] > 0]), days_left(sid2)))
+    f.expect(_ledger_ok("sub_ledger", "subscriber_id", sid2), "activation: the customer's ledger chain is not consistent")
+    # 3. two Renews from the customer's balance, balance for ONE
+    sid3 = cust("ci3", expired=True, balance=500)
+    together([lambda: send(admin_id(), "/subscribers/%d/renew" % sid3, dict(RENEW, from_balance="1"), op_token(admin_id()))] * 2)
+    f.expect(len([p for p in payments(sid3) if p["days_added"] > 0]) == 1, "renew from balance: %d renewals for a balance that pays once" % len([p for p in payments(sid3) if p["days_added"] > 0]))
+    f.expect(float(one("SELECT balance b FROM subscribers WHERE id=%s", (sid3,))["b"]) >= -0.001, "renew from balance: balance went negative")
+    f.done()
+
+
+@test("PAY.admin_opens_collect_form", "Administrator-only payment entry: the Administrator can OPEN the collection form (found in the browser check: it answered 403)")
+def t_pay_collect_form():
+    sid = cust("cf")
+    r = client(admin_id()).get("/collect/%d" % sid)
+    assert r.status_code == 200 and b"form_token" in r.data and b"op_key" in r.data, "the administrator's collection form answered HTTP %s" % r.status_code
+
+
+@test("S4.activation_stale_form", "D2 / S4 (an Activation form that showed an old expiry is refused: renewed meanwhile; a fresh form still works; the page and script carry the field)")
+def t_s4_act_stale():
+    sid, col = cust("s4n"), mk_collector()
+    uname = one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+    seen_old = one("SELECT expiry_date e FROM subscribers WHERE id=%s", (sid,))["e"].isoformat()
+    pay(col, sid, 500, uniq("s4nt"))                                            # a collection renews the customer while the Activation page is open
+    form = {"username": uname, "plan_id": str(X["plan"]["id"]), "payment": "on", "method": "cash", "amount": "500"}
+    send(admin_id(), "/subscribers/activate", dict(form, seen_expiry=seen_old), op_token(admin_id()))
+    f = Failures()
+    f.expect(renew_rows(sid) == 1 and days_left(sid) == 30, "the stale Activation form renewed again (%d renewals, +%d days)" % (renew_rows(sid), days_left(sid)))
+    fresh = one("SELECT expiry_date e FROM subscribers WHERE id=%s", (sid,))["e"].isoformat()
+    send(admin_id(), "/subscribers/activate", dict(form, seen_expiry=fresh), op_token(admin_id()))
+    f.expect(renew_rows(sid) == 2, "an Activation from a fresh form was blocked (%d renewals)" % renew_rows(sid))
+    page = client(admin_id()).get("/subscribers/activation?username=%s" % uname).get_data(as_text=True)
+    js = open(os.path.join(ROOT, "panel", "static", "js", "activation.js"), encoding="utf-8").read()
+    f.expect('name="seen_expiry"' in page, "the Activation page has no seen_expiry field")
+    f.expect("act-seen" in js and "expiry_iso" in js, "activation.js does not fill seen_expiry when a customer is chosen")
+    f.done()
+
+
 # ============================================================================================ setup and runner
 def setup():
     guard_env()
@@ -1365,6 +1755,8 @@ def setup():
     import app as A, core, mod_collect as C, mod_bksms as S, mod_bkash_report as R, bkash as B, mod_extras as XE, mod_accounting as AC
     app = A.app
     app.config["PROPAGATE_EXCEPTIONS"] = True
+    import opkey_client
+    app.test_client_class = opkey_client.OpKeyClient           # every POST carries a fresh request key, like a browser form
     X.update(app=app, db=db, core=core, C=C, S=S, R=R, B=B, X=XE, AC=AC, admin=ids["admin"])
     X["plan"] = one("SELECT * FROM plans WHERE name='home10'")
     X["reseller"] = one("SELECT id FROM panel_admins WHERE username='karim'")["id"]

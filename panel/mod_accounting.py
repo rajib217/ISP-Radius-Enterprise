@@ -136,6 +136,8 @@ def payments_export():
 
 @route("/payments/add", module="accounting", methods=["POST"])
 @core.admin_enters_payments
+@core.money_retry
+@core.idempotent("payment_add", immediate=True)
 def payment_add():
     """Record money that does not renew the connection (installation fee, device sale, old dues)."""
     f = request.form
@@ -156,6 +158,7 @@ def payment_add():
                  (sub["id"], sub["username"], amount, f.get("method", "cash")[:32], f.get("note", "")[:255],
                   g.me["username"]))
     audit("payment_added", sub["username"], "%s" % amount)
+    core.op_result("payment", pid)
     commit()
     flash("Payment recorded (receipt #%d)." % pid, "success")
     return redirect(url_for("receipt", pid=pid))

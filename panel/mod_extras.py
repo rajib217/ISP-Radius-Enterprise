@@ -333,6 +333,7 @@ def pgw_log():
 # ===================================================================== invoice (extra charge) mass actions
 @route("/subscribers/charges/bulk", module="subscribers", methods=["POST"])
 @core.money_retry
+@core.idempotent("charges_bulk")
 def charges_bulk():
     act = request.form.get("action", "")
     need = {"paid": "inv.mark_paid", "unpaid": "inv.mass_status", "delete": "inv.mass_delete"}.get(act)

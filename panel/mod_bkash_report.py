@@ -215,6 +215,8 @@ def trx_used(trx, skip=()):
 
 @route("/bkash-payments/add", methods=["POST"])
 @core.admin_enters_payments
+@core.money_retry
+@core.idempotent("bkash_add", immediate=True)
 def bkash_payment_add():
     """Book bKash money a reseller / sub-reseller / retailer sent: their balance goes up, the ledger says so, and it is
     listed here (searchable by Trx ID, account and note)."""

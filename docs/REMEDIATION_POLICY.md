@@ -37,8 +37,9 @@ Switched profile ("Switch profile") counts as the account switched into, so an a
 | 11 | `POST /admins/balance` with a positive amount (recharge of a reseller account) | interactive | Administrator only for adding; taking back is unchanged |
 | 12 | bKash portal checkout callback (`settle_portal`) and seller top-up checkout callback (`settle_topup`) | trusted system callback | **Not a human role check.** Protected by the payment token, the gateway's own execute/query answer and the verified payment id; the bKash call is made by the panel itself, never trusted from the browser |
 | 13 | bKash SMS intake (`/sms-in/<token>`, USB modem, `mod_bksms.ingest`) | trusted system callback | Protected by the secret token (phone) or the local modem; the sender must be in the allowed list; TrxID must be unused (see section 4). Cannot be used as a typed-in payment form: it takes an SMS text, not an amount |
-| 14 | Customer portal self-activation from the customer's own balance | customer session | Spends the customer's existing balance; no money is entered |
-| 15 | Auto renew (`maintenance.py`) | background job | Spends the customer's balance; no money is entered |
+| 14 | Customer portal pay (`/portal/pay`) | customer session | Starts a bKash checkout and writes a `pending` portal payment; **no money is recorded** until the verified callback (path 12) books it. The portal does not spend the customer's balance |
+| 14b | Auto renew (`maintenance.py`) | background job | Renews from the customer's own balance (listed again below) |
+| 15 | (see 14b) | | |
 | 16 | CSV import | interactive | Creates customers only; **no payment is created** |
 | 17 | `POST /my-users/balance` (a seller gives balance to someone below them) | interactive | A transfer of the seller's own balance, not a received payment; unchanged |
 | 18 | `POST /collect/deposit` (a collector hands cash over) | interactive | Not a payment: it is cash handed to the office; unchanged |
