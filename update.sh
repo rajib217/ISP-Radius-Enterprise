@@ -133,6 +133,9 @@ echo "   $FILE ($(du -h "$FILE" | cut -f1))"
 ls -1t "$BACKUP_DIR"/isp-panel-*.sql.gz 2>/dev/null | tail -n +"$((KEEP_BACKUPS + 1))" | xargs -r rm -f --
 
 # ------------------------------------------------------------ 3. schema
+# S5: has the TrxID registry had its final pass? (the settings key is written only when the gate passed; a restore of an older dump has
+# no key, so it runs again; a failed attempt leaves no key, so the next update retries)
+TRX_FINAL_DONE=$(mariadb -N "$DB_NAME" -e "SELECT COUNT(*) FROM settings WHERE skey = 'trx_registry_final'" 2>/dev/null || echo 0)
 c_ok "Applying the database schema"
 if ! mariadb "$DB_NAME" <"$SRC_DIR/sql/panel_schema.sql" 2>/tmp/isp-panel-schema.log; then
   tail -n 15 /tmp/isp-panel-schema.log
@@ -204,7 +207,31 @@ reload_panel() {
   fi
   systemctl try-restart isp-panel-sender.service isp-panel-noc.service isp-panel-gsm.service
 }
-reload_panel
+# ------------------------------------------------------------ 4b. TrxID registry: final pass (S5) and start of the new code
+# Only the update that first completes the registry. The web service, the SMS modem service, the sender, the noc service and the
+# maintenance timer are STOPPED and proven gone (unit state, process list, database connections: deploy/trx-registry-final.sh), then
+# everything is scanned again and the gate must come back empty, and only then is the new code started. A failure puts the previous
+# code back and starts it: nothing was lost, and the next update tries again. Cost: the panel is down for the stop (up to about 2
+# minutes while requests finish) plus the scan (about 11 s per 400,000 bookings). bKash callbacks in that time fail and are found
+# again by the sweep (3 days); PPPoE, RADIUS and Caddy are not touched.
+if [[ "$TRX_FINAL_DONE" == "0" ]]; then
+  # shellcheck source=deploy/trx-registry-final.sh
+  source "$SRC_DIR/deploy/trx-registry-final.sh"
+  SCHEMA_FILE="$SRC_DIR/sql/panel_schema.sql"; VERIFY_FILE="$SRC_DIR/deploy/verify-trx-claims.sql"
+  c_ok "TrxID registry: stopping every service that can book money, then the final pass"
+  if trx_registry_finalize; then
+    c_ok "TrxID registry complete: every booked TrxID has a claim (collisions, if any: deploy/scan-trx-backfill.sql). Starting the new code"
+    trx_start_all
+  else
+    TRX_RC=$?
+    c_warn "TrxID registry final pass failed (code $TRX_RC). Putting the previous code back and starting it."
+    rm -rf "$NEW_DIR"; mv "$APP_DIR" "$NEW_DIR"; mv "$PREV_DIR" "$APP_DIR"
+    trx_start_all || true
+    die "The TrxID registry is not complete (code $TRX_RC: 11 stop failed, 12 a writer is still alive, 13-15 SQL step failed, 16 booked TrxIDs without a claim, see deploy/verify-trx-claims.sql). The previous code is running again; the failed version is kept in $NEW_DIR. Backup: $FILE"
+  fi
+else
+  reload_panel
+fi
 
 # ------------------------------------------------------------ 5. health check (rollback on failure)
 c_ok "Checking that the new code answers"

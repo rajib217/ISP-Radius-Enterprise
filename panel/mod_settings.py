@@ -614,6 +614,22 @@ BKASH_REFS = [("auto", "Automatic (current behaviour)", "11 or more digits = pho
               ("id", "Subscriber ID", "The subscriber's ID in this panel.")]
 
 
+@route("/settings/gateway/reconcile/<flow>/<int:rid>", methods=["POST"])
+@core.admin_enters_payments
+@core.money_retry
+@core.idempotent("reconcile", target=lambda k: k["rid"])
+def gateway_reconcile(flow, rid):
+    """An Administrator books a bKash payment that is waiting in pending_reconciliation (bKash said it was paid, but its TrxID was
+    missing or unusable). They type the TrxID as bKash shows it; bkash.reconcile checks it against bKash's stored answer and the
+    TrxID claim. A failure changes nothing: the payment keeps waiting."""
+    import bkash
+    ok, msg = bkash.reconcile(flow, rid, request.form.get("trx_id", ""), g.me["username"])
+    if not ok:
+        get_db().rollback()
+    flash(msg, "success" if ok else "error")
+    return redirect(url_for("settings_gateway", slug="bkash"))
+
+
 @route("/settings/gateway/<slug>", methods=["GET", "POST"])
 @admin_required
 def settings_gateway(slug):
@@ -661,11 +677,11 @@ def settings_gateway(slug):
     try:                       # tables appear when install.sh is re-run
         logs = q("SELECT created_at, flow, ref_id, payment_id, step, http_status, ms, ok, error, response FROM gateway_logs "
                  "ORDER BY id DESC LIMIT 30")
-        stuck = q("SELECT 'portal' AS flow, p.id, s.username AS who, p.amount + p.fee AS total, p.payment_id, p.message, p.created_at "
-                  "FROM portal_payments p LEFT JOIN subscribers s ON s.id = p.subscriber_id WHERE p.status = 'pending' "
-                  "UNION ALL SELECT 'topup', t.id, a.username, t.amount + t.fee, t.payment_id, t.message, t.created_at "
-                  "FROM topups t LEFT JOIN panel_admins a ON a.id = t.user_id WHERE t.status = 'pending' "
-                  "ORDER BY created_at DESC LIMIT 30")
+        stuck = q("SELECT 'portal' AS flow, p.id, s.username AS who, p.amount + p.fee AS total, p.payment_id, p.message, p.created_at, p.status "
+                  "FROM portal_payments p LEFT JOIN subscribers s ON s.id = p.subscriber_id WHERE p.status IN ('pending', 'pending_reconciliation') "
+                  "UNION ALL SELECT 'topup', t.id, a.username, t.amount + t.fee, t.payment_id, t.message, t.created_at, t.status "
+                  "FROM topups t LEFT JOIN panel_admins a ON a.id = t.user_id WHERE t.status IN ('pending', 'pending_reconciliation') "
+                  "ORDER BY (status = 'pending_reconciliation') DESC, created_at DESC LIMIT 30")
     except Exception:
         get_db().rollback()
     for r in logs:

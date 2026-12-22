@@ -347,6 +347,13 @@ def collect_one(sid):
         # Lock first, then read (plan 4.1, 5.1): the customer, then the collector's own row. Whoever waits here finds the
         # first booking's result (the due is then 0, the daily total is complete) instead of booking the same money again.
         core.lock_customer(sid)
+        claim_err = ""
+        pre = request.form.get("trx_id", "").strip().upper()
+        if request.form.get("method") == "bkash" and TRX_RE.match(pre):
+            try:                       # customer, then the TrxID claim, then the people (S5 plan 2.4): before the collector's own row
+                core.claim_trx(pre, "collection", 0)
+            except core.TrxRefused as e:
+                claim_err = str(e)
         q("SELECT id FROM panel_admins WHERE id = %s FOR UPDATE", (g.me["id"],), one=True)
     sub = _sub(sid)
     d = due_of(sub)
@@ -388,6 +395,8 @@ def collect_one(sid):
             used = mod_bkash_report.trx_used(trx)
             if used:
                 err = "This bKash TrxID is already booked as %s. The same payment cannot be taken twice." % used
+            elif claim_err:
+                err = claim_err
     token = (f.get("form_token") or "").strip()[:48]
     if not err and (not token or q("SELECT receipt_no FROM collections WHERE form_token = %s", (token,), one=True)):
         err = "This payment form was already submitted (the receipt was made once). Open the customer again for a new one."
@@ -449,6 +458,11 @@ def post(sub, d, amount, method, pos_ref, trx, token):
             return {"ok": False, "error": "This bKash TrxID is already booked. The same payment cannot be taken twice."}
         return {"ok": False,
                 "error": "This payment form was already submitted (the receipt was made once). Open the customer again for a new one."}
+    if method == "bkash":
+        try:
+            core.claim_trx(trx, "collection", cid, amount)      # completes the early claim of collect_one with this receipt's id
+        except core.TrxRefused as e:
+            return {"ok": False, "error": str(e)}
     receipt = "CR-%06d" % cid
     x("UPDATE collections SET receipt_no = %s WHERE id = %s", (receipt, cid))
     label = {"cash": "cash", "pos": "POS", "bkash": "bKash"}[method]

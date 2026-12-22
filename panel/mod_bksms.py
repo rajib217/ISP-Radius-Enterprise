@@ -198,14 +198,23 @@ def _to_balance(sub, amount, trx, by, why):
     return "balance", "%.2f added to the balance (now %.2f): %s" % (amount, after, why)
 
 
+def _begin(sid, row):
+    """Customer lock (fresh read), then the claim of the row's TrxID: the first two steps of every booking."""
+    sub = core.lock_customer(sid)
+    core.claim_trx(row["trx_id"], "sms", row["id"], float(row["amount"]))
+    return sub
+
+
 def settle(row, sub, by):
-    """Book one received payment for this customer. Commits. Returns (status, message)."""
+    """Book one received payment for this customer. Commits. Returns (status, message). Raises core.TrxRefused (nothing booked, nothing
+    changed) when the TrxID is taken by another booking. Lock order (S5 plan 2.4): the customer row, then the TrxID claim, then the
+    seller; it used to take the seller first."""
     import mod_subs
     amount, trx = float(row["amount"]), row["trx_id"]
     old_me = g.get("me")
     g.me = {"username": by[:64], "role": "staff", "id": 0}       # "received by"; never a seller
     try:
-        sub = q("SELECT * FROM subscribers WHERE id = %s", (sub["id"],), one=True)
+        sub = _begin(sub["id"], row)
         plan = mod_subs._plan(sub["plan_id"]) if sub.get("plan_id") else None
         status, msg = None, ""
         if not plan:
@@ -226,7 +235,8 @@ def settle(row, sub, by):
                     msg = "Renewed until %s, %.2f paid%s" % (res["expiry"].strftime("%d %b %Y"), res["price"],
                                                              (", balance %+.2f" % res["change"]) if res["change"] else "")
                 else:
-                    get_db().rollback()
+                    get_db().rollback()                     # undoes the lock and the claim too: take them again, in the same order
+                    sub = _begin(sub["id"], row)
                     why = res["error"].replace("Not activated: ", "").replace(" Nothing was changed.", "")
         if not status:
             status, msg = _to_balance(sub, amount, trx, by, why)
@@ -333,6 +343,13 @@ def ingest(text, sender, source):
         return {"ok": True, "status": "unmatched", "trx": p["trx"]}
     try:
         status, msg = settle(row, sub, "bkash-sms")
+    except core.TrxRefused as exc:
+        get_db().rollback()
+        core.x("UPDATE sms_payments SET status = 'ignored', message = %s WHERE id = %s",
+               (("Already booked; not booked again. %s" % exc)[:255], new_id))
+        audit("bkash_sms_duplicate", p["trx"], "%.2f: %s" % (p["amount"], exc), who="bkash-sms")
+        commit()
+        return {"ok": True, "status": "duplicate", "trx": p["trx"], "why": "already booked"}
     except Exception as exc:
         get_db().rollback()
         core.x("UPDATE sms_payments SET status = 'unmatched', message = %s, subscriber_id = %s WHERE id = %s",
@@ -500,6 +517,12 @@ def bksms_apply(pid):
         return _back()
     try:
         status, msg = settle(row, sub, g.me["username"])
+    except core.TrxRefused as exc:
+        get_db().rollback()
+        core.x("UPDATE sms_payments SET status = 'unmatched' WHERE id = %s", (pid,))     # back in the list, untouched
+        commit()
+        flash("%s Nothing was booked. Ignore this one." % exc, "error")
+        return _back()
     except Exception:
         get_db().rollback()
         core.x("UPDATE sms_payments SET status = 'unmatched' WHERE id = %s", (pid,))

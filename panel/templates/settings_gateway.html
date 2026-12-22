@@ -33,9 +33,9 @@
 </form>
 
 <section class="panel set-card" style="margin-top:16px">
-  <div class="panel-head"><h2>{{ icon('refresh') }} Waiting for bKash</h2></div>
-  {% if stuck %}<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Started</th><th>For</th><th>Who</th><th class="num">Amount</th><th>Payment ID</th><th>Last answer</th></tr></thead><tbody>
-    {% for r in stuck %}<tr><td class="nowrap">{{ r.created_at|dt }}</td><td>{{ 'Renewal' if r.flow == 'portal' else 'Add Balance' }} #{{ r.id }}</td><td class="mono">{{ r.who or '—' }}</td><td class="num">{{ r.total|money }}</td><td class="mono">{{ r.payment_id or '—' }}</td><td class="muted">{{ r.message or '—' }}</td></tr>{% endfor %}
+  <div class="panel-head"><h2>{{ icon('refresh') }} Waiting for bKash / Needs reconciliation</h2></div>
+  {% if stuck %}<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Started</th><th>For</th><th>Who</th><th class="num">Amount</th><th>Payment ID</th><th>Last answer</th><th></th></tr></thead><tbody>
+    {% for r in stuck %}<tr><td class="nowrap">{{ r.created_at|dt }}</td><td>{{ 'Renewal' if r.flow == 'portal' else 'Add Balance' }} #{{ r.id }}</td><td class="mono">{{ r.who or '—' }}</td><td class="num">{{ r.total|money }}</td><td class="mono">{{ r.payment_id or '—' }}</td><td class="muted">{{ r.message or '—' }}</td><td>{% if r.status == 'pending_reconciliation' %}{% if me.role == 'admin' %}<form method="post" action="{{ url_for('gateway_reconcile', flow=r.flow, rid=r.id) }}" class="inline-form">{{ csrf_input() }}<input name="trx_id" class="mono" placeholder="bKash TrxID" maxlength="32" required style="width:150px"> <button class="btn sm primary" type="submit">Check &amp; book</button></form>{% else %}<span class="muted">Administrator only</span>{% endif %}{% endif %}</td></tr>{% endfor %}
   </tbody></table></div>{% else %}<p class="muted" style="margin:0">No payments are waiting. Every started payment was completed, failed or cancelled.</p>{% endif %}
 </section>
 <section class="panel set-card" style="margin-top:16px">

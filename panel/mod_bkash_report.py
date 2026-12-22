@@ -204,7 +204,8 @@ def trx_used(trx, skip=()):
         if table in skip:
             continue
         try:
-            if q("SELECT 1 AS x FROM " + table + " WHERE trx_id = %s LIMIT 1", (trx,), one=True):
+            booked = " AND status IN ('renewed', 'balance')" if table == "sms_payments" else ""     # S5 plan 8.5: only booked SMS rows count
+            if q("SELECT 1 AS x FROM " + table + " WHERE trx_id = %s" + booked + " LIMIT 1", (trx,), one=True):
                 return label
         except pymysql.err.ProgrammingError as exc:
             if exc.args and exc.args[0] == 1146:       # a table that does not exist yet (older database): nothing booked there
@@ -247,6 +248,12 @@ def bkash_payment_add():
         flash(err, "error")
         return redirect(back)
     try:
+        core.claim_trx(trx, "topup", 0)        # the claim comes BEFORE the row: the top-up checkout claims first and then writes this table's
+    except core.TrxRefused as e:               # TrxID key, so a row inserted first would wait for a claim whose owner waits for that key (deadlock)
+        core.get_db().rollback()
+        flash("%s Nothing was added." % e, "error")
+        return redirect(back)
+    try:
         tid = insert("INSERT INTO topups (user_id, amount, fee, method, note, token, payment_id, trx_id, status, message) "
                      "VALUES (%s, %s, 0, 'bkash', %s, %s, %s, %s, 'completed', %s)",
                      (who["id"], amount, note, secrets.token_hex(16), MANUAL, trx, ("Added by %s" % g.me["username"])[:255]))
@@ -255,6 +262,12 @@ def bkash_payment_add():
         # KEY caught the race. Nothing was added, and the balance was never touched.
         core.get_db().rollback()
         flash("Trx ID %s is already booked. Nothing was added." % trx, "error")
+        return redirect(back)
+    try:
+        core.claim_trx(trx, "topup", tid, amount)          # one TrxID, one booking, in this transaction (S5); the people come after it
+    except core.TrxRefused as e:
+        core.get_db().rollback()
+        flash("%s Nothing was added." % e, "error")
         return redirect(back)
     with core.get_db().cursor() as cur:
         cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s", (amount, who["id"]))

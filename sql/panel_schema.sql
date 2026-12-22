@@ -810,7 +810,7 @@ CREATE TABLE IF NOT EXISTS topups (
   token       VARCHAR(40)  NOT NULL,
   payment_id  VARCHAR(64)  NOT NULL DEFAULT '',
   trx_id      VARCHAR(64)  NULL,
-  status      ENUM('pending','completed','failed','cancelled') NOT NULL DEFAULT 'pending',
+  status      ENUM('pending','completed','failed','cancelled','pending_reconciliation') NOT NULL DEFAULT 'pending',
   message     VARCHAR(255) NOT NULL DEFAULT '',
   created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -829,7 +829,7 @@ CREATE TABLE IF NOT EXISTS portal_payments (
   token         VARCHAR(40)  NOT NULL,
   payment_id    VARCHAR(64)  NOT NULL DEFAULT '',
   trx_id        VARCHAR(64)  NULL,
-  status        ENUM('pending','completed','failed','cancelled') NOT NULL DEFAULT 'pending',
+  status        ENUM('pending','completed','failed','cancelled','pending_reconciliation') NOT NULL DEFAULT 'pending',
   message       VARCHAR(255) NOT NULL DEFAULT '',
   created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_sub (subscriber_id, id),
@@ -1348,3 +1348,72 @@ UPDATE user_plans up JOIN panel_admins pa ON pa.id = up.user_id
 -- Auto renew takes only the customer's balance: the reseller's package price is not charged then (cost_paid = 0), so
 -- Revert Last Invoice does not refund it; their profit and the margins above are in payment_credits
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS cost_paid TINYINT(1) NOT NULL DEFAULT 1;
+
+
+-- ============================================================================================================================
+-- S5: one registry for every bKash TrxID (docs/S5_TRXID_REGISTRY_PLAN.md). A claim exists only for money that was actually
+-- booked. The primary key is the one database-wide uniqueness rule; the code (core.claim_trx) writes a claim in the money
+-- transaction, and the backfill below gives the same claims to what old code booked before this table existed.
+-- Additive: no existing table or column changes. Rollback: revert the code; this table and its rows are harmless.
+CREATE TABLE IF NOT EXISTS trx_claims (
+  trx_norm   VARCHAR(64)  CHARACTER SET ascii COLLATE ascii_bin NOT NULL,   -- canonical: stripped, upper case, 6-32 letters and digits
+  source     VARCHAR(16)  NOT NULL,                                          -- collection / topup / portal / sms
+  source_id  INT UNSIGNED NOT NULL,                                          -- id in that source table
+  amount     DECIMAL(12,2) NULL,
+  state      VARCHAR(12)  NOT NULL DEFAULT 'booked',                         -- 'booked'; 'released' arrives with the void model
+  actor      VARCHAR(64)  NOT NULL DEFAULT '',
+  created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (trx_norm),
+  KEY idx_source (source, source_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- S5: a gateway payment whose TrxID is missing or unusable is kept (status pending_reconciliation) with bKash's own answer, until an
+-- Administrator reconciles it. Additive: the new status is appended to the ENUM (existing rows and values are unchanged).
+ALTER TABLE topups MODIFY COLUMN status ENUM('pending','completed','failed','cancelled','pending_reconciliation') NOT NULL DEFAULT 'pending';
+ALTER TABLE portal_payments MODIFY COLUMN status ENUM('pending','completed','failed','cancelled','pending_reconciliation') NOT NULL DEFAULT 'pending';
+ALTER TABLE topups ADD COLUMN IF NOT EXISTS gateway_response TEXT NULL;
+ALTER TABLE topups ADD COLUMN IF NOT EXISTS reconciled_by VARCHAR(64) NULL;
+ALTER TABLE topups ADD COLUMN IF NOT EXISTS reconciled_at DATETIME NULL;
+ALTER TABLE portal_payments ADD COLUMN IF NOT EXISTS gateway_response TEXT NULL;
+ALTER TABLE portal_payments ADD COLUMN IF NOT EXISTS reconciled_by VARCHAR(64) NULL;
+ALTER TABLE portal_payments ADD COLUMN IF NOT EXISTS reconciled_at DATETIME NULL;
+
+-- Backfill: incremental and idempotent. Per source table the highest id already looked at is kept in settings
+-- (trx_backfill_<table>); a run looks only at rows above it (up to the highest id read at the start of the run, so no row can fall
+-- between two runs). The oldest booking of a TrxID owns the claim (INSERT IGNORE in date order); a later booking of the same TrxID
+-- is NOT changed or dropped: deploy/scan-trx-backfill.sql lists every collision. Rows that are not booked money (pending, failed,
+-- ignored, unmatched, voided) and TrxIDs that are not in canonical form get no claim (the same file lists the malformed ones).
+-- An empty registry with marks above zero (a lost or recreated table) is rebuilt from scratch. No financial row is ever touched.
+SET @mk_c := IF((SELECT COUNT(*) FROM trx_claims) = 0, 0, COALESCE((SELECT CAST(svalue AS UNSIGNED) FROM settings WHERE skey = 'trx_backfill_collections'), 0));
+SET @mk_t := IF((SELECT COUNT(*) FROM trx_claims) = 0, 0, COALESCE((SELECT CAST(svalue AS UNSIGNED) FROM settings WHERE skey = 'trx_backfill_topups'), 0));
+SET @mk_p := IF((SELECT COUNT(*) FROM trx_claims) = 0, 0, COALESCE((SELECT CAST(svalue AS UNSIGNED) FROM settings WHERE skey = 'trx_backfill_portal_payments'), 0));
+SET @mk_s := IF((SELECT COUNT(*) FROM trx_claims) = 0, 0, COALESCE((SELECT CAST(svalue AS UNSIGNED) FROM settings WHERE skey = 'trx_backfill_sms_payments'), 0));
+SET @mx_c := (SELECT COALESCE(MAX(id), 0) FROM collections);
+SET @mx_t := (SELECT COALESCE(MAX(id), 0) FROM topups);
+SET @mx_p := (SELECT COALESCE(MAX(id), 0) FROM portal_payments);
+SET @mx_s := (SELECT COALESCE(MAX(id), 0) FROM sms_payments);
+
+INSERT IGNORE INTO trx_claims (trx_norm, source, source_id, amount, state, actor, created_at)
+SELECT u.trx_norm, u.source, u.source_id, u.amount, 'booked', 'backfill', u.created_at FROM (
+  SELECT CONVERT(UPPER(REGEXP_REPLACE(trx_id, '^[[:space:]]+|[[:space:]]+$', '')) USING utf8mb4) COLLATE utf8mb4_bin AS trx_norm,
+         'collection' AS source, id AS source_id, amount, created_at
+    FROM collections WHERE id > @mk_c AND id <= @mx_c AND status = 'posted' AND trx_id IS NOT NULL
+  UNION ALL
+  SELECT CONVERT(UPPER(REGEXP_REPLACE(trx_id, '^[[:space:]]+|[[:space:]]+$', '')) USING utf8mb4) COLLATE utf8mb4_bin,
+         'topup', id, amount, created_at
+    FROM topups WHERE id > @mk_t AND id <= @mx_t AND status = 'completed' AND trx_id IS NOT NULL
+  UNION ALL
+  SELECT CONVERT(UPPER(REGEXP_REPLACE(trx_id, '^[[:space:]]+|[[:space:]]+$', '')) USING utf8mb4) COLLATE utf8mb4_bin,
+         'portal', id, amount, created_at
+    FROM portal_payments WHERE id > @mk_p AND id <= @mx_p AND status = 'completed' AND trx_id IS NOT NULL
+  UNION ALL
+  SELECT CONVERT(UPPER(REGEXP_REPLACE(trx_id, '^[[:space:]]+|[[:space:]]+$', '')) USING utf8mb4) COLLATE utf8mb4_bin,
+         'sms', id, amount, created_at
+    FROM sms_payments WHERE id > @mk_s AND id <= @mx_s AND status IN ('renewed', 'balance') AND trx_id IS NOT NULL
+) u WHERE u.trx_norm REGEXP '^[A-Z0-9]{6,32}$'
+ORDER BY u.created_at, u.source, u.source_id;
+
+INSERT INTO settings (skey, svalue) VALUES ('trx_backfill_collections', @mx_c) ON DUPLICATE KEY UPDATE svalue = GREATEST(CAST(svalue AS UNSIGNED), VALUES(svalue));
+INSERT INTO settings (skey, svalue) VALUES ('trx_backfill_topups', @mx_t) ON DUPLICATE KEY UPDATE svalue = GREATEST(CAST(svalue AS UNSIGNED), VALUES(svalue));
+INSERT INTO settings (skey, svalue) VALUES ('trx_backfill_portal_payments', @mx_p) ON DUPLICATE KEY UPDATE svalue = GREATEST(CAST(svalue AS UNSIGNED), VALUES(svalue));
+INSERT INTO settings (skey, svalue) VALUES ('trx_backfill_sms_payments', @mx_s) ON DUPLICATE KEY UPDATE svalue = GREATEST(CAST(svalue AS UNSIGNED), VALUES(svalue));

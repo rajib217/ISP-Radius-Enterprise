@@ -166,6 +166,65 @@ def lock_people(ids):
         q("SELECT id FROM panel_admins WHERE id IN (%s) ORDER BY id FOR UPDATE" % ",".join(["%s"] * len(ids)), ids)
 
 
+# ===================================================================== TrxID registry (S5): one bKash TrxID, one booking
+TRX_NORM_RE = re.compile(r"[A-Z0-9]{6,32}")
+
+
+CLAIM_TABLE = {"collection": "collections", "topup": "topups", "portal": "portal_payments", "sms": "sms_payments"}
+
+
+class TrxRefused(Exception):
+    """The TrxID is unusable, or it was already booked by another booking. Nothing was written; the caller answers 'already booked'
+    (or 'unusable') in the way its entry point always does, and rolls back."""
+
+
+def norm_trx(raw):
+    """The one canonical form of a TrxID: stripped, upper case, 6 to 32 ASCII letters and digits. Anything else (empty, punctuation,
+    spaces inside, non-ASCII, too short or too long) is not a TrxID: returns None. The same rule is written in SQL in
+    sql/panel_schema.sql and deploy/scan-trx-backfill.sql."""
+    if raw is None or not isinstance(raw, str):
+        return None
+    t = raw.strip()
+    if not t or not t.isascii():                  # isascii first: str.upper() would turn a German sharp s into SS
+        return None
+    t = t.upper()
+    return t if TRX_NORM_RE.fullmatch(t) else None
+
+
+def claim_trx(raw, source, source_id, amount=None):
+    """Claim a TrxID for one booking, inside the booking's own transaction (commit and rollback decide together). Call it after the
+    customer row is locked and before the people (seller, collector) are touched: customer, then claim, then people (S5 plan 2.4).
+    The PRIMARY KEY of trx_claims is the uniqueness rule. INSERT ... ON DUPLICATE KEY UPDATE takes the write lock at once, so a second
+    request with the same TrxID WAITS for the first one's commit (then it is refused) or rollback (then it wins); a plain INSERT would
+    take a shared lock and three requests could deadlock. The same booking may repeat its claim. Returns the canonical TrxID.
+    Raises TrxRefused (nothing written) for an unusable TrxID or one that another booking holds."""
+    trx = norm_trx(raw)
+    if trx is None:
+        raise TrxRefused("The bKash TrxID is missing or not usable (it must be 6 to 32 letters and digits).")
+    with get_db().cursor() as cur:
+        cur.execute("INSERT INTO trx_claims (trx_norm, source, source_id, amount, actor) VALUES (%s, %s, %s, %s, %s) "
+                    "ON DUPLICATE KEY UPDATE trx_norm = trx_norm",
+                    (trx, str(source)[:16], int(source_id), amount, ((getattr(g, "me", None) or {}).get("username") or "")[:64]))
+        cur.execute("SELECT source, source_id, state FROM trx_claims WHERE trx_norm = %s FOR UPDATE", (trx,))
+        row = cur.fetchone()
+    if row["source"] == str(source)[:16] and int(row["source_id"]) == 0 and int(source_id) > 0:
+        # this transaction claimed the TrxID early (source_id 0, before the booking row existed, so the claim comes before the people
+        # locks); a claim that is not committed is invisible to others, and no commit ever leaves a 0 behind
+        with get_db().cursor() as cur:
+            cur.execute("UPDATE trx_claims SET source_id = %s, amount = %s WHERE trx_norm = %s", (int(source_id), amount, trx))
+    elif row["source"] != str(source)[:16] or int(row["source_id"]) != int(source_id):
+        raise TrxRefused("The bKash TrxID %s is already booked (%s #%d). The same payment cannot be taken twice." % (trx, row["source"], row["source_id"]))
+    if int(source_id) > 0:
+        # Second line (S5 plan 2.3): a booking that old code left, or made after the backfill had passed it, has a TrxID in a source
+        # table and NO claim. The claim above is already held, so this look cannot race another new booking. The caller's own table is
+        # skipped: its booking row exists already (it has its own UNIQUE KEY). Any error other than a missing table refuses (fail closed).
+        import mod_bkash_report
+        used = mod_bkash_report.trx_used(trx, skip=(CLAIM_TABLE.get(str(source), ""),))
+        if used:
+            raise TrxRefused("The bKash TrxID %s is already booked as %s. The same payment cannot be taken twice." % (trx, used))
+    return trx
+
+
 # ===================================================================== request keys (S4): one submitted form, one result
 OP_MAX_AGE = 12 * 3600          # a money form is valid 12 hours (as long as a sign-in)
 OP_SALT = "op-key"

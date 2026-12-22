@@ -243,7 +243,7 @@ def balance_of(table, rid):
 
 
 # ============================================================================================ TEST A: the same TrxID
-SOURCES = ("collector", "manual top-up", "bKash SMS", "portal checkout", "seller top-up checkout")
+SOURCES = ("collector", "manual top-up", "bKash SMS", "admin SMS match", "portal checkout", "seller top-up checkout")
 _trx_n = {"n": 0}
 
 
@@ -271,6 +271,13 @@ def book(source, trx):
             S.ingest("You have received payment Tk 500.00 from 01999000111. Ref %s. Fee Tk 0.00. Balance Tk 9,000.00. TrxID %s at 22/11/2026 11:07"
                      % (code, trx), "bKash", "phone")
         return bool(payments(sid)) or float(one("SELECT balance b FROM subscribers WHERE id=%s", (sid,))["b"]) > 0
+    if source == "admin SMS match":
+        sid = cust("ta")
+        run("INSERT IGNORE INTO sms_payments (trx_id, amount, status, subscriber_id, sms_text, paid_at) VALUES (%s,500,'unmatched',%s,'',NOW())", (trx, sid))
+        smsid = one("SELECT id FROM sms_payments WHERE trx_id=%s", (trx,))["id"]
+        uname = one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+        client(admin_id()).post("/settings/bkash-sms/%d/apply" % smsid, data={"_csrf": "ci", "username": uname})
+        return bool(payments(sid)) or float(one("SELECT balance b FROM subscribers WHERE id=%s", (sid,))["b"]) > 0
     if source == "portal checkout":
         sid = cust("ta")
         pid = run("INSERT INTO portal_payments (subscriber_id, amount, fee, days, token, payment_id) VALUES (%s,500,0,30,%s,%s)",
@@ -288,7 +295,7 @@ def book(source, trx):
     raise ValueError(source)
 
 
-@test("A.pairs", "A1, A1b, A2, A3 (plan test A)")
+@test("A.pairs", "A1, A1b, A2, A3 (plan test A: all six entry points against each other, both orders)")
 def t_a_pairs():
     """Every entry point against every other, in both orders: the second booking of one TrxID is always refused."""
     f, setup_bad = Failures(), []
@@ -393,6 +400,11 @@ def t_no_trxid():
             pass
     r = one("SELECT status, trx_id FROM portal_payments WHERE id=%s", (pid,))
     assert not (r["status"] == "completed" and not r["trx_id"]), "a payment with no TrxID was booked as completed"
+    assert r["status"] == "pending_reconciliation", "owner rule 2026-12-22: a payment bKash reports as paid with no TrxID must be kept as pending_reconciliation, not %r" % r["status"]
+    assert not payments(sid) and days_left(sid) < 0, "the customer was renewed without a TrxID"
+    # the customer stays expired by design now; move him out of the expired group so the next test (E11) is not disturbed by a
+    # neighbouring expired username (its gap locks on radcheck made E11 time out when this test sorted next to it)
+    run("UPDATE subscribers SET expiry_date = CURDATE() + INTERVAL 20 DAY WHERE id=%s", (sid,))
 
 
 # ============================================================================================ TEST B: concurrent collection
@@ -1738,6 +1750,734 @@ def t_s4_act_stale():
     f.expect('name="seen_expiry"' in page, "the Activation page has no seen_expiry field")
     f.expect("act-seen" in js and "expiry_iso" in js, "activation.js does not fill seen_expiry when a customer is chosen")
     f.done()
+
+
+# ============================================================================================ S5: the TrxID registry (tests first)
+# These tests describe the behaviour of docs/S5_TRXID_REGISTRY_PLAN.md and are RED on the code without the registry. The interfaces
+# they rely on, besides the six entry points that exist today, are: table trx_claims(trx_norm, source, source_id, state), the settings
+# keys trx_backfill_<table> (the highest source id the backfill has looked at), and the read-only report deploy/scan-trx-backfill.sql
+# (three SELECTs: collisions, claim owners, malformed). They have NOT yet been run against an implementation.
+CLAIM_SOURCE = {"collector": "collection", "manual top-up": "topup", "seller top-up checkout": "topup", "bKash SMS": "sms",
+                "admin SMS match": "sms", "portal checkout": "portal"}
+
+
+def claim_of(trx):
+    try:
+        return one("SELECT * FROM trx_claims WHERE trx_norm=%s", (trx,))
+    except Exception:                                   # the table does not exist yet
+        return None
+
+
+def booked_rows(trx):
+    """Every booking of this TrxID in the four source tables: [(table, id)]."""
+    out = []
+    for table, cond in (("collections", "status='posted'"), ("topups", "status='completed'"), ("portal_payments", "status='completed'"),
+                        ("sms_payments", "status IN ('renewed','balance')")):
+        out += [(table, r["id"]) for r in allq("SELECT id FROM %s WHERE trx_id=%%s AND %s" % (table, cond), (trx,))]
+    return out
+
+
+def attempt(source, trx, sid=None, owner="admin", reseller=None):
+    """One booking attempt through one entry point. A refusal is a normal answer; only an error that would reach a user is returned
+    (as text), so a test can say 'no error reached a request'. sid: an existing customer (None = a new one of `owner`)."""
+    app, core, B, S = X["app"], X["core"], X["B"], X["S"]
+    reseller = reseller or X["reseller"]
+    try:
+        if source == "collector":
+            sid = sid or cust("ta", created_by=owner)
+            pay(mk_collector(), sid, 500, uniq("tok"), method="bkash", trx_id=trx)
+        elif source == "manual top-up":
+            client(admin_id()).post("/bkash-payments/add", data={"_csrf": "ci", "user_id": str(reseller), "trx_id": trx, "amount": "500"})
+        elif source == "bKash SMS":
+            sid = sid or cust("ta", created_by=owner)
+            with app.test_request_context("/"):
+                code = core.sub_code(sid)
+                S.ingest("You have received payment Tk 500.00 from 01999000111. Ref %s. Fee Tk 0.00. Balance Tk 9,000.00. TrxID %s at 22/11/2026 11:07"
+                         % (code, trx), "bKash", "phone")
+        elif source == "admin SMS match":
+            sid = sid or cust("ta", created_by=owner)
+            run("INSERT IGNORE INTO sms_payments (trx_id, amount, status, subscriber_id, sms_text, paid_at) VALUES (%s,500,'unmatched',%s,'',NOW())", (trx, sid))
+            smsid = one("SELECT id FROM sms_payments WHERE trx_id=%s", (trx,))["id"]
+            uname = one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+            client(admin_id()).post("/settings/bkash-sms/%d/apply" % smsid, data={"_csrf": "ci", "username": uname})
+        elif source == "portal checkout":
+            sid = sid or cust("ta", created_by=owner)
+            pid = run("INSERT INTO portal_payments (subscriber_id, amount, fee, days, token, payment_id) VALUES (%s,500,0,30,%s,%s)", (sid, uniq("pt"), uniq("PAY")))
+            with app.test_request_context("/"):
+                B.settle_portal(core.q("SELECT * FROM portal_payments WHERE id=%s", (pid,), one=True), {"trxID": trx, "amount": "500.00"})
+        elif source == "seller top-up checkout":
+            tid = run("INSERT INTO topups (user_id, amount, fee, token, payment_id) VALUES (%s,500,0,%s,%s)", (reseller, uniq("tt"), uniq("PAY")))
+            with app.test_request_context("/"):
+                B.settle_topup(core.q("SELECT * FROM topups WHERE id=%s", (tid,), one=True), {"trxID": trx, "amount": "500.00"})
+        else:
+            raise ValueError(source)
+        return None
+    except Exception as e:  # noqa: BLE001
+        return "EXC %s: %s" % (type(e).__name__, str(e)[:160])
+
+
+def _make_path_test(path):
+    def t():
+        f = Failures()
+        trx = new_trx()
+        err = attempt(path, trx)
+        f.expect(err is None, "%s: an error reached the request: %s" % (path, err))
+        rows = booked_rows(trx)
+        f.expect(len(rows) == 1, "%s booked %d times (should be once): %s" % (path, len(rows), rows))
+        c = claim_of(trx)
+        f.expect(c is not None, "%s left no claim in trx_claims" % path)
+        if c and rows:
+            f.expect(c["source"] == CLAIM_SOURCE[path] and c["source_id"] == rows[0][1] and c["state"] == "booked",
+                     "%s: the claim says %s #%s %s (should be %s #%s booked)" % (path, c["source"], c["source_id"], c["state"], CLAIM_SOURCE[path], rows[0][1]))
+        for other in SOURCES:
+            if other == path:
+                continue
+            before = _money_state()
+            claim_before = claim_of(trx)
+            err = attempt(other, trx)
+            after = _money_state()
+            f.expect(err is None, "%s after %s: an error reached the request: %s" % (other, path, err))
+            f.expect(len(booked_rows(trx)) == 1, "%s booked the TrxID again after %s (%d bookings)" % (other, path, len(booked_rows(trx))))
+            f.expect(claim_of(trx) == claim_before, "%s changed the claim made by %s" % (other, path))
+            # a refusal writes nothing at all: the only change allowed is the customer row each attempt creates for itself
+            moved = [i for i, (b, a) in enumerate(zip(before, after)) if b != a and i != 3]       # column 3 = top-up rows: the attempt makes its own pending one
+            f.expect(not moved, "%s after %s wrote money records (columns %s)" % (other, path, moved))
+        f.done()
+    return t
+
+
+for _p in SOURCES:
+    test("S5.path_" + _p.replace(" ", "_").replace("-", "_"), "A1, A1b, A2 (entry point '%s': claim written, every other entry point refused, nothing written)" % _p)(_make_path_test(_p))
+
+
+@test("S5.concurrent_pairs", "A2 (the same TrxID through two entry points at the same moment, both orders, repeated: exactly one booking, no error)")
+def t_s5_concurrent():
+    f = Failures()
+    pairs = [("collector", "bKash SMS"), ("collector", "portal checkout"), ("bKash SMS", "portal checkout"), ("manual top-up", "seller top-up checkout"),
+             ("collector", "manual top-up"), ("admin SMS match", "collector"), ("admin SMS match", "bKash SMS"), ("portal checkout", "seller top-up checkout")]
+    for a, b in pairs:
+        for rep in range(3):
+            trx = new_trx()
+            order = (a, b) if rep % 2 == 0 else (b, a)
+            res = together([lambda s=order[0]: attempt(s, trx), lambda s=order[1]: attempt(s, trx)])
+            n = len(booked_rows(trx))
+            f.expect(n == 1, "%s + %s (run %d): booked %d times" % (a, b, rep, n))
+            f.expect(not any(r for r in res), "%s + %s (run %d): an error reached a request: %s" % (a, b, rep, res))
+            c = claim_of(trx)
+            f.expect(c is not None and c["trx_norm"] == trx, "%s + %s (run %d): no claim" % (a, b, rep))
+    f.done()
+
+
+@test("S5.three_at_once_first_fails", "A2 / plan test E (three requests, one TrxID; the collector books, waits, then fails: exactly one of the others wins, and the failed one leaves no booking and no claim)")
+def t_s5_three():
+    C = X["C"]
+    f = Failures()
+    for rep in range(3):
+        trx = new_trx()
+        keep = C.post
+
+        def failing_post(*a, **k):
+            keep(*a, **k)                                      # the collection and (with the registry) its claim are written ...
+            time.sleep(0.6)                                    # ... the SMS and the portal answer arrive and have to wait for the TrxID ...
+            raise RuntimeError("forced failure after the booking steps")     # ... and then the collector fails: everything it wrote is rolled back
+        C.post = failing_post
+        try:
+            res = together([lambda: attempt("collector", trx), lambda: (time.sleep(0.2), attempt("bKash SMS", trx))[1],
+                            lambda: (time.sleep(0.2), attempt("portal checkout", trx))[1]])
+        finally:
+            C.post = keep
+        rows = booked_rows(trx)
+        c = claim_of(trx)
+        f.expect(len(rows) == 1 and rows[0][0] != "collections", "run %d: bookings %s, answers %s (exactly one booking, and not the failed collector's)" % (rep, rows, res))
+        f.expect(c is not None and len(rows) == 1 and c["source_id"] == rows[0][1] and c["source"] != "collection",
+                 "run %d: the claim %s does not belong to the booking that won %s" % (rep, c and (c["source"], c["source_id"]), rows))
+        f.expect(res[1] is None and res[2] is None or len(rows) == 1, "run %d: an error reached the SMS or the portal request: %s" % (rep, res))
+    f.done()
+
+
+@test("S5.refusal_leaves_nothing", "A1 (a refused attempt writes no payment, ledger, receipt, request key or claim)")
+def t_s5_refusal():
+    f = Failures()
+    trx = new_trx()
+    attempt("collector", trx)
+    f.expect(claim_of(trx) is not None, "the booked TrxID has no claim")
+    for other in ("portal checkout", "bKash SMS", "manual top-up", "seller top-up checkout", "admin SMS match"):
+        keys = one("SELECT COUNT(*) c FROM op_requests")["c"]
+        try:
+            claims = one("SELECT COUNT(*) c FROM trx_claims")["c"]
+        except Exception:
+            claims = None
+        before_pay, before_led = one("SELECT COUNT(*) c FROM payments")["c"], one("SELECT COUNT(*) c FROM user_ledger")["c"] + one("SELECT COUNT(*) c FROM sub_ledger")["c"]
+        attempt(other, trx)
+        f.expect(len(booked_rows(trx)) == 1, "%s booked again" % other)
+        f.expect(one("SELECT COUNT(*) c FROM payments")["c"] == before_pay, "%s wrote a payment" % other)
+        f.expect(one("SELECT COUNT(*) c FROM user_ledger")["c"] + one("SELECT COUNT(*) c FROM sub_ledger")["c"] == before_led, "%s wrote a ledger line" % other)
+        f.expect(claims is not None and one("SELECT COUNT(*) c FROM trx_claims")["c"] == claims, "%s left a claim behind (or there is no claim table)" % other)
+        f.expect(one("SELECT COUNT(*) c FROM op_requests")["c"] == keys, "%s left a request key behind" % other)
+    f.done()
+
+
+@test("S5.normalised", "U-02 (one canonical form: case, spaces and a trailing newline are the same TrxID; anything else is refused; already true today for the manual entry points and must stay true)", kind="control")
+def t_s5_norm():
+    f = Failures()
+    trx = new_trx()
+    attempt("collector", trx.lower())
+    f.expect(len(booked_rows(trx)) == 1, "the lower-case TrxID was not booked as %s" % trx)
+    for variant in (" %s " % trx.lower(), trx.lower() + "\n", "\t" + trx):
+        before = len(booked_rows(trx))
+        for src in ("manual top-up",):
+            attempt(src, variant)
+        f.expect(len(booked_rows(trx)) == before and len(booked_rows(trx.strip().upper())) == 1, "the variant %r booked the TrxID again" % variant)
+    for bad in ("AB-12345678", "AB 12345678", "A" * 33, "ÄÖÜ12345"):
+        n = one("SELECT COUNT(*) c FROM topups WHERE status='completed'")["c"]
+        attempt("manual top-up", bad)
+        f.expect(one("SELECT COUNT(*) c FROM topups WHERE status='completed'")["c"] == n, "the unusable TrxID %r was booked by the manual recharge" % bad)
+    f.done()
+
+
+@test("S5.gateway_bad_trxid", "E16 / owner rule 2026-12-22 (the gateway says paid but the TrxID is missing or unusable: the payment is kept as 'pending_reconciliation' with the gateway's original answer; no renewal, no balance, no claim; it cannot be booked again without a check)")
+def t_s5_gateway():
+    import json
+    app, core, B = X["app"], X["core"], X["B"]
+    f = Failures()
+    for bad in ("", "   ", "AB-12345678", "A" * 33, None):
+        sid = cust("gw")
+        sbal = float(one("SELECT balance b FROM subscribers WHERE id=%s", (sid,))["b"])
+        rbal = balance_of("panel_admins", X["reseller"])
+        pid = run("INSERT INTO portal_payments (subscriber_id, amount, fee, days, token, payment_id) VALUES (%s,500,0,30,%s,%s)", (sid, uniq("pt"), uniq("PAY")))
+        tid = run("INSERT INTO topups (user_id, amount, fee, token, payment_id) VALUES (%s,500,0,%s,%s)", (X["reseller"], uniq("tt"), uniq("PAY")))
+        data = {"amount": "500.00", "transactionStatus": "Completed", "paymentID": "ORIG-%d" % pid} if bad is None else \
+               {"trxID": bad, "amount": "500.00", "transactionStatus": "Completed", "paymentID": "ORIG-%d" % pid}
+        claims0 = one("SELECT COUNT(*) c FROM trx_claims")["c"]
+        with app.test_request_context("/"):
+            B.settle_portal(core.q("SELECT * FROM portal_payments WHERE id=%s", (pid,), one=True), data)
+            B.settle_topup(core.q("SELECT * FROM topups WHERE id=%s", (tid,), one=True), data)
+        label = "answer %r" % (bad,)
+        pr, tr = one("SELECT status FROM portal_payments WHERE id=%s", (pid,)), one("SELECT status FROM topups WHERE id=%s", (tid,))
+        f.expect(pr["status"] == "pending_reconciliation" and tr["status"] == "pending_reconciliation",
+                 "%s: portal row is %r and top-up row is %r (both must be pending_reconciliation: neither booked nor failed)" % (label, pr["status"], tr["status"]))
+        f.expect(not payments(sid) and abs(float(one("SELECT balance b FROM subscribers WHERE id=%s", (sid,))["b"]) - sbal) < 0.001, "%s: the customer was renewed or credited" % label)
+        f.expect(abs(balance_of("panel_admins", X["reseller"]) - rbal) < 0.001, "%s: the reseller's balance changed" % label)
+        f.expect(one("SELECT COUNT(*) c FROM trx_claims")["c"] == claims0, "%s: a claim was made" % label)
+        for flow, rid in (("portal", pid), ("topup", tid)):
+            logs = allq("SELECT response FROM gateway_logs WHERE flow=%s AND ref_id=%s", (flow, rid))
+            f.expect(any("ORIG-%d" % pid in (r["response"] or "") and "500.00" in (r["response"] or "") for r in logs),
+                     "%s: the gateway's original answer for the %s row was not kept in gateway_logs" % (label, flow))
+        # the same row, answered again later with a perfectly good TrxID: still not booked by itself
+        good = new_trx()
+        with app.test_request_context("/"):
+            B.settle_portal(core.q("SELECT * FROM portal_payments WHERE id=%s", (pid,), one=True), dict(data, trxID=good))
+            B.settle_topup(core.q("SELECT * FROM topups WHERE id=%s", (tid,), one=True), dict(data, trxID=good))
+        f.expect(not payments(sid) and not booked_rows(good), "%s: a later answer with a good TrxID booked the payment without anyone checking it" % label)
+        f.expect(one("SELECT status FROM portal_payments WHERE id=%s", (pid,))["status"] == "pending_reconciliation", "%s: the row left pending_reconciliation by itself" % label)
+    f.done()
+
+
+@test("S5.sms_states_hold_no_claim", "A4 (an SMS row that is ignored, unmatched or still working booked no money: it blocks nobody and holds no claim)")
+def t_s5_sms_states():
+    f = Failures()
+    rows = {}
+    for state in ("ignored", "unmatched", "working"):
+        trx = new_trx()
+        rows[state] = trx
+        run("INSERT INTO sms_payments (trx_id, amount, status, sms_text, paid_at) VALUES (%s,500,%s,'',NOW())", (trx, state))
+        f.expect(claim_of(trx) is None, "an SMS row in state %s already holds a claim" % state)
+    for state, trx in rows.items():
+        sid = cust("ss")
+        pay(mk_collector(), sid, 500, uniq("sst"), method="bkash", trx_id=trx)
+        f.expect(len(posted(sid)) == 1, "a collector could not book the TrxID of an SMS that was %s" % state)
+    # the same SMS arriving twice is booked once, and an administrator can still book an unmatched one
+    trx = new_trx()
+    attempt("bKash SMS", trx)
+    attempt("bKash SMS", trx)
+    f.expect(len(booked_rows(trx)) == 1, "the same SMS twice booked %d times" % len(booked_rows(trx)))
+    trx2 = new_trx()
+    run("INSERT INTO sms_payments (trx_id, amount, status, sms_text, paid_at) VALUES (%s,500,'unmatched','',NOW())", (trx2,))
+    attempt("admin SMS match", trx2)
+    f.expect(len(booked_rows(trx2)) == 1, "an administrator could not book an unmatched SMS")
+    f.done()
+
+
+def plant(table, trx, state="booked", created="2026-01-01 10:00:00", uname=None):
+    """A historic row as old code left it: booked (or not) with a TrxID and NO claim. Returns the new row id."""
+    sid = cust("hist")
+    if table == "collections":
+        return run("INSERT INTO collections (receipt_no, subscriber_id, username, collector_id, amount, method, trx_id, status, created_at) "
+                   "VALUES (%s,%s,'x',%s,500,'bkash',%s,%s,%s)", (uniq("CR-H"), sid, admin_id(), trx, "posted" if state == "booked" else "void", created))
+    if table == "topups":
+        return run("INSERT INTO topups (user_id, amount, fee, token, payment_id, trx_id, status, created_at) VALUES (%s,500,0,%s,%s,%s,%s,%s)",
+                   (X["reseller"], uniq("tt"), uniq("PAY"), trx, "completed" if state == "booked" else "pending", created))
+    if table == "portal_payments":
+        return run("INSERT INTO portal_payments (subscriber_id, amount, fee, days, token, payment_id, trx_id, status, created_at) VALUES (%s,500,0,30,%s,%s,%s,%s,%s)",
+                   (sid, uniq("pt"), uniq("PAY"), trx, "completed" if state == "booked" else "pending", created))
+    if table == "sms_payments":
+        return run("INSERT INTO sms_payments (trx_id, amount, status, sms_text, paid_at, subscriber_id, created_at) VALUES (%s,500,%s,'',NOW(),%s,%s)",
+                   (trx, "renewed" if state == "booked" else "ignored", sid, created))
+    raise ValueError(table)
+
+
+def apply_schema_file():
+    """Apply sql/panel_schema.sql to the disposable database the way install, update and restore do."""
+    load = _cmd("RACE_LOAD_CMD")
+    with open(os.path.join(ROOT, "sql", "panel_schema.sql"), "rb") as fh:
+        r = subprocess.run(load, input=fh.read(), stderr=subprocess.PIPE, timeout=300)
+    if r.returncode != 0:
+        raise NotRun("the schema could not be applied: %s" % r.stderr.decode("utf-8", "replace")[:200])
+
+
+LEGACY = ("collections", "topups", "portal_payments", "sms_payments")
+
+
+def _legacy_checksum():
+    out = []
+    for t in LEGACY + ("payments", "sub_ledger", "user_ledger"):
+        out.append(one("SELECT COUNT(*) c, COALESCE(SUM(CRC32(CONCAT_WS('|', id)) ), 0) h FROM %s" % t))
+    for t, col in (("collections", "status"), ("topups", "status"), ("portal_payments", "status"), ("sms_payments", "status")):
+        out.append(allq("SELECT %s, trx_id FROM %s ORDER BY id" % (col, t)))
+    return str(out)
+
+
+def _scan_statements():
+    path = os.path.join(ROOT, "deploy", "scan-trx-backfill.sql")
+    if not os.path.isfile(path):
+        raise AssertionError("deploy/scan-trx-backfill.sql (the collision, claim-owner and malformed-TrxID report) does not exist")
+    text = open(path, encoding="utf-8").read()
+    code = re.sub(r"--[^\n]*", "", text)
+    stmts = [x.strip() for x in code.split(";") if x.strip()]
+    words = set(re.findall(r"[A-Za-z_]+", code.upper()))
+    bad = words & {"INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE", "TRUNCATE", "REPLACE", "GRANT", "CALL"}
+    assert not bad and len(stmts) == 3 and all(x.upper().startswith(("SELECT", "(SELECT")) for x in stmts), \
+        "the report must be three read-only SELECTs (collisions; claim owners; malformed or empty TrxIDs); found %d statements, write words %s" % (len(stmts), sorted(bad))
+    return stmts
+
+
+@test("S5.backfill_collisions", "A1 / plan 2.5 (a TrxID booked twice in the past: the oldest booking owns the claim, nothing is changed, and the others are REPORTED, never dropped silently)", order=120, kind="control")
+def t_s5_backfill():
+    f = Failures()
+    dup, solo, odd = "HIST%06d" % int(time.time() % 1000000), "SOLO%06d" % int(time.time() % 1000000), "ODD-%d" % int(time.time() % 100000)
+    ids = {}
+    ids["collections"] = plant("collections", dup, created="2026-01-01 10:00:00")          # the oldest: owns the claim
+    ids["topups"] = plant("topups", dup, created="2026-01-02 10:00:00")
+    ids["portal_payments"] = plant("portal_payments", dup, created="2026-01-03 10:00:00")
+    ids["sms_payments"] = plant("sms_payments", dup, created="2026-01-04 10:00:00")
+    plant("topups", solo, created="2026-02-01 10:00:00")
+    pend, igno = "PEND%06d" % int(time.time() % 1000000), "IGNO%06d" % int(time.time() % 1000000)
+    plant("portal_payments", pend, state="not booked")                                          # pending: never claimed
+    plant("sms_payments", igno, state="not booked")                                             # ignored: never claimed
+    voided = "VOID%06d" % int(time.time() % 1000000)
+    plant("collections", voided, state="void")                                          # a voided receipt: not claimed
+    plant("topups", odd, created="2026-02-02 10:00:00")                                  # malformed: reported
+    before = _legacy_checksum()
+    for _ in range(3):
+        apply_schema_file()                                                              # idempotent: three times
+    f.expect(before == _legacy_checksum(), "the backfill changed or deleted a historic financial record")
+    c = claim_of(dup)
+    f.expect(c is not None and c["source"] == "collection" and c["source_id"] == ids["collections"], "the oldest booking does not own the claim: %r" % (c,))
+    f.expect(claim_of(solo) is not None, "a TrxID booked once has no claim")
+    f.expect(claim_of(odd) is None, "a malformed TrxID got a claim")
+    f.expect(claim_of(voided) is None and claim_of(pend) is None and claim_of(igno) is None, "a voided, pending or ignored row got a claim")
+    stmts = _scan_statements()
+    collisions, owners, malformed = (allq(x) for x in stmts)
+    hit = [r for r in collisions if dup in [str(v) for v in r.values()]]
+    f.expect(len(hit) == 1, "the collision report does not list %s exactly once (%d rows)" % (dup, len(hit)))
+    if hit:
+        txt = " ".join(str(v) for v in hit[0].values())
+        f.expect(all(t in txt for t in LEGACY), "the collision report does not name all four tables: %s" % txt)
+    f.expect(any(dup in [str(v) for v in r.values()] for r in owners), "the claim-owner list does not show the owner of %s" % dup)
+    f.expect(any(odd in [str(v) for v in r.values()] for r in malformed), "the malformed list does not show %s" % odd)
+    # nothing is dropped silently: every valid booked TrxID is a claim owner or is named in the collision report
+    valid = []
+    for tbl, cond in (("topups", "status='completed'"), ("collections", "status='posted'"), ("portal_payments", "status='completed'"), ("sms_payments", "status IN ('renewed','balance')")):
+        valid += allq("SELECT trx_id FROM %s WHERE %s AND trx_id REGEXP '^[A-Za-z0-9]{6,32}$'" % (tbl, cond))
+    missing = [r["trx_id"] for r in valid if claim_of(r["trx_id"].upper()) is None]
+    f.expect(not missing, "booked TrxIDs without a claim and without a report line: %s" % missing[:5])
+    f.done()
+
+
+@test("S5.backfill_incremental", "plan 2.5 (the backfill looks only at rows added since its last run; a restore or a missing table rebuilds from scratch)", order=121, kind="control")
+def t_s5_incremental():
+    f = Failures()
+    t1 = "INC1%06d" % int(time.time() % 1000000)
+    apply_schema_file()
+    if claim_of("NONE") is None and not one("SELECT COUNT(*) c FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='trx_claims'")["c"]:
+        raise AssertionError("there is no trx_claims table after the schema was applied")
+    mark_row = one("SELECT svalue v FROM settings WHERE skey='trx_backfill_topups'")
+    mx = one("SELECT COALESCE(MAX(id),0) m FROM topups")["m"]
+    f.expect(mark_row is not None and int(mark_row["v"]) == int(mx), "the backfill did not record how far it has looked (settings trx_backfill_topups = %r, highest id %s)" % (mark_row, mx))
+    # an old row that already has a claim: the claim is removed by hand; a re-run must NOT bring it back (the old rows are not scanned again)
+    old = plant("topups", t1, created="2026-03-01 10:00:00")
+    apply_schema_file()
+    f.expect(claim_of(t1) is not None, "a row added since the last run was not claimed")
+    run("DELETE FROM trx_claims WHERE trx_norm=%s", (t1,))
+    apply_schema_file()
+    f.expect(claim_of(t1) is None, "an old row was scanned again by the backfill (the full scan ran again)")
+    # a row added after that is picked up
+    t2 = "INC2%06d" % int(time.time() % 1000000)
+    plant("topups", t2, created="2026-03-02 10:00:00")
+    apply_schema_file()
+    f.expect(claim_of(t2) is not None, "the next new row was not claimed")
+    # no claims table and no marks (a database from before the registry, or a damaged one): everything is rebuilt
+    run("DROP TABLE trx_claims")
+    run("DELETE FROM settings WHERE skey LIKE 'trx_backfill_%%'")
+    apply_schema_file()
+    f.expect(claim_of(t1) is not None and claim_of(t2) is not None, "a missing registry was not rebuilt from the four tables")
+    f.done()
+
+
+@test("S5.restore_rebuilds", "plan 2.5 / E25 (after a restore of an older backup the registry matches the restored tables: no claim for a lost booking, a claim for every surviving one)", order=122)
+def t_s5_restore():
+    f = Failures()
+    kept = new_trx()
+    attempt("collector", kept)
+    name = _raw_dump_gz("manual")
+    lost = new_trx()
+    attempt("collector", lost)
+    f.expect(claim_of(lost) is not None, "setup: the booking made after the backup has no claim")
+    _job_restore(name)
+    f.expect(claim_of(lost) is None, "the registry still holds a claim for a booking the restore removed")
+    f.expect(claim_of(kept) is not None, "the registry lost the claim of a booking that survived the restore")
+    err = attempt("collector", lost)
+    f.expect(err is None and len(booked_rows(lost)) == 1, "the TrxID of the lost booking cannot be booked again after the restore")
+    f.done()
+
+
+@test("S5.lock_order_all_paths", "B6 (every pair of the six entry points, on the SAME customer and the same reseller, the same TrxID and different TrxIDs: no deadlock reaches a request, never two bookings of one TrxID, ledgers consistent)", order=123)
+def t_s5_lock_order():
+    f = Failures()
+    runs = 0
+    for i, a in enumerate(SOURCES):
+        for b in SOURCES[i:]:
+            for same_trx in (True, False):
+                rid, rname = mk_reseller(100000)
+                sid = cust("lo", created_by=rname)
+                ta, tb = new_trx(), None
+                tb = ta if same_trx else new_trx()
+                res = together([lambda: attempt(a, ta, sid=sid, owner=rname, reseller=rid), lambda: attempt(b, tb, sid=sid, owner=rname, reseller=rid)])
+                runs += 1
+                label = "%s + %s (%s TrxID)" % (a, b, "same" if same_trx else "different")
+                f.expect(not any(res), "%s: an error reached a request: %s" % (label, res))
+                if same_trx:
+                    f.expect(len(booked_rows(ta)) <= 1, "%s: the TrxID was booked %d times" % (label, len(booked_rows(ta))))
+                f.expect(_ledger_ok("user_ledger", "user_id", rid) and _ledger_ok("sub_ledger", "subscriber_id", sid), "%s: a ledger chain is not consistent" % label)
+    assert runs >= 40
+    f.done()
+
+
+@test("S5.legacy_rows_block", "plan 2.3 step 4 (a booking left by old code, with a TrxID and no claim, still blocks every entry point)")
+def t_s5_legacy():
+    f = Failures()
+    for table in LEGACY:
+        trx = new_trx()
+        plant(table, trx)
+        for src in SOURCES:
+            before = len(booked_rows(trx))
+            err = attempt(src, trx)
+            f.expect(err is None, "%s against an old %s row: an error reached the request: %s" % (src, table, err))
+            f.expect(len(booked_rows(trx)) == before, "%s booked a TrxID that an old %s row already holds" % (src, table))
+    f.done()
+
+
+# ---- S5 step 2: the claim primitive (core.norm_trx, core.claim_trx) and the table. The six entry points are NOT wired yet.
+def _claim(trx, source, sid, commit=True):
+    """claim_trx inside its own request context (= its own transaction). Returns 'ok' or the refusal text."""
+    core = X["core"]
+    with X["app"].test_request_context("/"):
+        try:
+            core.claim_trx(trx, source, sid, 500)
+            if commit:
+                core.commit()
+            return "ok"
+        except core.TrxRefused as e:
+            core.get_db().rollback()
+            return "refused: %s" % e
+
+
+@test("S5.norm_trx", "U-02 (one canonical form, one rule: strip, upper-case, 6-32 ASCII letters and digits; anything else is not a TrxID)", kind="control")
+def t_s5_norm_fn():
+    core = X["core"]
+    f = Failures()
+    for raw, want in (("abc12345", "ABC12345"), ("  AbC12345\n", "ABC12345"), ("\tTX9988776655", "TX9988776655"), ("A" * 32, "A" * 32), ("123456", "123456")):
+        f.expect(core.norm_trx(raw) == want, "norm_trx(%r) = %r (should be %r)" % (raw, core.norm_trx(raw), want))
+    for bad in ("", "   ", None, "AB123", "A" * 33, "AB-12345678", "AB 12345678", "AB_12345678", "straße12", "١٢٣٤٥٦٧٨", "ÄÖÜ12345", 12345):
+        f.expect(core.norm_trx(bad) is None, "norm_trx(%r) = %r (should be None)" % (bad, core.norm_trx(bad)))
+    f.done()
+
+
+@test("S5.claim_basics", "A1 (a claim is written once; the same booking may repeat it; another booking, any spelling of the same TrxID, or an unusable TrxID is refused)", kind="control")
+def t_s5_claim_basics():
+    f = Failures()
+    trx = new_trx()
+    f.expect(_claim(trx, "collection", 11) == "ok", "the first claim was refused")
+    f.expect(_claim(trx, "collection", 11) == "ok", "the same booking repeating its claim was refused")
+    r = _claim(trx, "portal", 12)
+    f.expect(r.startswith("refused"), "another booking claimed a TrxID that is taken: %s" % r)
+    f.expect(_claim(" " + trx.lower() + "\n", "topup", 13).startswith("refused"), "another spelling of the same TrxID was accepted")
+    f.expect(_claim("AB-123456789", "sms", 14).startswith("refused") and _claim("", "sms", 15).startswith("refused"), "an unusable TrxID was accepted")
+    rows = allq("SELECT source, source_id, state FROM trx_claims WHERE trx_norm=%s", (trx,))
+    f.expect(len(rows) == 1 and rows[0]["source"] == "collection" and rows[0]["source_id"] == 11 and rows[0]["state"] == "booked", "the table holds %s" % rows)
+    f.expect(one("SELECT COUNT(*) c FROM trx_claims WHERE trx_norm LIKE 'TX%%' AND trx_norm NOT REGEXP '^[A-Z0-9]{6,32}$'")["c"] == 0, "the table holds a TrxID that is not in canonical form")
+    f.done()
+
+
+@test("S5.claim_database_unique", "A1 (the database itself refuses two rows for one TrxID, whatever the code does)", kind="control")
+def t_s5_claim_unique():
+    import pymysql
+    trx = new_trx()
+    run("INSERT INTO trx_claims (trx_norm, source, source_id) VALUES (%s,'collection',1)", (trx,))
+    try:
+        run("INSERT INTO trx_claims (trx_norm, source, source_id) VALUES (%s,'portal',2)", (trx,))
+    except pymysql.err.IntegrityError:
+        return
+    raise AssertionError("the database accepted a second row for one TrxID")
+
+
+@test("S5.claim_atomic_concurrent", "A2 (eight requests claim one TrxID at the same moment, each holding its transaction open: exactly one wins, the others wait and are refused; repeated)", kind="control")
+def t_s5_claim_race():
+    core = X["core"]
+    f = Failures()
+    for rep in range(4):
+        trx = new_trx()
+
+        def one_claim(i):
+            with X["app"].test_request_context("/"):
+                try:
+                    core.claim_trx(trx, "collection", 1000 + i, 500)
+                    time.sleep(0.3)                          # still inside the transaction: the others must wait for the commit
+                    core.commit()
+                    return "ok"
+                except core.TrxRefused:
+                    core.get_db().rollback()
+                    return "refused"
+                except Exception as e:  # noqa: BLE001
+                    return "EXC %s: %s" % (type(e).__name__, str(e)[:100])
+        res = together([lambda i=i: one_claim(i) for i in range(8)])
+        f.expect(res.count("ok") == 1 and res.count("refused") == 7, "run %d: answers %s (one ok and seven refused)" % (rep, res))
+        f.expect(one("SELECT COUNT(*) c FROM trx_claims WHERE trx_norm=%s", (trx,))["c"] == 1, "run %d: the table does not hold exactly one claim" % rep)
+    f.done()
+
+
+@test("S5.claim_rollback_releases", "plan test E (a claim lives and dies with its transaction: a rolled-back claim leaves nothing, and the request that was waiting for it wins)", kind="control")
+def t_s5_claim_rollback():
+    core = X["core"]
+    f = Failures()
+    trx = new_trx()
+
+    def failing():
+        with X["app"].test_request_context("/"):
+            core.claim_trx(trx, "collection", 21, 500)
+            time.sleep(0.5)
+            core.get_db().rollback()                          # the booking failed after the claim
+            return "rolled back"
+
+    def waiting():
+        time.sleep(0.15)
+        return _claim(trx, "sms", 22)
+    res = together([failing, waiting])
+    f.expect(res == ["rolled back", "ok"], "answers %s (the waiting request must win after the first one rolled back)" % res)
+    rows = allq("SELECT source, source_id FROM trx_claims WHERE trx_norm=%s", (trx,))
+    f.expect(rows == [{"source": "sms", "source_id": 22}], "the table holds %s" % rows)
+    t2 = new_trx()
+    _claim(t2, "collection", 31, commit=False)                # a claim that is never committed
+    f.expect(claim_of(t2) is None, "an uncommitted claim is visible to other requests")
+    f.done()
+
+
+# ---- S5 step 3: pending_reconciliation and the Administrator's reconcile route
+def held(flow, bad="", amount=500):
+    """A gateway payment that bKash says is paid, with a TrxID that is missing or unusable: returns (row id, subscriber id, payment id)."""
+    import json
+    app, core, B = X["app"], X["core"], X["B"]
+    pay_id = uniq("PAYID")
+    if flow == "portal":
+        sid = cust("rc")
+        rid = run("INSERT INTO portal_payments (subscriber_id, amount, fee, days, token, payment_id) VALUES (%s,%s,0,30,%s,%s)", (sid, amount, uniq("pt"), pay_id))
+    else:
+        sid = None
+        rid = run("INSERT INTO topups (user_id, amount, fee, token, payment_id) VALUES (%s,%s,0,%s,%s)", (X["reseller"], amount, uniq("tt"), pay_id))
+    data = {"amount": "%.2f" % amount, "transactionStatus": "Completed", "statusCode": "0000", "paymentID": pay_id, "trxID": bad}
+    with app.test_request_context("/"):
+        t = core.q("SELECT * FROM %s WHERE id=%%s" % ("portal_payments" if flow == "portal" else "topups"), (rid,), one=True)
+        (B.settle_portal if flow == "portal" else B.settle_topup)(t, data)
+    return rid, sid, pay_id
+
+
+def _tbl(flow):
+    return "portal_payments" if flow == "portal" else "topups"
+
+
+def _reconcile(uid, flow, rid, trx):
+    return client(uid).post("/settings/gateway/reconcile/%s/%d" % (flow, rid), data={"_csrf": "ci", "trx_id": trx}).status_code
+
+
+def _state(flow, rid):
+    return one("SELECT status, trx_id, gateway_response, message FROM %s WHERE id=%%s" % _tbl(flow), (rid,))
+
+
+@test("S5.reconcile_books_once", "owner rule 2026-12-22 (the Administrator checks a held payment and books it: the claim is taken, the customer is renewed or the seller credited, once; a second try books nothing)")
+def t_s5_reconcile_ok():
+    f = Failures()
+    for flow in ("portal", "topup"):
+        rid, sid, pay_id = held(flow)
+        f.expect(_state(flow, rid)["status"] == "pending_reconciliation", "%s: the payment was not held" % flow)
+        trx = new_trx()
+        rbal = balance_of("panel_admins", X["reseller"])
+        code = _reconcile(admin_id(), flow, rid, " " + trx.lower() + " ")
+        st = _state(flow, rid)
+        f.expect(code in (302, 303) and st["status"] == "completed" and st["trx_id"] == trx, "%s: HTTP %s, row is %s" % (flow, code, st))
+        c = claim_of(trx)
+        f.expect(c is not None and c["source"] == flow and c["source_id"] == rid, "%s: claim is %s" % (flow, c))
+        if flow == "portal":
+            f.expect(len(payments(sid)) == 1 and days_left(sid) >= 27, "portal: the customer was not renewed exactly once (%d payments)" % len(payments(sid)))
+        else:
+            f.expect(abs(balance_of("panel_admins", X["reseller"]) - rbal - 500) < 0.01, "topup: the seller's balance did not rise by 500")
+        who = one("SELECT reconciled_by b FROM %s WHERE id=%%s" % _tbl(flow), (rid,))["b"]
+        f.expect(bool(who), "%s: nobody is recorded as having reconciled it" % flow)
+        again = new_trx()
+        _reconcile(admin_id(), flow, rid, again)
+        f.expect(claim_of(again) is None and (flow != "portal" or len(payments(sid)) == 1)
+                 and abs(balance_of("panel_admins", X["reseller"]) - rbal - (500 if flow == "topup" else 0)) < 0.01,
+                 "%s: a second reconcile booked again" % flow)
+    f.done()
+
+
+@test("S5.reconcile_failures_change_nothing", "owner rule 2026-12-22 (a reconcile that fails leaves the held payment exactly as it was: wrong payment ID, wrong amount, not Completed, unusable TrxID, TrxID already booked, answer not stored)")
+def t_s5_reconcile_fail():
+    import json
+    f = Failures()
+    for flow in ("portal", "topup"):
+        rid, sid, pay_id = held(flow)
+        base = _state(flow, rid)
+        rbal = balance_of("panel_admins", X["reseller"])
+        cases = []
+        for label, patch in (("another payment ID", {"paymentID": "OTHER"}), ("another amount", {"amount": "499.00"}),
+                             ("not Completed", {"transactionStatus": "Initiated"})):
+            st = json.loads(base["gateway_response"]); st.update(patch)
+            run("UPDATE %s SET gateway_response=%%s WHERE id=%%s" % _tbl(flow), (json.dumps(st), rid))
+            cases.append((label, new_trx(), json.dumps(st)))
+        run("UPDATE %s SET gateway_response=NULL WHERE id=%%s" % _tbl(flow), (rid,))
+        cases.append(("no stored answer", new_trx(), None))
+        run("UPDATE %s SET gateway_response=%%s WHERE id=%%s" % _tbl(flow), (base["gateway_response"], rid))
+        taken = new_trx()
+        run("INSERT INTO trx_claims (trx_norm, source, source_id) VALUES (%s,'collection',999999)", (taken,))
+        cases += [("unusable TrxID", "AB-12", base["gateway_response"]), ("empty TrxID", "  ", base["gateway_response"]), ("TrxID already booked", taken, base["gateway_response"])]
+        for label, trx, resp in cases:
+            run("UPDATE %s SET gateway_response=%%s WHERE id=%%s" % _tbl(flow), (resp, rid))
+            before = _state(flow, rid)
+            _reconcile(admin_id(), flow, rid, trx)
+            after = _state(flow, rid)
+            f.expect(after == before and after["status"] == "pending_reconciliation", "%s, %s: the held payment changed: %s -> %s" % (flow, label, before["status"], after["status"]))
+            f.expect(claim_of(trx) is None or label == "TrxID already booked", "%s, %s: a claim was made" % (flow, label))
+            f.expect((flow != "portal" or not payments(sid)) and abs(balance_of("panel_admins", X["reseller"]) - rbal) < 0.01, "%s, %s: money moved" % (flow, label))
+    f.done()
+
+
+@test("S5.reconcile_admin_only", "owner rule 2026-12-22 (only the Administrator can reconcile: every other role and a signed-out request is refused and nothing changes; the Administrator can)")
+def t_s5_reconcile_auth():
+    f = Failures()
+    rid_, rname = mk_reseller(5000)
+    col = run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, created_by) VALUES (%s,%s,'x','collector',%s,'admin')", (uniq("co"), "co", admin_id()))
+    ret = run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, balance, created_by) VALUES (%s,%s,'x','retailer',%s,3000,%s)", (uniq("rt"), "rt", rid_, rname))
+    actors = [("reseller", rid_), ("collector", col), ("retailer", ret)]
+    with X["app"].test_request_context("/"):
+        known = [r[0] for r in X["core"].role_list()]
+    for role in [r for r in known if r not in ("admin", "reseller", "subreseller", "retailer", "collector")][:6]:
+        actors.append(("role " + role, run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, created_by) VALUES (%s,%s,'x',%s,%s,'admin')", (uniq("ro"), role, role, admin_id()))))
+    for flow in ("portal", "topup"):
+        rid, sid, _ = held(flow)
+        before = _state(flow, rid)
+        for label, uid in actors:
+            trx = new_trx()
+            code = _reconcile(uid, flow, rid, trx)
+            f.expect(code == 403, "%s on %s: HTTP %s (should be 403)" % (label, flow, code))
+            f.expect(_state(flow, rid) == before and claim_of(trx) is None, "%s on %s: something changed" % (label, flow))
+        anon = X["app"].test_client().post("/settings/gateway/reconcile/%s/%d" % (flow, rid), data={"trx_id": new_trx()})
+        f.expect(anon.status_code in (302, 400, 401, 403) and _state(flow, rid) == before, "signed out on %s: HTTP %s" % (flow, anon.status_code))
+        f.expect(_reconcile(admin_id(), flow, rid, new_trx()) in (302, 303) and _state(flow, rid)["status"] == "completed", "the Administrator could not reconcile %s" % flow)
+    f.done()
+
+
+@test("S5.reconcile_same_trx_twice", "owner rule 2026-12-22 (two held payments, one TrxID, reconciled at the same moment: exactly one is booked, the other keeps waiting)")
+def t_s5_reconcile_race():
+    f = Failures()
+    for rep in range(3):
+        a, sa, _ = held("portal")
+        b, sb, _ = held("portal")
+        c, _, _ = held("topup")
+        trx = new_trx()
+        res = together([lambda: _reconcile(admin_id(), "portal", a, trx), lambda: _reconcile(admin_id(), "portal", b, trx), lambda: _reconcile(admin_id(), "topup", c, trx)])
+        f.expect(all(r in (302, 303) for r in res), "run %d: answers %s" % (rep, res))
+        done = [x for x in (("portal", a), ("portal", b), ("topup", c)) if _state(*x)["status"] == "completed"]
+        f.expect(len(done) == 1, "run %d: %d payments were booked with one TrxID" % (rep, len(done)))
+        f.expect(len(allq("SELECT 1 FROM trx_claims WHERE trx_norm=%s", (trx,))) == 1, "run %d: claim count is wrong" % rep)
+        want = sum(1 for x in (("portal", a), ("portal", b)) if x in done)
+        f.expect(len(payments(sa)) + len(payments(sb)) == want, "run %d: the customers were renewed %d times (booked portal payments: %d)" % (rep, len(payments(sa)) + len(payments(sb)), want))
+    f.done()
+
+
+@test("S5.backfill_gap_late_booking", "owner rule 2026-12-22 (a payment that was pending when the backfill passed it and was booked later by OLD code has no claim: the old check still blocks the TrxID, and the final full pass gives it its claim)")
+def t_s5_gap():
+    f = Failures()
+    pend = run("INSERT INTO topups (user_id, amount, fee, token, payment_id) VALUES (%s,500,0,%s,%s)", (X["reseller"], uniq("tt"), uniq("PAY")))
+    apply_schema_file()                                         # the backfill passes the pending row
+    trx = new_trx()
+    run("UPDATE topups SET status='completed', trx_id=%s WHERE id=%s", (trx, pend))   # old code books it afterwards
+    f.expect(claim_of(trx) is None, "the late booking already has a claim before any pass")
+    f.expect(not book("portal checkout", trx) and not book("collector", trx), "a TrxID booked by old code was booked again (second line failed)")
+    run("DELETE FROM settings WHERE skey LIKE 'trx_backfill_%%'")                         # the final pass of the release resets the marks
+    apply_schema_file()
+    c = claim_of(trx)
+    f.expect(c is not None and c["source"] == "topup" and c["source_id"] == pend, "the final full pass did not claim it: %s" % c)
+    gate = " ".join(l for l in open(os.path.join(ROOT, "deploy", "verify-trx-claims.sql"), encoding="utf-8").read().splitlines() if not l.startswith("--")).strip().rstrip(";")
+    left = list(allq(gate))
+    f.expect(not left, "the gate script still lists booked TrxIDs without a claim: %s" % (left[:3],))
+    f.done()
+
+
+@test("S5.legacy_late_all_paths", "pre-commit review 2026-12-23 (a row that was still pending when the backfill passed it, and was booked later by OLD code, has no claim: with the early look blinded, every one of the six entry points still refuses its TrxID, for each of the four source tables)")
+def t_s5_legacy_late():
+    import inspect
+    import mod_bkash_report as M
+    f = Failures()
+    real = M.trx_used
+    early = ("collect_one", "bkash_payment_add", "ingest", "bksms_apply")        # the callers that look BEFORE their claim
+    seen = {"blind": 0, "who": set()}
+
+    def blind(trx, skip=()):
+        if sys._getframe(1).f_code.co_name in early:
+            seen["blind"] += 1
+            seen["who"].add(sys._getframe(1).f_code.co_name)
+            return ""                                       # as if the old code's booking had not happened yet at that moment
+        return real(trx, skip)
+    booked_state = {"collections": "posted", "topups": "completed", "portal_payments": "completed", "sms_payments": "renewed"}
+    for table in LEGACY:
+        trx = new_trx()
+        rid = plant(table, trx, state="pending")
+        apply_schema_file()                                 # the backfill passes the pending row: the watermark moves on
+        run("UPDATE %s SET status=%%s WHERE id=%%s" % table, (booked_state[table], rid))          # old code books it afterwards
+        f.expect(claim_of(trx) is None, "%s: the late booking already has a claim (the test needs it to have none)" % table)
+        M.trx_used = blind
+        try:
+            for src in SOURCES:
+                run("DELETE FROM sms_payments WHERE trx_id=%s AND status IN ('ignored','working','unmatched')", (trx,))   # the SMS row an earlier attempt left
+                before = len(booked_rows(trx))
+                err = attempt(src, trx)
+                f.expect(err is None, "%s against a late %s booking: an error reached the request: %s" % (src, table, err))
+                f.expect(len(booked_rows(trx)) == before, "%s booked a TrxID that a late old-code %s booking already holds" % (src, table))
+                c = claim_of(trx)
+                f.expect(c is None, "%s against a late %s booking: a claim was left behind: %s" % (src, table, c))
+        finally:
+            M.trx_used = real
+        with X["app"].test_request_context("/"):
+            f.expect(real(trx), "%s: the legacy look itself does not see the late booking" % table)
+        run("DELETE FROM settings WHERE skey LIKE 'trx_backfill_%%'")
+        apply_schema_file()                                 # the release's final full pass
+        c = claim_of(trx)
+        f.expect(c is not None and c["source"] == CLAIM_SOURCE_OF_TABLE[table] and c["source_id"] == rid, "%s: the final pass gave the claim to %s" % (table, c))
+    f.expect(seen["who"] == set(early), "the early look was blinded for %s only (it must be all of %s, or the test proves nothing)" % (sorted(seen["who"]), sorted(early)))
+    f.done()
+
+
+CLAIM_SOURCE_OF_TABLE = {"collections": "collection", "topups": "topup", "portal_payments": "portal", "sms_payments": "sms"}
 
 
 # ============================================================================================ setup and runner
