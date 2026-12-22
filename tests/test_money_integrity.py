@@ -3642,6 +3642,102 @@ def t_s7_scan():
     list(allq(stmts[1]))
 
 
+# ---- S8: portal and gateway edge cases (E10, E18) and a stuck SMS row (U-03); E17 is tests/test_maint_pause.sh
+def _sweep():
+    app, B = X["app"], X["B"]
+    with app.test_request_context("/"):
+        return B.sweep()
+
+
+@test("S8.deleted_customer_payment", "S8 / E10 (bKash money for a customer who no longer exists is held for an Administrator, not retried for ever; nothing is booked and no claim is made; reconcile refuses it with a clear message)")
+def t_s8_e10():
+    f = Failures()
+    app, core, B = X["app"], X["core"], X["B"]
+    sid = cust("e10")
+    pid = run("INSERT INTO portal_payments (subscriber_id, amount, fee, days, token, payment_id) VALUES (%s,500,0,30,%s,%s)", (sid, uniq("pt"), uniq("PAY")))
+    run("DELETE FROM sub_ledger WHERE subscriber_id=%s", (sid,))
+    run("DELETE FROM subscribers WHERE id=%s", (sid,))
+    trx = new_trx()
+    claims0 = one("SELECT COUNT(*) c FROM trx_claims")["c"]
+    with app.test_request_context("/"):
+        got = B.settle_portal(core.q("SELECT * FROM portal_payments WHERE id=%s", (pid,), one=True), {"trxID": trx, "amount": "500.00", "transactionStatus": "Completed", "paymentID": "X"})
+    row = one("SELECT status, message, gateway_response FROM portal_payments WHERE id=%s", (pid,))
+    f.expect(got is False and row["status"] == "pending_reconciliation", "the payment of a deleted customer is %s (should be held)" % row["status"])
+    f.expect("no longer exists" in (row["message"] or "") and row["gateway_response"], "the hold does not say why or keep bKash's answer: %s" % (row,))
+    f.expect(one("SELECT COUNT(*) c FROM trx_claims")["c"] == claims0 and claim_of(trx) is None, "a claim was made")
+    code = client(admin_id()).post("/settings/gateway/reconcile/portal/%d" % pid, data={"_csrf": "ci", "trx_id": trx}).status_code
+    row2 = one("SELECT status FROM portal_payments WHERE id=%s", (pid,))
+    f.expect(row2["status"] == "pending_reconciliation" and claim_of(trx) is None, "reconcile booked a payment for a deleted customer")
+    n = one("SELECT COUNT(*) c FROM audit_log WHERE action='bkash_pending_reconciliation'")["c"]
+    f.expect(n >= 1, "no audit line for the hold")
+    f.done()
+
+
+@test("S8.stuck_payment_held", "S8 / E18 (a bKash payment still pending after 3 days is held for the Administrator, who can ask bKash again or close it as not paid; a younger one is untouched; a payment bKash said was paid cannot be closed)")
+def t_s8_e18():
+    f = Failures()
+    app, core, B = X["app"], X["core"], X["B"]
+    old = run("INSERT INTO topups (user_id, amount, fee, token, payment_id, created_at) VALUES (%s,300,0,%s,%s, NOW() - INTERVAL 4 DAY)", (X["reseller"], uniq("tt"), uniq("PAY")))
+    new = run("INSERT INTO topups (user_id, amount, fee, token, payment_id, created_at) VALUES (%s,300,0,%s,%s, NOW() - INTERVAL 1 DAY)", (X["reseller"], uniq("tt"), uniq("PAY")))
+    n = _sweep()
+    so, sn = one("SELECT status, message FROM topups WHERE id=%s", (old,)), one("SELECT status FROM topups WHERE id=%s", (new,))
+    f.expect(so["status"] == "pending_reconciliation" and "did not confirm" in so["message"], "the 4-day-old payment is %s (should be held)" % (so,))
+    f.expect(sn["status"] == "pending", "a 1-day-old payment was touched")
+    f.expect(n >= 1, "sweep did not count the held payment")
+    f.expect(_sweep() == 0 or one("SELECT status s FROM topups WHERE id=%s", (old,))["s"] == "pending_reconciliation", "a second sweep moved it again")
+    adm = client(admin_id())
+    rbal = balance_of("panel_admins", X["reseller"])
+    keep, keep_cfg = B.confirm, B.configured
+    try:
+        B.configured = lambda: True                                   # the test panel has no bKash credentials
+        B.confirm = lambda pid, flow="", ref=0: ("unknown", {})
+        adm.post("/settings/gateway/recheck/topup/%d" % old, data={"_csrf": "ci"})
+        f.expect(one("SELECT status s FROM topups WHERE id=%s", (old,))["s"] == "pending_reconciliation", "'no answer' changed the payment")
+        B.confirm = lambda pid, flow="", ref=0: ("completed", {"trxID": new_trx_val, "amount": "300.00", "transactionStatus": "Completed", "statusCode": "0000", "paymentID": pid})
+        new_trx_val = new_trx()
+        adm.post("/settings/gateway/recheck/topup/%d" % old, data={"_csrf": "ci"})
+    finally:
+        B.confirm, B.configured = keep, keep_cfg
+    f.expect(one("SELECT status s FROM topups WHERE id=%s", (old,))["s"] == "completed" and abs(balance_of("panel_admins", X["reseller"]) - rbal - 300) < 0.01, "asking bKash again did not book a confirmed payment once")
+    old2 = run("INSERT INTO topups (user_id, amount, fee, token, payment_id, created_at) VALUES (%s,300,0,%s,%s, NOW() - INTERVAL 5 DAY)", (X["reseller"], uniq("tt"), uniq("PAY")))
+    _sweep()
+    adm.post("/settings/gateway/close/topup/%d" % old2, data={"_csrf": "ci", "reason": "x"})
+    f.expect(one("SELECT status s FROM topups WHERE id=%s", (old2,))["s"] == "pending_reconciliation", "a payment was closed without a reason")
+    adm.post("/settings/gateway/close/topup/%d" % old2, data={"_csrf": "ci", "reason": "not found on bKash"})
+    f1 = one("SELECT status s, message m FROM topups WHERE id=%s", (old2,))
+    f.expect(f1["s"] == "failed" and "not paid" in f1["m"], "the payment was not closed as not paid: %s" % (f1,))
+    paid_row, _, _ = held("topup")                                   # bKash said Completed, the TrxID was missing
+    adm.post("/settings/gateway/close/topup/%d" % paid_row, data={"_csrf": "ci", "reason": "not found on bKash"})
+    f.expect(one("SELECT status s FROM topups WHERE id=%s", (paid_row,))["s"] == "pending_reconciliation", "a payment bKash said was paid was closed as not paid")
+    rid, rname = mk_reseller(10)
+    code = client(rid).post("/settings/gateway/close/topup/%d" % old2, data={"_csrf": "ci", "reason": "no"}).status_code
+    f.expect(code == 403, "a non-administrator could use the close route (HTTP %s)" % code)
+    f.done()
+
+
+@test("S8.stuck_sms_released", "S8 / U-03 (an SMS payment left 'working' by a stopped service for over 10 minutes goes under 'Needs a match'; a fresh one is left alone; it can then be booked by hand)")
+def t_s8_u03():
+    import maintenance
+    f = Failures()
+    sid = cust("u03")
+    uname = one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+    stuck, fresh = new_trx(), new_trx()
+    a = run("INSERT INTO sms_payments (trx_id, amount, status, sms_text, paid_at, created_at) VALUES (%s,500,'working','',NOW(), NOW() - INTERVAL 30 MINUTE)", (stuck,))
+    b = run("INSERT INTO sms_payments (trx_id, amount, status, sms_text, paid_at, created_at) VALUES (%s,500,'working','',NOW(), NOW() - INTERVAL 2 MINUTE)", (fresh,))
+    c = X["db"].connect()
+    try:
+        with c.cursor() as cur:
+            n = maintenance.release_stuck_sms(cur)
+        c.commit()
+    finally:
+        c.close()
+    f.expect(n >= 1 and one("SELECT status s FROM sms_payments WHERE id=%s", (a,))["s"] == "unmatched", "the stuck SMS was not released")
+    f.expect(one("SELECT status s FROM sms_payments WHERE id=%s", (b,))["s"] == "working", "a fresh working SMS was touched")
+    client(admin_id()).post("/settings/bkash-sms/%d/apply" % a, data={"_csrf": "ci", "username": uname})
+    f.expect(one("SELECT status s FROM sms_payments WHERE id=%s", (a,))["s"] in ("renewed", "balance"), "the released SMS could not be booked by hand")
+    f.done()
+
+
 # ============================================================================================ setup and runner
 def setup():
     guard_env()

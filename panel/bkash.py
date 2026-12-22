@@ -277,7 +277,7 @@ def _hold(flow, row, data, why):
     the row and in gateway_logs, no renewal, no balance change, NO claim. Only an Administrator can book it (reconcile)."""
     core.get_db().rollback()
     answer = json.dumps(redact(data or {}))[:8000]
-    msg = ("bKash reports this payment as paid but gave no usable TrxID (%s). NOT booked. An Administrator must check it on bKash "
+    msg = ("bKash reports this payment as paid but it cannot be booked (%s). NOT booked. An Administrator must check it on bKash "
            "and reconcile it. Payment ID %s." % (why, row.get("payment_id") or "?"))[:255]
     core.x("UPDATE %s SET status = 'pending_reconciliation', message = %%s, gateway_response = %%s, checked_at = NOW() "
            "WHERE id = %%s AND status = 'pending'" % TABLES[flow], (msg, answer, row["id"]))
@@ -300,6 +300,13 @@ def _book_portal(row, data, trx_raw, from_status, by=None):
     import mod_subs
     sub = core.lock_customer(row["subscriber_id"])
     cur_row = core.q("SELECT status FROM portal_payments WHERE id = %s FOR UPDATE", (row["id"],), one=True)
+    if cur_row and cur_row["status"] == from_status and not sub:
+        # E10: bKash holds the money of a customer who no longer exists. Booking can never work, and "no change" would make the sweep try
+        # again for ever: keep it for an Administrator (pending_reconciliation), who decides what to do with the money
+        if from_status == "pending":
+            _hold("portal", row, data, "the customer of this payment no longer exists")
+            return False
+        raise core.TrxRefused("The customer of this payment no longer exists, so it cannot be booked. Nothing was changed.")
     if not sub or not cur_row or cur_row["status"] != from_status:
         core.commit()
         return False
@@ -490,6 +497,89 @@ def check(flow, row):
     return state
 
 
+def hold_stale():
+    """E18 (decision: hold after SWEEP_DAYS): a payment that bKash started but never answered for, still pending after SWEEP_DAYS, is no
+    longer checked, and used to stay 'pending' for ever. It now goes to pending_reconciliation with a message: nothing is booked or
+    lost, and an Administrator can ask bKash again (recheck) or close it as not paid (close_unpaid). Returns how many were held."""
+    held = 0
+    for flow, table in TABLES.items():
+        rows = core.q("SELECT id, payment_id FROM %s WHERE status = 'pending' AND payment_id <> '' AND created_at < NOW() - INTERVAL %d DAY "
+                      "ORDER BY id LIMIT 200" % (table, SWEEP_DAYS))
+        for r in rows:
+            n = core.x("UPDATE %s SET status = 'pending_reconciliation', checked_at = NOW(), message = %%s WHERE id = %%s AND status = 'pending'" % table,
+                       (("bKash did not confirm this payment in %d days, so it is no longer checked. An Administrator must look it up on bKash: "
+                         "ask bKash again, or close it as not paid. Payment ID %s." % (SWEEP_DAYS, r["payment_id"]))[:255], r["id"]))
+            if n:
+                core.audit("bkash_held_unconfirmed", r["payment_id"], "%s #%s not confirmed in %d days" % (flow, r["id"], SWEEP_DAYS), who="bkash")
+                held += 1
+    core.commit()
+    return held
+
+
+def recheck(flow, row_id, admin_name):
+    """The Administrator asks bKash again about a held payment that has no stored answer. Returns (ok, message). A completed payment is
+    booked through the normal code (which may hold it again for a missing TrxID); a failed one is closed; no answer changes nothing."""
+    if flow not in TABLES:
+        return False, "Unknown payment type."
+    core.get_db().rollback()
+    row = core.q("SELECT * FROM %s WHERE id = %%s" % TABLES[flow], (row_id,), one=True)
+    if not row or row["status"] != "pending_reconciliation" or not row.get("payment_id"):
+        return False, "This payment is not waiting for a check."
+    if row.get("gateway_response"):
+        return False, "bKash already answered for this payment (stored): enter its TrxID to book it."
+    if not configured():
+        return False, "bKash is not set up, so it cannot be asked."
+    state, data = confirm(row["payment_id"], flow, row["id"])
+    if state == "completed":
+        if core.x("UPDATE %s SET status = 'pending', message = '' WHERE id = %%s AND status = 'pending_reconciliation'" % TABLES[flow], (row_id,)) != 1:
+            core.get_db().rollback()
+            return False, "This payment changed meanwhile. Nothing was done."
+        core.commit()
+        row = core.q("SELECT * FROM %s WHERE id = %%s" % TABLES[flow], (row_id,), one=True)
+        SETTLE[flow](row, data)
+        fresh = core.q("SELECT status FROM %s WHERE id = %%s" % TABLES[flow], (row_id,), one=True)
+        core.audit("bkash_rechecked", row.get("payment_id", ""), "%s #%s asked again by %s: %s" % (flow, row_id, admin_name, fresh["status"]), who=admin_name)
+        core.commit()
+        return True, ("bKash confirms the payment: it is now %s." % fresh["status"].replace("_", " "))
+    if state == "failed":
+        mark_held_failed(flow, row_id, "bKash says the payment did not complete: %s" % _msg(data, "no reason given"), admin_name)
+        return True, "bKash says it did not complete. The payment is closed as failed."
+    return False, "bKash still gives no answer for this payment. It stays on the list."
+
+
+def mark_held_failed(flow, row_id, message, admin_name):
+    n = core.x("UPDATE %s SET status = 'failed', message = %%s, checked_at = NOW() WHERE id = %%s AND status = 'pending_reconciliation'" % TABLES[flow],
+               (str(message)[:255], row_id))
+    if n:
+        core.audit("bkash_held_closed", str(row_id), "%s #%s: %s (%s)" % (flow, row_id, message[:200], admin_name), who=admin_name)
+    core.commit()
+    return n
+
+
+def close_unpaid(flow, row_id, reason, admin_name):
+    """The Administrator closes a held payment as NOT PAID (looked up on bKash). Refused when bKash's stored answer says it was paid: such
+    a payment must be booked with its TrxID, never closed. Returns (ok, message)."""
+    if flow not in TABLES:
+        return False, "Unknown payment type."
+    reason = (reason or "").strip()
+    if len(reason) < 3:
+        return False, "Write why it is closed (for example: not found on bKash)."
+    core.get_db().rollback()
+    row = core.q("SELECT * FROM %s WHERE id = %%s FOR UPDATE" % TABLES[flow], (row_id,), one=True)
+    if not row or row["status"] != "pending_reconciliation":
+        core.get_db().rollback()
+        return False, "This payment is not waiting for a check."
+    try:
+        stored = json.loads(row.get("gateway_response") or "") if row.get("gateway_response") else {}
+    except ValueError:
+        stored = {}
+    if isinstance(stored, dict) and str(stored.get("transactionStatus", "")) == "Completed":
+        core.get_db().rollback()
+        return False, "bKash said this payment was paid: it must be booked with its TrxID, not closed."
+    n = mark_held_failed(flow, row_id, "Closed by %s as not paid: %s" % (admin_name, reason), admin_name)
+    return (True, "Closed as not paid.") if n else (False, "This payment changed meanwhile. Nothing was done.")
+
+
 def sweep(limit=20):
     """Background check of payments whose callback never arrived or could not be confirmed (run by maintenance.py
     inside a Flask request context). Returns how many rows changed state."""
@@ -498,9 +588,9 @@ def sweep(limit=20):
         core.commit()
     except Exception:
         core.get_db().rollback()
+    changed = hold_stale()
     if not configured():
-        return 0
-    changed = 0
+        return changed
     for flow, table in TABLES.items():
         rows = core.q("SELECT * FROM %s WHERE status = 'pending' AND created_at < NOW() - INTERVAL %d MINUTE "
                       "AND created_at > NOW() - INTERVAL %d DAY "

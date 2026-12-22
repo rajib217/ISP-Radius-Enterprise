@@ -630,6 +630,34 @@ def gateway_reconcile(flow, rid):
     return redirect(url_for("settings_gateway", slug="bkash"))
 
 
+@route("/settings/gateway/recheck/<flow>/<int:rid>", methods=["POST"])
+@core.admin_enters_payments
+@core.money_retry
+@core.idempotent("gateway_recheck", target=lambda k: k["rid"])
+def gateway_recheck(flow, rid):
+    """Ask bKash again about a held payment that has no stored answer (E18). Books it when bKash confirms it; closes it when bKash says it failed."""
+    import bkash
+    ok, msg = bkash.recheck(flow, rid, g.me["username"])
+    if not ok:
+        get_db().rollback()
+    flash(msg, "success" if ok else "error")
+    return redirect(url_for("settings_gateway", slug="bkash"))
+
+
+@route("/settings/gateway/close/<flow>/<int:rid>", methods=["POST"])
+@core.admin_enters_payments
+@core.money_retry
+@core.idempotent("gateway_close", target=lambda k: k["rid"])
+def gateway_close(flow, rid):
+    """Close a held payment as not paid, with a reason (E18). Refused when bKash's stored answer says it was paid."""
+    import bkash
+    ok, msg = bkash.close_unpaid(flow, rid, request.form.get("reason", ""), g.me["username"])
+    if not ok:
+        get_db().rollback()
+    flash(msg, "success" if ok else "error")
+    return redirect(url_for("settings_gateway", slug="bkash"))
+
+
 @route("/settings/gateway/<slug>", methods=["GET", "POST"])
 @admin_required
 def settings_gateway(slug):
@@ -677,9 +705,9 @@ def settings_gateway(slug):
     try:                       # tables appear when install.sh is re-run
         logs = q("SELECT created_at, flow, ref_id, payment_id, step, http_status, ms, ok, error, response FROM gateway_logs "
                  "ORDER BY id DESC LIMIT 30")
-        stuck = q("SELECT 'portal' AS flow, p.id, s.username AS who, p.amount + p.fee AS total, p.payment_id, p.message, p.created_at, p.status "
+        stuck = q("SELECT 'portal' AS flow, p.id, s.username AS who, p.amount + p.fee AS total, p.payment_id, p.message, p.created_at, p.status, (p.gateway_response IS NOT NULL) AS has_answer "
                   "FROM portal_payments p LEFT JOIN subscribers s ON s.id = p.subscriber_id WHERE p.status IN ('pending', 'pending_reconciliation') "
-                  "UNION ALL SELECT 'topup', t.id, a.username, t.amount + t.fee, t.payment_id, t.message, t.created_at, t.status "
+                  "UNION ALL SELECT 'topup', t.id, a.username, t.amount + t.fee, t.payment_id, t.message, t.created_at, t.status, (t.gateway_response IS NOT NULL) AS has_answer "
                   "FROM topups t LEFT JOIN panel_admins a ON a.id = t.user_id WHERE t.status IN ('pending', 'pending_reconciliation') "
                   "ORDER BY (status = 'pending_reconciliation') DESC, created_at DESC LIMIT 30")
     except Exception:

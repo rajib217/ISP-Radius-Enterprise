@@ -183,6 +183,12 @@ if [[ -n "$PANEL_USER" ]] && mariadb -N -e "SHOW GRANTS FOR '$PANEL_USER'@'127.0
 fi
 
 # ------------------------------------------------------------ 4. swap and reload
+# E17: the maintenance job must not run OLD code while the code and schema change: stop its timer, wait for a run in progress, and
+# switch it back on on EVERY way out of this script (also a failed or rolled-back update)
+# shellcheck source=deploy/maint-pause.sh
+source "$SRC_DIR/deploy/maint-pause.sh"
+trap maint_resume EXIT
+maint_pause || die "A maintenance run did not stop within 2 minutes. The running panel was not touched; try again in a few minutes."
 c_ok "Switching to the new code"
 rm -rf "$PREV_DIR"
 mv "$APP_DIR" "$PREV_DIR"

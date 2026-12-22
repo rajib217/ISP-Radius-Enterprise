@@ -627,6 +627,14 @@ def purge_audit(cur):
     return cur.rowcount
 
 
+def release_stuck_sms(cur, minutes=10):
+    """U-03: an SMS payment row that stayed 'working' because the service that was booking it stopped is put under 'Needs a match'
+    (visible, bookable by hand), instead of staying hidden and making the same SMS look like a duplicate for ever. Returns how many."""
+    cur.execute("UPDATE sms_payments SET status = 'unmatched', message = 'The booking was interrupted (the service stopped): book it by hand.' "
+                "WHERE status = 'working' AND created_at < NOW() - INTERVAL %d MINUTE" % int(minutes))
+    return cur.rowcount
+
+
 def main():
     conn = db.connect()
     cur = conn.cursor()
@@ -651,6 +659,15 @@ def main():
         conn.commit()
     except Exception:          # the table does not exist until update.sh has applied the schema
         conn.rollback()
+
+    try:                       # U-03: an SMS left 'working' by a stopped service becomes visible
+        n_sms = release_stuck_sms(cur)
+        conn.commit()
+        if n_sms:
+            print("released %d SMS payment(s) left working" % n_sms)
+    except Exception as exc:   # the table may not exist yet
+        conn.rollback()
+        step_failed("Stuck SMS payments", exc)
 
     try:                       # S7: the daily reconciliation (reports only; it never changes a balance)
         import reconcile
