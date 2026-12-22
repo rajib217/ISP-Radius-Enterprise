@@ -2676,6 +2676,244 @@ def t_s5b_race():
     f.done()
 
 
+# ---- S6 parts 1 and 2: the void function (panel/voidlib.py), its tables, and the read-only scan of unlinked money
+def _void(pid, reason="test void", commit=True, who="admin"):
+    """Void one payment through voidlib in its own request context. Returns ('ok', void id) or ('refused', text)."""
+    import voidlib
+    app, core = X["app"], X["core"]
+    with app.test_request_context("/"):
+        from flask import g
+        g.me = {"username": who, "role": "admin", "id": admin_id()}
+        try:
+            vid = voidlib.void_payment(pid, reason)
+            if commit:
+                core.commit()
+            return ("ok", vid)
+        except voidlib.VoidRefused as e:
+            core.get_db().rollback()
+            return ("refused", str(e))
+
+
+def _void_state():
+    return (_money_state(), one("SELECT COUNT(*) c FROM payment_voids")["c"], one("SELECT COUNT(*) c FROM void_lines")["c"],
+            one("SELECT COUNT(*) c FROM payments WHERE voided_at IS NOT NULL")["c"])
+
+
+def _renew(sid, amount="500", method="cash", **kw):
+    client(admin_id()).post("/subscribers/%d/renew" % sid, data=dict({"_csrf": "ci", "days": "30", "amount": amount, "method": method}, **kw))
+    return one("SELECT id FROM payments WHERE subscriber_id=%s AND days_added>0 ORDER BY id DESC LIMIT 1", (sid,))["id"]
+
+
+@test("S6.void_schema", "S6 part 2 (tables, one void per row enforced by the database, payments keep their rows)", kind="control")
+def t_s6_schema():
+    import pymysql
+    f = Failures()
+    for t in ("payment_voids", "void_lines"):
+        f.expect(one("SELECT COUNT(*) c FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=%s", (t,))["c"] == 1, "table %s is missing" % t)
+    for t, c in (("payments", "voided_at"), ("payments", "void_id"), ("payment_credits", "voided_at")):
+        f.expect(one("SELECT COUNT(*) c FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=%s AND column_name=%s", (t, c))["c"] == 1, "%s.%s is missing" % (t, c))
+    try:
+        run("INSERT INTO payment_voids (source_table, source_id, kind, reason, voided_by) VALUES ('payments', 987654, 'payment', 'a', 'x')")
+        run("INSERT INTO payment_voids (source_table, source_id, kind, reason, voided_by) VALUES ('payments', 987654, 'payment', 'b', 'x')")
+        f.expect(False, "the database accepted two voids of one row")
+    except pymysql.err.IntegrityError:
+        pass
+    f.done()
+
+
+@test("S6.void_renewal_effects", "S6 part 2 / C1 (voiding a renewal undoes it completely and keeps every row: expiry and status back, a void record with its lines, the payment marked and not deleted; a second void changes nothing)")
+def t_s6_renewal():
+    f = Failures()
+    sid = cust("v1")
+    before_exp = one("SELECT expiry_date e, status s FROM subscribers WHERE id=%s", (sid,))
+    pid = _renew(sid)
+    f.expect(days_left(sid) >= 27, "the renewal did not renew (test set-up)")
+    r = _void(pid, "wrong customer")
+    f.expect(r[0] == "ok", "void refused: %s" % (r,))
+    after = one("SELECT expiry_date e, status s FROM subscribers WHERE id=%s", (sid,))
+    f.expect(after == before_exp, "expiry and status are not back: %s (was %s)" % (after, before_exp))
+    p = one("SELECT voided_at, void_id FROM payments WHERE id=%s", (pid,))
+    f.expect(p is not None and p["voided_at"] is not None and p["void_id"], "the payment row was deleted or not marked: %s" % (p,))
+    v = one("SELECT * FROM payment_voids WHERE source_table='payments' AND source_id=%s", (pid,))
+    f.expect(v and v["reason"] == "wrong customer" and v["voided_by"] == "admin" and v["customer_id"] == sid, "void record is wrong: %s" % (v,))
+    f.expect(allq("SELECT 1 FROM void_lines WHERE void_id=%s", (v["id"],)) if v else False, "the void has no lines")
+    state = _void_state()
+    r2 = _void(pid, "again")
+    f.expect(r2[0] == "refused" and _void_state() == state, "a second void was accepted or changed something: %s" % (r2,))
+    f.done()
+
+
+@test("S6.void_reseller_effects", "S6 part 2 / C2 (voiding a reseller customer's renewal refunds the reseller's cost and takes the upline profit back, through new ledger lines; nothing is deleted)")
+def t_s6_reseller():
+    f = Failures()
+    rid, rname = mk_reseller(5000)
+    up_id, up_name = mk_reseller(1000, tag="up")
+    sid = cust("v2", created_by=rname)
+    bal0 = balance_of("panel_admins", rid)
+    pid = _renew(sid)
+    f.expect(abs(balance_of("panel_admins", rid) - (bal0 - 400)) < 0.01, "set-up: the renewal did not charge the reseller (%.2f)" % balance_of("panel_admins", rid))
+    run("INSERT INTO payment_credits (payment_id, user_id, amount) VALUES (%s,%s,30)", (pid, up_id))
+    run("UPDATE panel_admins SET balance = balance + 30 WHERE id=%s", (up_id,))
+    up_before = balance_of("panel_admins", up_id)
+    ledger0 = one("SELECT COUNT(*) c FROM user_ledger")["c"]
+    r = _void(pid, "reseller test")
+    f.expect(r[0] == "ok", "void refused: %s" % (r,))
+    f.expect(abs(balance_of("panel_admins", rid) - bal0) < 0.01, "the reseller's cost was not refunded (%.2f, was %.2f)" % (balance_of("panel_admins", rid), bal0))
+    f.expect(abs(balance_of("panel_admins", up_id) - (up_before - 30)) < 0.01, "the upline profit was not taken back")
+    f.expect(one("SELECT COUNT(*) c FROM user_ledger")["c"] >= ledger0 + 2, "the refund and the take-back left no ledger lines")
+    c = one("SELECT voided_at FROM payment_credits WHERE payment_id=%s", (pid,))
+    f.expect(c is not None and c["voided_at"] is not None, "the profit row was deleted or not marked: %s" % (c,))
+    f.done()
+
+
+@test("S6.void_balance_renewal", "S6 part 2 (a renewal paid from the customer's balance gives that money back to the balance, with its own ledger line)")
+def t_s6_balance():
+    f = Failures()
+    sid = cust("v3", balance=500)
+    pid = _renew(sid, amount="500", from_balance="1")
+    bal_after = float(one("SELECT balance b FROM subscribers WHERE id=%s", (sid,))["b"])
+    r = _void(pid, "balance test")
+    bal = float(one("SELECT balance b FROM subscribers WHERE id=%s", (sid,))["b"])
+    f.expect(r[0] == "ok", "void refused: %s" % (r,))
+    f.expect(abs(bal - 500) < 0.01, "balance after the void is %.2f (was 500, %.2f after the renewal)" % (bal, bal_after))
+    v = one("SELECT id FROM payment_voids WHERE source_id=%s AND source_table='payments'", (pid,))
+    f.expect(v and allq("SELECT 1 FROM void_lines WHERE void_id=%s AND table_name='sub_ledger'", (v["id"],)), "no sub_ledger void line")
+    f.done()
+
+
+@test("S6.void_refusals", "S6 part 2 / D-S6-3 (every unsafe void is refused and changes nothing: not the last payment, expiry changed since, balance spent, no revert data, a collection's payment, a gateway payment, a short reason)")
+def t_s6_refusals():
+    f = Failures()
+
+    def refused(label, pid, reason="a good reason"):
+        st = _void_state()
+        r = _void(pid, reason)
+        f.expect(r[0] == "refused", "%s: the void was accepted (%s)" % (label, r))
+        f.expect(_void_state() == st, "%s: something changed" % label)
+    s1 = cust("v4")
+    first = _renew(s1)
+    _renew(s1)
+    refused("not the customer's last payment", first)
+    s2 = cust("v4")
+    p2 = _renew(s2)
+    run("UPDATE subscribers SET expiry_date = expiry_date + INTERVAL 5 DAY WHERE id=%s", (s2,))
+    refused("expiry changed after it", p2)
+    s3 = cust("v4")
+    uname3 = one("SELECT username u FROM subscribers WHERE id=%s", (s3,))["u"]
+    client(admin_id()).post("/subscribers/activate", data={"_csrf": "ci", "username": uname3, "plan_id": str(X["plan"]["id"]), "payment": "on", "method": "cash", "amount": "5000"})
+    p3 = one("SELECT id, from_balance fb FROM payments WHERE subscriber_id=%s AND days_added>0 ORDER BY id DESC LIMIT 1", (s3,))
+    f.expect(float(p3["fb"]) < 0 and float(one("SELECT balance b FROM subscribers WHERE id=%s", (s3,))["b"]) > 0, "set-up: the overpayment did not go into the balance")
+    run("UPDATE subscribers SET balance = 0 WHERE id=%s", (s3,))                          # the extra money was spent
+    refused("the balance money the renewal added was spent", p3["id"])
+    s4 = cust("v4")
+    p4 = _renew(s4)
+    refused("a reason of two letters", p4, "ab")
+    refused("an empty reason", p4, "")
+    s5 = cust("v4")
+    p5 = _renew(s5)
+    run("UPDATE payments SET prev_status=NULL WHERE id=%s", (p5,))
+    refused("a renewal with no revert data (old row)", p5)
+    s6 = cust("v4")
+    p6 = _renew(s6)
+    cid = run("INSERT INTO collections (receipt_no, subscriber_id, username, collector_id, amount, method, status) VALUES (%s,%s,'x',%s,500,'cash','posted')", (uniq("CR-V"), s6, admin_id()))
+    run("UPDATE payments SET collection_id=%s WHERE id=%s", (cid, p6))
+    refused("a payment of a collection receipt", p6)
+    s7 = cust("v4")
+    p7 = _renew(s7)
+    run("INSERT INTO portal_payments (subscriber_id, amount, fee, days, token, payment_id, status, payment_ref) VALUES (%s,500,0,30,%s,%s,'completed',%s)", (s7, uniq("pt"), uniq("PAY"), p7))
+    refused("a gateway payment (part 4)", p7)
+    refused("a payment that does not exist", 99999999)
+    f.done()
+
+
+@test("S6.void_plain_and_trxid", "S6 part 2 / C6 / D-S6-1 (a plain payment is marked void; a paid charge is reopened by id; the bKash TrxID of a voided hand entry is released and can be booked again, and not before)")
+def t_s6_plain():
+    f = Failures()
+    sid = cust("v5", expired=False)
+    adm = client(admin_id())
+    trx = new_trx()
+    adm.post("/payments/add", data={"_csrf": "ci", "username": one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"], "amount": "150", "method": "bkash", "trx_id": trx, "note": "fee"})
+    pid = one("SELECT id FROM payments WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (sid,))["id"]
+    f.expect(claim_of(trx) is not None, "set-up: no claim for the hand entry")
+    f.expect(not attempt("collector", trx) and len(booked_rows(trx)) == 0, "set-up: the TrxID was bookable before the void")
+    r = _void(pid, "typed wrongly")
+    f.expect(r[0] == "ok", "void refused: %s" % (r,))
+    c = claim_of(trx)
+    f.expect(c is not None and c["state"] == "released", "the claim was not released: %s" % (c,))
+    v = one("SELECT trx_released FROM payment_voids WHERE source_id=%s AND source_table='payments'", (pid,))
+    f.expect(v and v["trx_released"] == trx, "the void record does not name the released TrxID: %s" % (v,))
+    f.expect(attempt("manual top-up", trx) is None and len(booked_rows(trx)) == 1, "the released TrxID could not be booked again")
+    c2 = claim_of(trx)
+    f.expect(c2 is not None and c2["state"] == "booked" and c2["source"] == "topup", "the new booking did not take the claim: %s" % (c2,))
+    ch = run("INSERT INTO sub_charges (subscriber_id, name, amount, paid, paid_at) VALUES (%s,'Cable',200,1,NOW())", (sid,))
+    pid2 = run("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by, charge_id) VALUES (%s,'x',200,0,'cash','Extra fee: Cable; x','admin',%s)", (sid, ch))
+    r2 = _void(pid2, "charge paid by mistake")
+    f.expect(r2[0] == "ok" and one("SELECT paid FROM sub_charges WHERE id=%s", (ch,))["paid"] == 0, "the charge was not reopened by its id (%s)" % (r2,))
+    f.done()
+
+
+@test("S6.void_concurrent", "S6 part 2 (four voids of one renewal at the same moment: exactly one is done, the reseller is refunded once)")
+def t_s6_race():
+    f = Failures()
+    for rep in range(2):
+        rid, rname = mk_reseller(5000)
+        sid = cust("v6", created_by=rname)
+        bal0 = balance_of("panel_admins", rid)
+        pid = _renew(sid)
+        res = together([lambda: _void(pid, "race") for _ in range(4)])
+        oks = [r for r in res if isinstance(r, tuple) and r[0] == "ok"]
+        f.expect(len(oks) == 1 and all(isinstance(r, tuple) for r in res), "run %d: answers %s" % (rep, res))
+        f.expect(abs(balance_of("panel_admins", rid) - bal0) < 0.01, "run %d: the reseller balance is %.2f (was %.2f)" % (rep, balance_of("panel_admins", rid), bal0))
+        f.expect(one("SELECT COUNT(*) c FROM payment_voids WHERE source_table='payments' AND source_id=%s", (pid,))["c"] == 1, "run %d: not exactly one void record" % rep)
+    f.done()
+
+
+@test("S6.void_rollback", "S6 part 2 (the function never commits by itself, and a failure half way, here the RADIUS rewrite, leaves nothing: no void, no ledger line, balances and expiry as before)")
+def t_s6_rollback():
+    import radius
+    f = Failures()
+    rid, rname = mk_reseller(5000)
+    sid = cust("v7", created_by=rname)
+    pid = _renew(sid)
+    st = _void_state()
+    r = _void(pid, "not committed", commit=False)
+    f.expect(r[0] == "ok" and _void_state() == st, "the function committed by itself or did nothing: %s" % (r,))
+    keep = radius.sync_subscriber
+
+    def boom(*a, **k):
+        raise RuntimeError("simulated RADIUS failure")
+    radius.sync_subscriber = boom
+    try:
+        try:
+            _void(pid, "half way")
+            f.expect(False, "the failure was swallowed")
+        except RuntimeError:
+            pass
+    finally:
+        radius.sync_subscriber = keep
+    f.expect(_void_state() == st, "a failed void left rows or changes behind")
+    f.expect(one("SELECT voided_at FROM payments WHERE id=%s", (pid,))["voided_at"] is None, "the payment was marked void")
+    f.done()
+
+
+@test("S6.scan_unlinked", "S6 part 1 (deploy/scan-unlinked-money.sql is four read-only SELECTs and lists a renewal made before Revert data existed)")
+def t_s6_scan():
+    path = os.path.join(ROOT, "deploy", "scan-unlinked-money.sql")
+    assert os.path.isfile(path), "deploy/scan-unlinked-money.sql does not exist"
+    code = re.sub(r"--[^\n]*", "", open(path, encoding="utf-8").read())
+    stmts = [x.strip() for x in code.split(";") if x.strip()]
+    bad = set(re.findall(r"[A-Za-z_]+", code.upper())) & {"INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE", "TRUNCATE", "REPLACE", "GRANT", "CALL"}
+    assert not bad and len(stmts) == 4 and all(x.upper().startswith("SELECT") for x in stmts), "must be four read-only SELECTs; found %d, write words %s" % (len(stmts), sorted(bad))
+    sid = cust("v8")
+    pid = run("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by) VALUES (%s,'x',500,30,'cash','old','admin')", (sid,))
+    summary = allq(stmts[0].replace("%", "%%"))
+    n = [r for r in summary if str(r["kind"]).startswith("renewal without revert data")][0]["n"]
+    assert n >= 1, "the summary does not count the renewal without revert data"
+    assert pid in [r["payment_id"] for r in allq(stmts[1].replace("%", "%%"))], "the list of old renewals does not show payment %d" % pid
+    for st in stmts[2:]:
+        allq(st.replace("%", "%%"))
+
+
 # ============================================================================================ setup and runner
 def setup():
     guard_env()

@@ -1442,3 +1442,38 @@ SELECT CONVERT(CONCAT(UPPER(TRIM(pos_ref)), '|', CAST(amount AS CHAR), '|', DATE
  ORDER BY created_at, id;
 
 INSERT INTO settings (skey, svalue) VALUES ('pos_backfill_collections', @mx_pos) ON DUPLICATE KEY UPDATE svalue = GREATEST(CAST(svalue AS UNSIGNED), VALUES(svalue));
+
+
+-- ============================================================================================================================
+-- S6 parts 1-2 (docs/S6_VOID_MODEL_PLAN.md): the void record. Append-only: a void is written once and never changed or deleted; the
+-- money row it voided is MARKED (payments.voided_at / void_id), not removed. The unique key allows one void per source row, whatever the
+-- code does. void_lines name every row the void wrote or changed (a ledger line, a refund, a reopened charge), by id.
+-- Additive and idempotent; the old code ignores all of it. The view payments_live and the readers come in part 5.
+CREATE TABLE IF NOT EXISTS payment_voids (
+  id            INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  source_table  VARCHAR(32)  NOT NULL,                        -- 'payments' (later: collections, topups, portal_payments, ...)
+  source_id     INT UNSIGNED NOT NULL,
+  kind          VARCHAR(16)  NOT NULL DEFAULT 'payment',      -- 'renewal' or 'payment'
+  customer_id   INT UNSIGNED NULL,
+  reason        VARCHAR(255) NOT NULL,
+  voided_by     VARCHAR(64)  NOT NULL,
+  refund_due    DECIMAL(12,2) NOT NULL DEFAULT 0,             -- money the office still owes outside the panel (D-S6-2)
+  trx_released  VARCHAR(64)  NULL,                            -- the bKash TrxID this void released (D-S6-1)
+  voided_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_source (source_table, source_id),
+  KEY idx_customer (customer_id, voided_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS void_lines (
+  id         INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  void_id    INT UNSIGNED NOT NULL,
+  table_name VARCHAR(32)  NOT NULL,
+  row_id     INT UNSIGNED NOT NULL DEFAULT 0,
+  amount     DECIMAL(12,2) NOT NULL DEFAULT 0,
+  effect     VARCHAR(64)  NOT NULL,
+  KEY idx_void (void_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS voided_at DATETIME NULL;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS void_id INT UNSIGNED NULL;
+ALTER TABLE payment_credits ADD COLUMN IF NOT EXISTS voided_at DATETIME NULL;

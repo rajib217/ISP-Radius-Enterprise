@@ -207,6 +207,12 @@ def claim_trx(raw, source, source_id, amount=None):
                     (trx, str(source)[:16], int(source_id), amount, ((getattr(g, "me", None) or {}).get("username") or "")[:64]))
         cur.execute("SELECT source, source_id, state FROM trx_claims WHERE trx_norm = %s FOR UPDATE", (trx,))
         row = cur.fetchone()
+    if row.get("state") == "released":
+        # a void released this TrxID (S6, decision D-S6-1): the first booking after it takes the claim over, under the same lock
+        with get_db().cursor() as cur:
+            cur.execute("UPDATE trx_claims SET source = %s, source_id = %s, amount = %s, state = 'booked', actor = %s WHERE trx_norm = %s",
+                        (str(source)[:16], int(source_id), amount, ((getattr(g, "me", None) or {}).get("username") or "")[:64], trx))
+        row = {"source": str(source)[:16], "source_id": int(source_id), "state": "booked"}
     if row["source"] == str(source)[:16] and int(row["source_id"]) == 0 and int(source_id) > 0:
         # this transaction claimed the TrxID early (source_id 0, before the booking row existed, so the claim comes before the people
         # locks); a claim that is not committed is invisible to others, and no commit ever leaves a 0 behind
