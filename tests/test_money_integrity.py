@@ -3478,6 +3478,170 @@ def t_s6_totals():
     f.done()
 
 
+# ---- S7: reconciliation job, append-only void tables, audit retention (constraints: tests/test_guarded_constraints.sh)
+def _rec_run(by="test"):
+    import reconcile
+    c = X["db"].connect()
+    try:
+        with c.cursor() as cur:
+            res = reconcile.run(cur, by)
+        c.commit()
+    finally:
+        c.close()
+    return res
+
+
+def _findings(run_id, check=None):
+    sql = "SELECT * FROM reconcile_findings WHERE run_id=%s" + (" AND check_name=%s" if check else "")
+    return list(allq(sql, (run_id, check) if check else (run_id,)))
+
+
+@test("S7.reconcile_agrees_after_real_flows", "S7 / N-05 (after real bookings through every route and their voids, the balances agree with their ledgers: no mismatch concerns any customer or seller these flows touched)")
+def t_s7_clean():
+    f = Failures()
+    adm = client(admin_id())
+    rid, rname = mk_reseller(5000)
+    sids = [cust("rc1"), cust("rc1", created_by=rname), cust("rc1", created_by=rname), cust("rc1")]
+    mine = {one("SELECT username u FROM subscribers WHERE id=%s", (i,))["u"] for i in sids} | {rname}
+    pid1 = _renew(sids[0])
+    _renew(sids[1])
+    pay(mk_collector(), sids[2], 500, uniq("rc"))
+    adm.post("/subscribers/%d/balance" % sids[3], data={"_csrf": "ci", "amount": "300", "method": "cash"})
+    trx = new_trx()
+    adm.post("/bkash-payments/add", data={"_csrf": "ci", "user_id": str(rid), "trx_id": trx, "amount": "250", "note": "rc"})
+    lid = one("SELECT ledger_id FROM topups WHERE trx_id=%s", (trx,))["ledger_id"]
+    _sms_pay(sids[3], new_trx(), 100)
+    _portal_pay(cust("rc1"), new_trx())
+    f.expect(_void(pid1, "rc void")[0] == "ok", "set-up: void refused")
+    c = one("SELECT id FROM collections WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (sids[2],))
+    f.expect(_void_c(c["id"], "rc void")[0] == "ok", "set-up: receipt void refused")
+    adm.post("/cashflow/topup/%d/correct" % lid, data={"_csrf": "ci", "amount": "0", "reason": "rc void", "allow_negative": "1"})
+    res = _rec_run()
+    sub_ids = {"sub_ledger #%d" % r["id"] for r in allq("SELECT id FROM sub_ledger WHERE subscriber_id IN (%s)" % ",".join(str(i) for i in sids))}
+    usr_ids = {"user_ledger #%d" % r["id"] for r in allq("SELECT id FROM user_ledger WHERE user_id=%s", (rid,))}
+    bad = []
+    for fnd in _findings(res["id"]):
+        if fnd["severity"] != "error":
+            continue
+        ref = fnd["ref"]
+        if any(n in ref for n in mine) or ref in sub_ids or ref in usr_ids:
+            bad.append((fnd["check_name"], ref, fnd["expected"], fnd["found"]))
+    f.expect(not bad, "the job reports mismatches in records these routes wrote: %s" % (bad[:6],))
+    f.done()
+
+
+@test("S7.reconcile_detects_and_changes_nothing", "S7 / N-05 / D-S7-4 (each kind of mismatch is reported with both numbers; the job changes no money row; a second run reports the same)")
+def t_s7_detect():
+    f = Failures()
+    sid = cust("rc2")
+    un = one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+    run("UPDATE subscribers SET balance = 77.00 WHERE id=%s", (sid,))                                    # a balance with no ledger line
+    rid, rname = mk_reseller(100)
+    run("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) VALUES (%s, 50, 999, 'cash', 'bad chain', 'admin')", (rid,))
+    pid = run("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by, voided_at) VALUES (%s,%s,9,0,'cash','x','admin',NOW())", (sid, un))
+    v = run("INSERT INTO payment_voids (source_table, source_id, kind, reason, voided_by) VALUES ('payments', %s, 'payment', 'planted', 'x')", (pid + 100000,))
+    run("INSERT INTO topups (user_id, amount, fee, token, payment_id, trx_id, status) VALUES (%s,10,0,%s,%s,%s,'completed')", (rid, uniq("tt"), uniq("PAY"), new_trx()))
+    run("INSERT INTO topups (user_id, amount, fee, token, payment_id, status, created_at) VALUES (%s,10,0,%s,%s,'pending_reconciliation', NOW())", (rid, uniq("tt"), uniq("PAY")))
+    before = _money_state()
+    r1 = _rec_run()
+    f.expect(_money_state() == before, "the job changed a money table")
+    got = {(x["check_name"], x["ref"]) for x in _findings(r1["id"])}
+    f.expect(any(c == "customer_balance" and un in ref for c, ref in got), "a balance with no ledger line was not reported")
+    cb = [x for x in _findings(r1["id"], "customer_balance") if un in x["ref"]]
+    f.expect(cb and cb[0]["expected"] in ("0", "0.00") and cb[0]["found"] == "77.00", "the customer finding does not show both numbers: %s" % (cb[:1],))
+    f.expect(any(c == "seller_balance" and rname in ref for c, ref in got) or any(c == "user_ledger_chain" for c, ref in got), "a broken seller ledger was not reported")
+    f.expect(any(c == "void_marked_without_record" and ("#%d" % pid) in ref for c, ref in got), "a payment marked void without a record was not reported")
+    f.expect(any(c == "void_without_lines" and ("#%d" % v) in ref for c, ref in got), "a void without lines was not reported")
+    f.expect(any(c == "booked_without_claim" for c, ref in got), "a completed top-up without a claim was not reported")
+    f.expect(any(c == "waiting_for_reconciliation" and x["severity"] == "info" for c, ref in got for x in _findings(r1["id"], c)), "a payment waiting for reconciliation was not listed as an open item")
+    r2 = _rec_run()
+    g1 = {(x["check_name"], x["ref"], x["expected"], x["found"]) for x in _findings(r1["id"])}
+    g2 = {(x["check_name"], x["ref"], x["expected"], x["found"]) for x in _findings(r2["id"])}
+    f.expect(g1 == g2, "a second run found different things (%d vs %d findings)" % (len(g1), len(g2)))
+    f.expect(r2["id"] > r1["id"] and one("SELECT finished_at f FROM reconcile_runs WHERE id=%s", (r1["id"],))["f"] is not None, "the run record is incomplete")
+    f.done()
+
+
+@test("S7.reconcile_page_and_daily", "S7 (the Reconcile page is Administrator-only, shows the findings and runs on a button; the daily call runs once per 20 hours)")
+def t_s7_page():
+    import reconcile
+    f = Failures()
+    sid = cust("rc3")
+    un = one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+    run("UPDATE subscribers SET balance = 13.00 WHERE id=%s", (sid,))
+    rid, rname = mk_reseller(10)
+    f.expect(client(rid).get("/accounting/reconcile").status_code == 403 and client(rid).post("/accounting/reconcile", data={"_csrf": "ci"}).status_code == 403, "a non-administrator reached the Reconcile page")
+    n0 = one("SELECT COUNT(*) c FROM reconcile_runs")["c"]
+    client(admin_id()).post("/accounting/reconcile", data={"_csrf": "ci"})
+    f.expect(one("SELECT COUNT(*) c FROM reconcile_runs")["c"] == n0 + 1, "the button did not make a run")
+    page = client(admin_id()).get("/accounting/reconcile").get_data(as_text=True)
+    f.expect(un in page and "Customer balance" in page and "never changes a balance" in page, "the page does not show the finding")
+    f.expect("Reconcile" in client(admin_id()).get("/payments").get_data(as_text=True), "no Reconcile button on Payments")
+    c = X["db"].connect()
+    try:
+        with c.cursor() as cur:
+            f.expect(reconcile.run_if_due(c, cur) is None, "the daily call ran again within 20 hours")
+            cur.execute("UPDATE reconcile_runs SET started_at = NOW() - INTERVAL 21 HOUR")
+            c.commit()
+            f.expect(reconcile.run_if_due(c, cur) is not None, "the daily call did not run when it was due")
+    finally:
+        c.close()
+    f.done()
+
+
+@test("S7.void_tables_append_only", "S7 / D-S7-2 (the database itself refuses to change or delete a void or a void line; only refund_due and trx_released may be added to a void)")
+def t_s7_triggers():
+    import pymysql
+    f = Failures()
+    v = run("INSERT INTO payment_voids (source_table, source_id, kind, reason, voided_by) VALUES ('payments', %s, 'payment', 'trigger test', 'x')", (900000 + _uniq["n"],))
+    ln = run("INSERT INTO void_lines (void_id, table_name, row_id, amount, effect) VALUES (%s, 'payments', 1, 1, 'e')", (v,))
+    for label, sql, args in (("a void's reason changed", "UPDATE payment_voids SET reason='changed' WHERE id=%s", (v,)),
+                             ("a void's source changed", "UPDATE payment_voids SET source_id=source_id+1 WHERE id=%s", (v,)),
+                             ("a void deleted", "DELETE FROM payment_voids WHERE id=%s", (v,)),
+                             ("a void line changed", "UPDATE void_lines SET amount=2 WHERE id=%s", (ln,)),
+                             ("a void line deleted", "DELETE FROM void_lines WHERE id=%s", (ln,))):
+        try:
+            run(sql, args)
+            f.expect(False, "%s: the database accepted it" % label)
+        except pymysql.err.OperationalError as e:
+            f.expect("append-only" in str(e), "%s: refused, but not by the trigger (%s)" % (label, str(e)[:80]))
+    run("UPDATE payment_voids SET refund_due = 5, trx_released = 'LATEFACT01' WHERE id=%s", (v,))
+    f.expect(float(one("SELECT refund_due r FROM payment_voids WHERE id=%s", (v,))["r"]) == 5, "refund_due could not be added to a void")
+    f.done()
+
+
+@test("S7.audit_retention", "S7 / U-05 / D-S7-3 (the nightly purge keeps the audit log for 5 years, not 365 days)")
+def t_s7_audit():
+    import maintenance
+    f = Failures()
+    run("INSERT INTO audit_log (admin, action, target, detail, created_at) VALUES ('t','s7_keep','a','2 years old', NOW() - INTERVAL 730 DAY), ('t','s7_keep','b','4 years old', NOW() - INTERVAL 1460 DAY), ('t','s7_drop','c','6 years old', NOW() - INTERVAL 2200 DAY)")
+    c = X["db"].connect()
+    try:
+        with c.cursor() as cur:
+            maintenance.purge_audit(cur)
+        c.commit()
+    finally:
+        c.close()
+    f.expect(one("SELECT COUNT(*) c FROM audit_log WHERE action='s7_keep'")["c"] == 2, "a row younger than 5 years was purged")
+    f.expect(one("SELECT COUNT(*) c FROM audit_log WHERE action='s7_drop'")["c"] == 0, "a row older than 5 years was kept")
+    f.done()
+
+
+@test("S7.integrity_scan_file", "S7 (deploy/scan-integrity.sql is two read-only SELECTs and counts what would break each constraint)", kind="control")
+def t_s7_scan():
+    path = os.path.join(ROOT, "deploy", "scan-integrity.sql")
+    assert os.path.isfile(path), "deploy/scan-integrity.sql does not exist"
+    code = re.sub(r"--[^\n]*", "", open(path, encoding="utf-8").read())
+    stmts = [x.strip() for x in code.split(";") if x.strip()]
+    bad = set(re.findall(r"[A-Za-z_]+", code.upper())) & {"INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE", "TRUNCATE", "REPLACE", "GRANT", "CALL"}
+    assert not bad and len(stmts) == 2, "must be two read-only SELECTs; found %d, write words %s" % (len(stmts), sorted(bad))
+    sid = cust("sc1")
+    run("INSERT INTO topups (user_id, amount, fee, token, payment_id, status) VALUES (%s,0,0,%s,%s,'pending')", (X["reseller"], uniq("tt"), uniq("PAY")))
+    rows = {r["constraint_name"]: r["breaking_rows"] for r in allq(stmts[0])}
+    assert rows.get("chk_topups_amount", 0) >= 1, "the scan does not count a zero top-up"
+    list(allq(stmts[1]))
+
+
 # ============================================================================================ setup and runner
 def setup():
     guard_env()

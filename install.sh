@@ -418,6 +418,7 @@ if [[ "$HAS_RADACCT" == "0" ]]; then
 fi
 c_ok "Importing the panel schema and indexes"
 mariadb "$DB_NAME" < "$SRC_DIR/sql/panel_schema.sql"
+[[ -f "$SRC_DIR/deploy/guarded-constraints.sh" ]] && DB_NAME="$DB_NAME" bash "$SRC_DIR/deploy/guarded-constraints.sh" || true    # S7: constraints where the data is clean
 # Versioned migrations (sql/migrations/NNNN_name.sql), applied once, in order.
 # panel_schema.sql stays the idempotent baseline; migrations record one-time changes.
 mariadb "$DB_NAME" -e "CREATE TABLE IF NOT EXISTS schema_migrations (version INT UNSIGNED NOT NULL PRIMARY KEY, name VARCHAR(128) NOT NULL DEFAULT '', applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"

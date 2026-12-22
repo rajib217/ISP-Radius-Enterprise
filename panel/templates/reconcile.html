@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Reconcile{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Reconcile</h1><p class="sub">Checks the money records against each other: balances against their ledgers, voids, links, bKash TrxIDs. It only reports: it never changes a balance. It also runs by itself once a day.</p></div>
+  <div class="actions"><a class="btn" href="{{ url_for('payments') }}">{{ icon('x') }}Back to Payments</a>
+    <form method="post" action="{{ url_for('reconcile_page') }}" style="display:inline">{{ csrf_input() }}<button class="btn primary" type="submit">{{ icon('refresh') }}Run now</button></form></div>
+</div>
+{% if last %}
+<section class="panel" style="margin-bottom:16px"><div class="panel-body">
+  <p><b>Last run:</b> {{ last.started_at|dt }} by {{ last.run_by }}: <b>{{ last.errors }}</b> mismatch{{ '' if last.errors == 1 else 'es' }}, <b>{{ last.notes }}</b> open item{{ '' if last.notes == 1 else 's' }}.
+    {% if not last.errors %}<span class="badge ok">Everything agrees</span>{% else %}<span class="badge bad">Needs a look</span>{% endif %}</p>
+  {% if totals %}<p class="muted" style="font-size:13px">This month: payments {{ currency }} {{ totals.this_month.payments.amount|money }} ({{ totals.this_month.payments.count }}), collections {{ currency }} {{ totals.this_month.collections.amount|money }}, recharges {{ currency }} {{ totals.this_month.recharges.amount|money }}, voids {{ totals.this_month.voids.count }}.
+    Last month: payments {{ currency }} {{ totals.last_month.payments.amount|money }}, collections {{ currency }} {{ totals.last_month.collections.amount|money }}, recharges {{ currency }} {{ totals.last_month.recharges.amount|money }}, voids {{ totals.last_month.voids.count }}.</p>{% endif %}
+</div></section>
+{% for (name, sev), items in groups.items() %}
+<section class="panel" style="margin-bottom:16px"><div class="panel-head"><h2>{{ name.replace('_', ' ')|capitalize }} <span class="badge {{ 'bad' if sev == 'error' else 'info' }}">{{ items|length }}</span></h2></div>
+  <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Where</th><th>Should be</th><th>Found</th></tr></thead>
+    <tbody>{% for f in items %}<tr><td class="mono">{{ f.ref }}</td><td>{{ f.expected }}</td><td>{{ f.found }}</td></tr>{% endfor %}</tbody></table></div></section>
+{% endfor %}
+<section class="panel"><div class="panel-head"><h2>Earlier runs</h2></div>
+  <div class="tbl-wrap"><table class="tbl"><thead><tr><th>When</th><th>By</th><th class="num">Mismatches</th><th class="num">Open items</th></tr></thead>
+    <tbody>{% for r in runs %}<tr><td class="nowrap">{{ r.started_at|dt }}</td><td>{{ r.run_by }}</td><td class="num">{{ r.errors }}</td><td class="num">{{ r.notes }}</td></tr>{% endfor %}</tbody></table></div></section>
+{% else %}
+<div class="empty"><h3>No run yet</h3><p>Press Run now, or wait for the daily run.</p></div>
+{% endif %}
+{% endblock %}

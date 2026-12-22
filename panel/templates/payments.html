@@ -5,7 +5,7 @@
 <div class="page-head">
   <div><h1>Payments</h1><p class="sub">{{ '{:,}'.format(tot.c) }} payment{{ '' if tot.c == 1 else 's' }} · {{ currency }} {{ tot.total|money }}</p></div>
   <div class="actions">
-    {% if me.role == 'admin' %}<a class="btn" href="{{ url_for('payment_voids') }}">{{ icon('refresh') }}Voids</a>{% endif %}
+    {% if me.role == 'admin' %}<a class="btn" href="{{ url_for('reconcile_page') }}">{{ icon('check') }}Reconcile</a><a class="btn" href="{{ url_for('payment_voids') }}">{{ icon('refresh') }}Voids</a>{% endif %}
     {% if can_fn('inv.export') or can_fn('pay.export') %}<a class="btn" href="{{ url_for('payments_export', **keep) }}">{{ icon('download') }}Export CSV</a>{% endif %}
     {% if can('accounting', 'edit') %}
     {% if can_fn('inv.add') %}<button class="btn primary" data-open="pay-dlg" data-new>{{ icon('plus') }}Add other payment</button>{% endif %}{% endif %}

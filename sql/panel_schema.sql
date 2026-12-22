@@ -1498,3 +1498,52 @@ CREATE OR REPLACE SQL SECURITY INVOKER VIEW payment_credits_live AS SELECT * FRO
 ALTER TABLE topups ADD COLUMN IF NOT EXISTS ledger_id INT UNSIGNED NULL;
 ALTER TABLE sub_ledger ADD COLUMN IF NOT EXISTS sms_id INT UNSIGNED NULL;
 ALTER TABLE user_ledger ADD COLUMN IF NOT EXISTS sms_id INT UNSIGNED NULL;
+
+-- ============================================================================================================================
+-- S7 (docs/S7_RECONCILIATION_PLAN.md): the reconciliation job's records. Append-only: a run and its findings are written once.
+CREATE TABLE IF NOT EXISTS reconcile_runs (
+  id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  started_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  finished_at DATETIME     NULL,
+  run_by      VARCHAR(64)  NOT NULL DEFAULT 'job',
+  errors      INT UNSIGNED NOT NULL DEFAULT 0,       -- findings of severity 'error'
+  notes       INT UNSIGNED NOT NULL DEFAULT 0,       -- findings of severity 'info' (open items, not mismatches)
+  totals      TEXT         NULL,                     -- JSON: this and last month's sums, to compare two runs
+  KEY idx_started (started_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS reconcile_findings (
+  id        INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  run_id    INT UNSIGNED NOT NULL,
+  check_name VARCHAR(40) NOT NULL,
+  severity  VARCHAR(8)   NOT NULL DEFAULT 'error',
+  ref       VARCHAR(120) NOT NULL DEFAULT '',
+  expected  VARCHAR(80)  NOT NULL DEFAULT '',
+  found     VARCHAR(80)  NOT NULL DEFAULT '',
+  KEY idx_run (run_id, check_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- S7 (decision D-S7-2): the void tables are append-only in the database itself. payment_voids may only get its two late facts
+-- (refund_due, trx_released) written once the void exists; nothing else changes and nothing is deleted. void_lines never changes.
+DELIMITER //
+CREATE TRIGGER IF NOT EXISTS trg_payment_voids_no_delete BEFORE DELETE ON payment_voids FOR EACH ROW
+BEGIN
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'payment_voids is append-only: a void is never deleted';
+END//
+CREATE TRIGGER IF NOT EXISTS trg_payment_voids_no_change BEFORE UPDATE ON payment_voids FOR EACH ROW
+BEGIN
+  IF NOT (NEW.id <=> OLD.id AND NEW.source_table <=> OLD.source_table AND NEW.source_id <=> OLD.source_id AND NEW.kind <=> OLD.kind
+          AND NEW.customer_id <=> OLD.customer_id AND NEW.reason <=> OLD.reason AND NEW.voided_by <=> OLD.voided_by
+          AND NEW.voided_at <=> OLD.voided_at) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'payment_voids is append-only: a void is never changed (only refund_due and trx_released may be added)';
+  END IF;
+END//
+CREATE TRIGGER IF NOT EXISTS trg_void_lines_no_delete BEFORE DELETE ON void_lines FOR EACH ROW
+BEGIN
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'void_lines is append-only: a void line is never deleted';
+END//
+CREATE TRIGGER IF NOT EXISTS trg_void_lines_no_change BEFORE UPDATE ON void_lines FOR EACH ROW
+BEGIN
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'void_lines is append-only: a void line is never changed';
+END//
+DELIMITER ;

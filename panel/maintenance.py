@@ -618,6 +618,15 @@ def run_end(rid, fatal=""):
         pass
 
 
+AUDIT_DAYS = 1825               # 5 years (policy D23, decision D-S7-3); it was 365
+
+
+def purge_audit(cur):
+    """The nightly purge of audit_log: rows older than AUDIT_DAYS. Returns how many were removed."""
+    cur.execute("DELETE FROM audit_log WHERE created_at < NOW() - INTERVAL %d DAY" % AUDIT_DAYS)
+    return cur.rowcount
+
+
 def main():
     conn = db.connect()
     cur = conn.cursor()
@@ -642,6 +651,15 @@ def main():
         conn.commit()
     except Exception:          # the table does not exist until update.sh has applied the schema
         conn.rollback()
+
+    try:                       # S7: the daily reconciliation (reports only; it never changes a balance)
+        import reconcile
+        res = reconcile.run_if_due(conn, cur)
+        if res:
+            print("reconciliation: %d mismatch(es), %d open item(s)" % (res["errors"], res["notes"]))
+    except Exception as exc:   # a missing table (update.sh not run yet) must not stop the rest of the job
+        conn.rollback()
+        step_failed("Reconciliation", exc)
 
     try:
         record_traffic(conn, cur)
@@ -757,7 +775,7 @@ def main():
             except ValueError:
                 keep = 180
             cur.execute("DELETE FROM server_stats WHERE ts < NOW() - INTERVAL %d DAY" % keep)
-            cur.execute("DELETE FROM audit_log WHERE created_at < NOW() - INTERVAL 365 DAY")
+            purge_audit(cur)
             cur.execute("DELETE FROM outbox WHERE status = 'sent' AND created_at < NOW() - INTERVAL 90 DAY")
             conn.commit()
             months = int(s["archive_months"])

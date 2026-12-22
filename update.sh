@@ -143,6 +143,8 @@ if ! mariadb "$DB_NAME" <"$SRC_DIR/sql/panel_schema.sql" 2>/tmp/isp-panel-schema
   die "The schema update failed (see above). The running panel was not touched.
    The schema file only adds things, so the old code keeps working. Backup: $FILE"
 fi
+# S7: database constraints, only where the old data is clean (never stops the update; prints what is waiting for which rows)
+[[ -f "$SRC_DIR/deploy/guarded-constraints.sh" ]] && DB_NAME="$DB_NAME" bash "$SRC_DIR/deploy/guarded-constraints.sh" || true
 # new panel tables must use radcheck's collation, or joins on username fail (same rule as install.sh)
 RC_COLL=$(mariadb -N -e "SELECT TABLE_COLLATION FROM information_schema.tables WHERE table_schema='$DB_NAME' AND table_name='radcheck'")
 if [[ "$RC_COLL" =~ ^[a-z0-9_]+$ ]]; then

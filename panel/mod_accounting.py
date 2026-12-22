@@ -1,6 +1,7 @@
 """Accounting: payments, receipts, cashflow (income and expenses), income vs expense, dues, receive payment."""
 import csv
 import io
+import json
 from datetime import date, timedelta
 
 from flask import Response, abort, flash, g, redirect, render_template, request, url_for
@@ -215,6 +216,35 @@ def payment_delete(pid):
     commit()
     flash("Payment #%d is void. Nothing was deleted: the payment is marked and what it did is undone." % pid, "success")
     return redirect(url_for("payments"))
+
+
+@route("/accounting/reconcile", module="accounting", methods=["GET", "POST"])
+@core.money_retry
+def reconcile_page():
+    """Administrator only: the latest reconciliation run (balances against ledgers, voids, links, TrxID claims) and a button to run it now.
+    It reports; it never changes a balance (S7, decision D-S7-4)."""
+    import reconcile
+    if g.me["role"] != "admin":
+        abort(403)
+    if request.method == "POST":
+        core.get_db().rollback()
+        with core.get_db().cursor() as cur:
+            res = reconcile.run(cur, g.me["username"])
+        commit()
+        flash("Reconciliation done: %d mismatch%s, %d open item%s." % (res["errors"], "" if res["errors"] == 1 else "es", res["notes"], "" if res["notes"] == 1 else "s"),
+              "success" if not res["errors"] else "warn")
+        return redirect(url_for("reconcile_page"))
+    runs = q("SELECT * FROM reconcile_runs ORDER BY id DESC LIMIT 15")
+    last = runs[0] if runs else None
+    findings = q("SELECT * FROM reconcile_findings WHERE run_id = %s ORDER BY severity, check_name, id", (last["id"],)) if last else []
+    groups = {}
+    for f in findings:
+        groups.setdefault((f["check_name"], f["severity"]), []).append(f)
+    try:
+        totals = json.loads(last["totals"]) if last and last.get("totals") else {}
+    except ValueError:
+        totals = {}
+    return render_template("reconcile.html", runs=runs, last=last, groups=groups, totals=totals)
 
 
 @route("/payments/voids", module="accounting")
