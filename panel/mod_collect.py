@@ -463,6 +463,11 @@ def post(sub, d, amount, method, pos_ref, trx, token):
             core.claim_trx(trx, "collection", cid, amount)      # completes the early claim of collect_one with this receipt's id
         except core.TrxRefused as e:
             return {"ok": False, "error": str(e)}
+    if method == "pos" and pos_ref:
+        try:
+            core.claim_pos(pos_ref, amount, cid)             # E5: one POS slip, one booking (approval code + last 4 + amount + day)
+        except core.TrxRefused as e:
+            return {"ok": False, "error": str(e)}
     receipt = "CR-%06d" % cid
     x("UPDATE collections SET receipt_no = %s WHERE id = %s", (receipt, cid))
     label = {"cash": "cash", "pos": "POS", "bkash": "bKash"}[method]

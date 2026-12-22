@@ -1417,3 +1417,28 @@ INSERT INTO settings (skey, svalue) VALUES ('trx_backfill_collections', @mx_c) O
 INSERT INTO settings (skey, svalue) VALUES ('trx_backfill_topups', @mx_t) ON DUPLICATE KEY UPDATE svalue = GREATEST(CAST(svalue AS UNSIGNED), VALUES(svalue));
 INSERT INTO settings (skey, svalue) VALUES ('trx_backfill_portal_payments', @mx_p) ON DUPLICATE KEY UPDATE svalue = GREATEST(CAST(svalue AS UNSIGNED), VALUES(svalue));
 INSERT INTO settings (skey, svalue) VALUES ('trx_backfill_sms_payments', @mx_s) ON DUPLICATE KEY UPDATE svalue = GREATEST(CAST(svalue AS UNSIGNED), VALUES(svalue));
+
+
+-- ============================================================================================================================
+-- E5 (owner rule A): one POS slip, one booking. A claim key is the approval code with the card's last 4 digits (as stored in
+-- collections.pos_ref, upper case), the amount and the calendar day. core.claim_pos writes it in the collection's transaction.
+-- Backfill: incremental like trx_claims (settings key pos_backfill_collections = highest collection id looked at); the oldest booking of
+-- a key owns the claim; nothing is changed or deleted. Additive and idempotent.
+CREATE TABLE IF NOT EXISTS pos_claims (
+  pos_key    VARCHAR(96)  CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  source_id  INT UNSIGNED NOT NULL,                                          -- collections.id
+  created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (pos_key),
+  KEY idx_source (source_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+SET @mk_pos := IF((SELECT COUNT(*) FROM pos_claims) = 0, 0, COALESCE((SELECT CAST(svalue AS UNSIGNED) FROM settings WHERE skey = 'pos_backfill_collections'), 0));
+SET @mx_pos := (SELECT COALESCE(MAX(id), 0) FROM collections);
+
+INSERT IGNORE INTO pos_claims (pos_key, source_id, created_at)
+SELECT CONVERT(CONCAT(UPPER(TRIM(pos_ref)), '|', CAST(amount AS CHAR), '|', DATE(created_at)) USING ascii), id, created_at
+  FROM collections
+ WHERE id > @mk_pos AND id <= @mx_pos AND status = 'posted' AND method = 'pos' AND pos_ref IS NOT NULL AND TRIM(pos_ref) <> ''
+ ORDER BY created_at, id;
+
+INSERT INTO settings (skey, svalue) VALUES ('pos_backfill_collections', @mx_pos) ON DUPLICATE KEY UPDATE svalue = GREATEST(CAST(svalue AS UNSIGNED), VALUES(svalue));

@@ -2480,6 +2480,77 @@ def t_s5_legacy_late():
 CLAIM_SOURCE_OF_TABLE = {"collections": "collection", "topups": "topup", "portal_payments": "portal", "sms_payments": "sms"}
 
 
+@test("S5.reconcile_listed", "step-4 browser finding (a payment held for reconciliation reads 'Needs reconciliation' in the bKash Payments list, has its own card and filter, and is not counted as Pending or Completed)", kind="control")
+def t_s5_listed():
+    f = Failures()
+    rid, sid, _ = held("topup")
+    page = client(admin_id()).get("/bkash-payments?status=pending_reconciliation").get_data(as_text=True)
+    f.expect("Needs reconciliation" in page, "the label 'Needs reconciliation' is not on the page")
+    f.expect("Pending_reconciliation" not in page, "the raw status text is shown")
+    f.expect("TOP-%d" % rid in page, "the held top-up is not listed under its own filter")
+    full = client(admin_id()).get("/bkash-payments").get_data(as_text=True)
+    f.expect("kcard-k\">Needs reconciliation" in full, "there is no card for it")
+    f.done()
+
+
+# ---- E5: one POS slip, one booking (owner rule A, 2026-12-23: approval code + card last 4 + amount + calendar day)
+def _pos_posted(code):
+    return allq("SELECT id, amount FROM collections WHERE pos_ref LIKE %s AND status='posted'", (code.upper() + " /%",))
+
+
+@test("E5.pos_rule", "E5 / rule A (the same slip, same amount, same day cannot be booked twice, in any letter case; another amount, another card or another code is a different slip; a refused attempt writes nothing)")
+def t_e5_rule():
+    f = Failures()
+    col = mk_collector()
+    code = ("Q" + uniq("pz")).upper()[:10]
+    s1, s2, s3, s4, s5, s6 = (cust("e5r") for _ in range(6))
+    pay(col, s1, 500, uniq("e5t"), method="pos", approval=code, last4="4242")
+    before = (len(allq("SELECT 1 FROM collections")), len(allq("SELECT 1 FROM payments")))
+    pay(col, s2, 500, uniq("e5t"), method="pos", approval=code.lower(), last4="4242")
+    f.expect(len(_pos_posted(code)) == 1, "the same slip (code in lower case) was booked %d times" % len(_pos_posted(code)))
+    f.expect((len(allq("SELECT 1 FROM collections")), len(allq("SELECT 1 FROM payments"))) == before, "the refused attempt wrote a receipt or a payment")
+    f.expect(not payments(s2) and days_left(s2) < 0, "the refused attempt renewed the customer")
+    pay(col, s3, 400, uniq("e5t"), method="pos", approval=code, last4="4242")        # another amount (a partial amount of the due is allowed)
+    pay(col, s4, 500, uniq("e5t"), method="pos", approval=code, last4="1111")        # another card
+    pay(col, s5, 500, uniq("e5t"), method="pos", approval=code + "X", last4="4242")  # another code
+    f.expect(len(_pos_posted(code)) == 3 and len(_pos_posted(code + "X")) == 1, "a different slip was refused: %d / %d" % (len(_pos_posted(code)), len(_pos_posted(code + "X"))))
+    f.done()
+
+
+@test("E5.pos_concurrent", "E5 / rule A (four collections with one slip at the same moment: exactly one is booked)")
+def t_e5_race():
+    f = Failures()
+    for rep in range(2):
+        code = ("R" + uniq("pz")).upper()[:10]
+        sids = [cust("e5c") for _ in range(4)]
+        cols = [mk_collector() for _ in sids]
+        res = together([lambda c=c, s=s: pay(c, s, 500, uniq("e5t"), method="pos", approval=code, last4="9999") for c, s in zip(cols, sids)])
+        f.expect(all(isinstance(r, int) for r in res), "run %d: an error reached a request: %s" % (rep, res))
+        f.expect(len(_pos_posted(code)) == 1, "run %d: the slip was booked %d times" % (rep, len(_pos_posted(code))))
+    f.done()
+
+
+@test("E5.pos_backfill", "E5 / rule A (old collections that already used one slip twice on one day: the oldest keeps the claim, nothing is changed or deleted; the same slip on another day is another claim)")
+def t_e5_backfill():
+    f = Failures()
+    ref = "H%s / ****5555" % uniq("pz")
+    sid = cust("e5h")
+    ids = []
+    for day, n in (("2026-03-01 10:00:00", 1), ("2026-03-01 15:00:00", 2), ("2026-03-02 10:00:00", 3)):
+        ids.append(run("INSERT INTO collections (receipt_no, subscriber_id, username, collector_id, amount, method, pos_ref, status, created_at) "
+                       "VALUES (%s,%s,'x',%s,500,'pos',%s,'posted',%s)", (uniq("CR-P"), sid, admin_id(), ref, day)))
+    apply_schema_file()
+    try:
+        owners = allq("SELECT source_id FROM pos_claims WHERE source_id IN (%s,%s,%s) ORDER BY source_id", tuple(ids))
+    except Exception as e:  # noqa: BLE001
+        raise AssertionError("table pos_claims is missing: %s" % e)
+    f.expect([o["source_id"] for o in owners] == [ids[0], ids[2]], "the claims are %s (the oldest of the first day and the one of the second day: %s)" % ([o["source_id"] for o in owners], [ids[0], ids[2]]))
+    f.expect(len(allq("SELECT 1 FROM collections WHERE pos_ref=%s AND status='posted'", (ref,))) == 3, "a historic collection was changed or removed")
+    apply_schema_file()
+    f.expect(len(allq("SELECT 1 FROM pos_claims WHERE source_id IN (%s,%s,%s)", tuple(ids))) == 2, "a second run of the schema changed the claims")
+    f.done()
+
+
 # ============================================================================================ setup and runner
 def setup():
     guard_env()

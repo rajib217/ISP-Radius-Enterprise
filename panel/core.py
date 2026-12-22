@@ -225,6 +225,23 @@ def claim_trx(raw, source, source_id, amount=None):
     return trx
 
 
+def claim_pos(pos_ref, amount, source_id):
+    """E5 (owner rule A): one POS slip, one booking. The key is the approval code with the card's last 4 digits (the pos_ref text, upper
+    case), the amount and today's date. Written in the collection's own transaction after the collection row exists; a second request
+    with the same slip waits for the first one's commit (then it is refused) or rollback (then it wins). The same booking may repeat it.
+    Raises TrxRefused (nothing written) when another collection holds the slip today."""
+    with get_db().cursor() as cur:
+        cur.execute("SELECT CURDATE() AS d")
+        day = cur.fetchone()["d"]
+        key = ("%s|%.2f|%s" % ((pos_ref or "").strip().upper(), float(amount), day))[:96]
+        cur.execute("INSERT INTO pos_claims (pos_key, source_id) VALUES (%s, %s) ON DUPLICATE KEY UPDATE pos_key = pos_key", (key, int(source_id)))
+        cur.execute("SELECT source_id FROM pos_claims WHERE pos_key = %s FOR UPDATE", (key,))
+        row = cur.fetchone()
+    if int(row["source_id"]) != int(source_id):
+        raise TrxRefused("This POS slip (%s, %.2f) was already booked today as receipt CR-%06d. The same slip cannot be taken twice." % (
+            (pos_ref or "").strip().upper(), float(amount), int(row["source_id"])))
+
+
 # ===================================================================== request keys (S4): one submitted form, one result
 OP_MAX_AGE = 12 * 3600          # a money form is valid 12 hours (as long as a sign-in)
 OP_SALT = "op-key"

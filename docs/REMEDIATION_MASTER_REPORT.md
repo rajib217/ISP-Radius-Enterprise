@@ -27,7 +27,7 @@ Replaces the earlier plan and its decision and BLOCKED tables (they were owner-d
 | S3 | Collection and transaction consistency | A3, B1, B2, B3, B3d, B6, C4, E1, E2, E4, E6, E8, E11, U-07-U-09 | none | DONE (R4, R5) |
 | PAY | Administrator-only payment entry | (new rule) | none | DONE (R7) |
 | S4 | Idempotency for every money form | E13 | a new table `op_requests` with its restore rule | NEXT |
-| S5 | TrxID registry and bKash controls | A1, A1b, A2, A4, C6, E16, E5, U-01-U-03, N-03 | a short panel stop during that one release (`update.sh`) | steps 1-4 DONE on the branch (R12); S5b (U-01), E5 and C6 (S6) not started |
+| S5 | TrxID registry and bKash controls | A1, A1b, A2, A4, C6, E16, E5, U-01-U-03, N-03 | a short panel stop during that one release (`update.sh`) | steps 1-4 DONE on the branch (R12); S5b (U-01), E5 done (R13); C6 (S6) not started |
 | S6 | Void and reversal model | C1, C2, C3, C5, E3, E14, E15, E22, U-04, U-10 | after S4 and S5 (it reuses their locks and keys); plan step 3 view and readers need a before/after totals comparison | partly done (links, deletion guards) |
 | S7 | Reconciliation job and constraints | N-04, N-05, U-05 | after S6 | later |
 | S8 | Portal, gateway and maintenance edge cases | E10, E17, E18 | after S5 | later |
@@ -153,6 +153,11 @@ Replaces the earlier plan and its decision and BLOCKED tables (they were owner-d
 * **Seen in the browser, not changed:** the status chip of a `pending_reconciliation` row in the bKash Payments list reads as a raw status ("Pending..." is cut off) and is not counted in the "Pending" card; the gateway page table is narrow on a small window. Cosmetic.
 * **Not verified:** `update.sh` and the stop/start of real services on a server (only the library part was run, with stand-ins); real gunicorn drain time; backfill time on real data; the real bKash TrxID format. **Production not accessed; not pushed, merged or deployed.**
 
+### Release R13: E5 POS slip rule (uncommitted)
+
+* Owner decision: rule A. `pos_claims(pos_key, source_id)`, key = `CODE / ****last4` (upper case) + amount + date; `core.claim_pos` in `mod_collect.post` after the collection row exists, in the same transaction; refusal text names the earlier receipt. Backfill in `sql/panel_schema.sql` (settings key `pos_backfill_collections`). Old duplicates of one key on one day: the oldest owns the claim, no row is changed (not listed in a separate report).
+* **Results:** money suite 105 tests, all passed (the former `E5.pos_code` failure is gone); `tests/test_pages.py` see the step report. Browser check of the POS form not done. Production not accessed; not pushed or deployed.
+
 ## 6. Findings register: current status
 
 Statuses use the audit's words. A finding not listed in a release stays as it was in the audit: OPEN or UNVERIFIED. Original severities are in
@@ -180,7 +185,7 @@ Statuses use the audit's words. A finding not listed in a release stays as it wa
 | E2 | Recharge correction applied twice by two requests (same stale-snapshot mistake) | High | **FIXED (branch only, not deployed)** | R4 | Regression test red on the audited baseline, green after the S3 change (isolated database). Reconciliation of production balances NOT done (production not accessed). |
 | E3 | Reverting a bKash renewal loses the customer's money (credit of `mod_bksms.py:175` / `bkash.py:320` not refunded) | High | **OPEN** | - | No change yet |
 | E4 | Renew from balance writes back a balance read earlier (`UPDATE subscribers SET balance = %s`) | Not rated separately | **FIXED (branch only, not deployed)** | R4 | Regression test red on the audited baseline, green after the S3 change (isolated database). Reconciliation of production balances NOT done (production not accessed). |
-| E5 | POS approval codes have no uniqueness check; one slip can be used twice | Not rated separately | **OPEN** | - | No change yet |
+| E5 | POS approval codes have no uniqueness check; one slip can be used twice | Not rated separately | **FIXED (branch only, not deployed)** | R13 | Owner rule A (2026-12-23): one POS slip = approval code + card last 4 + amount + calendar day. Table `pos_claims` with an incremental backfill (oldest keeps the claim, nothing changed); claim in the collection transaction. Tests `E5.pos_code`, `E5.pos_rule`, `E5.pos_concurrent`, `E5.pos_backfill` red before, green after (isolated databases). Limits: the same slip typed on another day, or a day-boundary retype, is not caught; no terminal id is asked. |
 | E6 | Four places swallow every error, so a deadlock there can leave half a booking saved and a success shown | High (very low likelihood) | **FIXED (branch only, not deployed)** | R4 | Regression test red on the audited baseline, green after the S3 change (isolated database). Reconciliation of production balances NOT done (production not accessed). |
 | E7 | A failed database dump can pass as a good update backup (`true` ends the command group) | High | **FIXED (branch only, not deployed)** | R3 | Test E7.failed_dump: FAILS on the old update.sh (exit 0, backup kept), PASSES on the new one (stops with 'The database backup failed'). The real mariadb-dump was not run here (a fake failing dump was used). |
 | E8 | Mass renewal from the customer list is one large transaction | Medium | **FIXED (branch only, not deployed)** | R5 | Test E8.mass_renew_one_by_one: ERROR 1213 reaches the user on d14f67c, passes now (a deadlock skips only that customer; the others stay renewed and charged once). |

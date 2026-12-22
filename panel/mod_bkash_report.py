@@ -27,7 +27,8 @@ import core
 from core import audit, commit, insert, q, route
 from mod_ledger import _safe, _xlsx
 
-STATUSES = [("completed", "Completed"), ("pending", "Pending"), ("failed", "Failed"), ("cancelled", "Cancelled")]
+STATUSES = [("completed", "Completed"), ("pending", "Pending"), ("failed", "Failed"), ("cancelled", "Cancelled"),
+            ("pending_reconciliation", "Needs reconciliation")]
 KINDS = [("renewal", "Customer renewal"), ("topup", "Balance top-up"), ("manual", "bKash received (by hand)")]
 PTYPES = [("reseller", "Resellers"), ("subreseller", "Sub-resellers"), ("retailer", "Retailers")]
 TRX_RE = re.compile(r"^[A-Za-z0-9]{6,20}$")
@@ -289,7 +290,7 @@ def _export():
     rows = _page(_parts(f, scope), EXPORT_CAP, 0)
     head = ["ID", "Type", "Account", "Role", "Amount", "bKash fee", "Total", "Status", "bKash Trx ID", "Payment ID", "Message", "Created"]
     data = [[r["code"], r["kind"], r["account"], r["role"], float(r["amount"] or 0), float(r["fee"] or 0), r["total"],
-             r["status"].capitalize(), r["trx"] or "", r["payment_id"] or "", r["message"] or "",
+             dict(STATUSES).get(r["status"], r["status"].capitalize()), r["trx"] or "", r["payment_id"] or "", r["message"] or "",
              r["created"].strftime("%Y-%m-%d %H:%M")] for r in rows]
     audit("export", "bkash payments", "%d rows, %s to %s" % (len(data), f["from"], f["to"]))
     commit()
