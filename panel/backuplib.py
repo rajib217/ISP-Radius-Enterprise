@@ -625,15 +625,23 @@ def after_restore():
                     notes.append("%d waiting message(s) were held back and %d queued disconnect(s) were dropped (they came with the backup)." % (held, dropped))
             except Exception:
                 conn.rollback()
-            # E25: an unfinished bKash payment that comes back as 'pending' may already have been booked and lost by the restore
+            # E25: an unfinished bKash payment comes back as 'pending'. A payment that was booked after the backup is lost by the restore;
+            # the panel's check asks bKash about each pending one and books it ONCE (a TrxID can be booked only once: S5), so the
+            # lost booking is put back and nothing is credited twice, whoever books the same TrxID first.
             try:
-                pend = 0
-                for table in ("portal_payments", "topups"):
-                    cur.execute("SELECT COUNT(*) AS c FROM %s WHERE status = 'pending'" % table)
-                    pend += int(cur.fetchone()["c"])
+                pend, shown = 0, []
+                for table, kind in (("portal_payments", "renewal"), ("topups", "top-up")):
+                    cur.execute("SELECT id, amount, payment_id FROM %s WHERE status = 'pending' AND payment_id <> '' ORDER BY id" % table)
+                    for r in cur.fetchall():
+                        pend += 1
+                        if len(shown) < 8:
+                            shown.append("%s #%s %.2f (payment ID %s)" % (kind, r["id"], float(r["amount"]), r["payment_id"]))
                 if pend:
-                    notes.append("%d unfinished bKash payment(s) came back as 'pending'. Check each one against the bKash statement before "
-                                 "entering it by hand: the panel's background check may book it again." % pend)
+                    notes.append("%d unfinished bKash payment(s) came back as 'pending': %s%s. The panel will ask bKash about each one and book it "
+                                 "only once (a bKash TrxID cannot be booked twice). A payment that was booked after the backup was lost by the "
+                                 "restore; this puts it back. If you enter one by hand first, the check sees the TrxID is taken and does not "
+                                 "book it again."
+                                 % (pend, "; ".join(shown), " and more" if pend > len(shown) else ""))
             except Exception:
                 conn.rollback()
         conn.commit()

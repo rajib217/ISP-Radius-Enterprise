@@ -3738,6 +3738,77 @@ def t_s8_u03():
     f.done()
 
 
+# ---- E25: a bKash payment that is pending in the backup, after a restore (S5's TrxID registry is what keeps it to one booking)
+@test("E25.pending_after_restore", "E25 (payments pending in the backup, paid and booked after it, the restore removes the booking: the panel's check books each TrxID once, not twice, whoever else booked it first, in any order, even with two checks at once; bKash saying failed or nothing changes nothing; the restore notice tells the truth)")
+def t_e25():
+    import backuplib as bl
+    B = X["B"]
+    f = Failures()
+    # ---- before the backup: pending rows with a payment ID each
+    rid, rname = mk_reseller(5000)
+    cases = {}
+
+    def pend_portal(tag, owner="admin"):
+        sid = cust("e25" + tag, created_by=owner)
+        pid = run("INSERT INTO portal_payments (subscriber_id, amount, fee, days, token, payment_id, created_at) VALUES (%s,500,0,30,%s,%s, NOW() - INTERVAL 1 HOUR)", (sid, uniq("pt"), uniq("PAY")))
+        cases[tag] = {"row": pid, "sid": sid, "pay": one("SELECT payment_id p FROM portal_payments WHERE id=%s", (pid,))["p"], "trx": new_trx(), "flow": "portal"}
+    for tag in ("a", "b", "c", "d", "e", "f"):
+        pend_portal(tag, rname if tag == "a" else "admin")
+    tid = run("INSERT INTO topups (user_id, amount, fee, token, payment_id, created_at) VALUES (%s,300,0,%s,%s, NOW() - INTERVAL 1 HOUR)", (rid, uniq("tt"), uniq("PAY")))
+    cases["t"] = {"row": tid, "pay": one("SELECT payment_id p FROM topups WHERE id=%s", (tid,))["p"], "trx": new_trx(), "flow": "topup"}
+    bal_seller0 = balance_of("panel_admins", rid)
+    name = _raw_dump_gz("manual")
+    # ---- after the backup: bKash confirms and the panel books every one of them (all of this is lost by the restore)
+    app, core = X["app"], X["core"]
+
+    def answer(c):
+        return {"trxID": c["trx"], "amount": "%.2f" % (300 if c["flow"] == "topup" else 500), "transactionStatus": "Completed", "statusCode": "0000", "paymentID": c["pay"]}
+    for c in cases.values():
+        with app.test_request_context("/"):
+            tbl = "portal_payments" if c["flow"] == "portal" else "topups"
+            (B.settle_portal if c["flow"] == "portal" else B.settle_topup)(core.q("SELECT * FROM %s WHERE id=%%s" % tbl, (c["row"],), one=True), answer(c))
+    bal_after_booking = balance_of("panel_admins", rid)
+    f.expect(all(claim_of(c["trx"]) for c in cases.values()), "set-up: the bookings after the backup have no claims")
+    _job_restore(name)
+    f.expect(all(claim_of(c["trx"]) is None for c in cases.values()), "the restore left claims of bookings it removed")
+    f.expect(all(one("SELECT status s FROM %s WHERE id=%%s" % ("portal_payments" if c["flow"] == "portal" else "topups"), (c["row"],))["s"] == "pending" for c in cases.values()), "the rows are not pending after the restore")
+    f.expect(abs(balance_of("panel_admins", rid) - bal_seller0) < 0.01, "the seller balance is not the backup's")
+    # ---- the notice
+    note = bl.after_restore()
+    f.expect("only once" in note and "may book it again" not in note, "the restore notice does not tell the truth about the check: %r" % note[-300:])
+    f.expect(cases["a"]["pay"] in note, "the notice does not list the pending payments")
+    # ---- after the restore: other routes book some of the TrxIDs first
+    attempt("collector", cases["b"]["trx"])                                   # b: booked by hand first, the sweep comes later
+    attempt("bKash SMS", cases["c"]["trx"])                                   # c: an SMS got there first
+    ANSWERS = {}
+    for tag, c in cases.items():
+        ANSWERS[c["pay"]] = ("completed", answer(c))
+    ANSWERS[cases["d"]["pay"]] = ("failed", {"statusMessage": "refused"})     # d: bKash says it failed
+    ANSWERS[cases["e"]["pay"]] = ("unknown", {})                              # e: bKash cannot be asked
+    keep, keep_cfg = B.confirm, B.configured
+    try:
+        B.configured = lambda: True
+        B.confirm = lambda pid, flow="", ref=0: ANSWERS[pid]
+        together([_sweep, _sweep])                                            # two checks at the same moment (also covers f and t)
+        _sweep()                                                              # and again
+    finally:
+        B.confirm, B.configured = keep, keep_cfg
+    tbl = lambda c: "portal_payments" if c["flow"] == "portal" else "topups"
+    st = {tag: one("SELECT status s, message m FROM %s WHERE id=%%s" % tbl(c), (c["row"],)) for tag, c in cases.items()}
+    f.expect(st["a"]["s"] == "completed" and len(booked_rows(cases["a"]["trx"])) == 1 and len(payments(cases["a"]["sid"])) == 1, "a: pending row booked %s times (%s)" % (len(payments(cases["a"]["sid"])), st["a"]["s"]))
+    for tag in ("b", "c"):
+        f.expect(st[tag]["s"] == "failed" and "already booked" in st[tag]["m"], "%s: the sweep did not refuse a TrxID that was booked first (%s)" % (tag, st[tag]))
+        f.expect(len(booked_rows(cases[tag]["trx"])) == 1 and not payments(cases[tag]["sid"]), "%s: the TrxID was booked twice, or the customer was renewed by the gateway row" % tag)
+    f.expect(st["d"]["s"] == "failed" and not payments(cases["d"]["sid"]) and claim_of(cases["d"]["trx"]) is None, "d: a failed payment was booked or claimed")
+    f.expect(st["e"]["s"] == "pending" and not payments(cases["e"]["sid"]), "e: a payment bKash could not be asked about changed (%s)" % st["e"]["s"])
+    f.expect(st["f"]["s"] == "completed" and len(payments(cases["f"]["sid"])) == 1 and len(booked_rows(cases["f"]["trx"])) == 1, "f: two checks at once booked it %d times" % len(payments(cases["f"]["sid"])))
+    f.expect(st["t"]["s"] == "completed" and len(booked_rows(cases["t"]["trx"])) == 1, "t: the top-up was not booked exactly once")
+    # the seller: his credit and cost for 'a' and the top-up 't', each once (what they were right after the first booking)
+    f.expect(abs(balance_of("panel_admins", rid) - bal_after_booking) < 0.01, "the seller balance is %.2f (it was %.2f after the original bookings: each credited once)" % (balance_of("panel_admins", rid), bal_after_booking))
+    f.expect(one("SELECT COUNT(*) c FROM trx_claims WHERE source_id IN (%s,%s) AND source IN ('portal','topup') AND trx_norm IN (%s)" % (cases["a"]["row"], cases["t"]["row"], ",".join("'%s'" % cases[k]["trx"] for k in ("a", "t"))))["c"] == 2, "a and t do not have exactly one claim each")
+    f.done()
+
+
 # ============================================================================================ setup and runner
 def setup():
     guard_env()
