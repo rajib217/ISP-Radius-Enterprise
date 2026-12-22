@@ -78,12 +78,12 @@ def subscriber():
 def accounting():
     today, first = date.today(), date.today().replace(day=1)
     inc = q("SELECT COALESCE(SUM(CASE WHEN paid_at >= %s THEN amount ELSE 0 END), 0) AS today_total, "
-            "COALESCE(SUM(amount), 0) AS month_total, COUNT(*) AS c FROM payments WHERE paid_at >= %s",
+            "COALESCE(SUM(amount), 0) AS month_total, COUNT(*) AS c FROM payments_live WHERE paid_at >= %s",
             (today, first), one=True)
     exp = q("SELECT COALESCE(SUM(IF(kind = 'expense', amount, 0)), 0) AS month_total, "
             "COALESCE(SUM(IF(kind = 'income', amount, 0)), 0) AS other_income FROM expenses WHERE spent_on >= %s", (first,), one=True)
     due = q("SELECT COUNT(*) AS c, COALESCE(SUM(" + db.DUE_SQL + "), 0) AS amount FROM subscribers s WHERE " + db.ENDED, one=True)
-    by_method = q("SELECT method, COUNT(*) AS c, SUM(amount) AS total FROM payments WHERE paid_at >= %s "
+    by_method = q("SELECT method, COUNT(*) AS c, SUM(amount) AS total FROM payments_live WHERE paid_at >= %s "
                   "GROUP BY method ORDER BY total DESC", (first,))
     cards = [("Collected today", inc["today_total"], "payments received", "", "green", {}),
              ("Collected this month", inc["month_total"], "%d payments" % n(inc["c"]), "", "violet", {}),
@@ -97,8 +97,8 @@ def user():
     first = date.today().replace(day=1)
     rows = q("SELECT a.username, a.full_name, a.role, "
              "(SELECT COUNT(*) FROM subscribers s WHERE s.created_by = a.username) AS subs, "
-             "(SELECT COUNT(*) FROM payments p WHERE p.received_by = a.username AND p.paid_at >= %s) AS payments, "
-             "(SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.received_by = a.username "
+             "(SELECT COUNT(*) FROM payments_live p WHERE p.received_by = a.username AND p.paid_at >= %s) AS payments, "
+             "(SELECT COALESCE(SUM(p.amount), 0) FROM payments_live p WHERE p.received_by = a.username "
              "AND p.paid_at >= %s) AS amount FROM panel_admins a WHERE a.is_active = 1 ORDER BY amount DESC, a.username",
              (first, first))
     roles = {}
@@ -146,7 +146,7 @@ def usage():
 
 def sales():
     days = _days(30)
-    pay = q("SELECT DATE(paid_at) AS d, SUM(amount) AS total FROM payments WHERE paid_at >= CURDATE() - INTERVAL 29 DAY "
+    pay = q("SELECT DATE(paid_at) AS d, SUM(amount) AS total FROM payments_live WHERE paid_at >= CURDATE() - INTERVAL 29 DAY "
             "GROUP BY DATE(paid_at)")
     new = q("SELECT DATE(created_at) AS d, COUNT(*) AS c FROM subscribers WHERE created_at >= CURDATE() - INTERVAL 29 DAY "
             "GROUP BY DATE(created_at)")
@@ -169,7 +169,7 @@ def cashflow():
         months.append((y, m))
     first = date(months[0][0], months[0][1], 1)
     inc = {r["ym"]: float(r["t"] or 0) for r in q(
-        "SELECT DATE_FORMAT(paid_at, '%%Y-%%m') AS ym, SUM(amount) AS t FROM payments WHERE paid_at >= %s GROUP BY ym",
+        "SELECT DATE_FORMAT(paid_at, '%%Y-%%m') AS ym, SUM(amount) AS t FROM payments_live WHERE paid_at >= %s GROUP BY ym",
         (first,))}
     exp = {r["ym"]: float(r["t"] or 0) for r in q(
         "SELECT DATE_FORMAT(spent_on, '%%Y-%%m') AS ym, SUM(amount) AS t FROM expenses WHERE kind = 'expense' AND spent_on >= %s "
@@ -266,7 +266,7 @@ def revenue_6m():
         months.append((y, m))
     first = date(months[0][0], months[0][1], 1)
     paid = {r["ym"]: float(r["t"] or 0) for r in q(
-        "SELECT DATE_FORMAT(paid_at, '%%Y-%%m') AS ym, SUM(amount) AS t FROM payments WHERE paid_at >= %s GROUP BY ym",
+        "SELECT DATE_FORMAT(paid_at, '%%Y-%%m') AS ym, SUM(amount) AS t FROM payments_live WHERE paid_at >= %s GROUP BY ym",
         (first,))}
     expected = {}
     for y, m in months:

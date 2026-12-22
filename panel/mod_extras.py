@@ -141,101 +141,54 @@ def portal_link_login(token):
 
 
 # ===================================================================== Revert Last Invoice
-def revertable(sid):
-    """The customer's last renewal when it can still be undone, else None (with the reason in ['why'])."""
-    p = q("SELECT * FROM payments WHERE subscriber_id = %s ORDER BY id DESC LIMIT 1", (sid,), one=True)
+def revertable(sid, admin=None):
+    """The customer's last payment that is not void, when it is a renewal, with the reason it cannot be voided in ['why'] ('' = it can). The Administrator has
+    no time limit (decision D-S6-4); everybody else keeps REVERT_HOURS. None when the customer has no such renewal."""
+    p = q("SELECT * FROM payments_live WHERE subscriber_id = %s ORDER BY id DESC LIMIT 1", (sid,), one=True)
     if not p or not p["days_added"]:
         return None
+    if admin is None:
+        admin = g.me["role"] == "admin"
     sub = q("SELECT expiry_date FROM subscribers WHERE id = %s", (sid,), one=True)
     if p["prev_status"] is None:
         return dict(p, why="made before this feature existed")
-    if p["paid_at"] < datetime.now() - timedelta(hours=REVERT_HOURS):
+    if not admin and p["paid_at"] < datetime.now() - timedelta(hours=REVERT_HOURS):
         return dict(p, why="older than %d hours" % REVERT_HOURS)
     if not sub or sub["expiry_date"] != p["period_to"]:
         return dict(p, why="the expiry was changed after it")
     return dict(p, why="")
 
 
-def undo_renewal(sub, p):
-    """Undo renewal payment p (from revertable()): expiry, status and package back, money it took from the balance back,
-    the reseller's cost refunded, the payment row removed, RADIUS rewritten. The caller commits.
-    Returns (back to the balance, refunded to the reseller); ValueError when the balance it added was already spent."""
-    # the payment row first, locked until the commit: a second revert of the same renewal (another tab, a replayed
-    # request) waits here, then finds it gone, so the reseller is never refunded twice
-    if not q("SELECT id FROM payments WHERE id = %s FOR UPDATE", (p["id"],), one=True):
-        raise ValueError("Not reverted: this renewal was already reverted.")
-    # the customer as they are now (locked too): a payment made since the page was read is kept
-    sub = q("SELECT * FROM subscribers WHERE id = %s FOR UPDATE", (sub["id"],), one=True) or sub
-    if sub.get("expiry_date") != p["period_to"]:
-        raise ValueError("Not reverted: the customer's expiry was changed after this renewal.")
-    fb = float(p["from_balance"] or 0)
-    new_bal = round(float(sub["balance"] or 0) + fb, 2)
-    if new_bal < 0:
-        raise ValueError("Not reverted: the money this renewal added to the customer's balance (%.2f) has already been spent." % -fb)
-    plan_id = p["prev_plan_id"] or sub["plan_id"]
-    x("UPDATE subscribers SET expiry_date = %s, expiry_time = %s, status = %s, plan_id = %s, balance = %s WHERE id = %s",
-      (p["prev_expiry"], p["prev_expiry_time"], p["prev_status"] or "active", plan_id, new_bal, sub["id"]))
-    if fb:
-        insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
-               (sub["id"], fb, new_bal, "Reverted renewal #%d" % p["id"], g.me["username"]))
-    refunded = 0.0
-    if p["payer_id"] and p["cost"] and p.get("cost_paid", 1):     # auto renew does not take it (cost_paid = 0)
-        refunded = float(p["cost"])
-        with get_db().cursor() as cur:
-            cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s", (refunded, p["payer_id"]))
-            cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (p["payer_id"],))
-            after = cur.fetchone()["balance"]
-            cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) "
-                        "VALUES (%s, %s, %s, 'activation', %s, %s)",
-                        (p["payer_id"], refunded, after, ("Reverted renewal of %s" % sub["username"])[:255], g.me["username"]))
-    # the margins it gave the sellers above (mod_subs.credit_upline) are taken back
-    with get_db().cursor() as cur:
-        cur.execute("SELECT user_id, amount FROM payment_credits WHERE payment_id = %s", (p["id"],))
-        for c in cur.fetchall():
-            cur.execute("UPDATE panel_admins SET balance = balance - %s WHERE id = %s", (c["amount"], c["user_id"]))
-            cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (c["user_id"],))
-            cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) "
-                        "VALUES (%s, %s, %s, 'profit', %s, %s)",
-                        (c["user_id"], -float(c["amount"]), float(cur.fetchone()["balance"]),
-                         ("Reverted profit: renewal of %s" % sub["username"])[:255], g.me["username"]))
-        cur.execute("DELETE FROM payment_credits WHERE payment_id = %s", (p["id"],))
-    x("DELETE FROM payments WHERE id = %s", (p["id"],))
-    plan = q("SELECT * FROM plans WHERE id = %s", (plan_id,), one=True)
-    with get_db().cursor() as cur:
-        radius.sync_subscriber(cur, sub["username"], plan, p["prev_status"] or "active", p["prev_expiry"], sub["static_ip"])
-        if p["prev_expiry"] and p["prev_expiry"] < date.today():
-            try:                     # back to expired: the live session drops to the expired policy / is refused
-                cur.execute("INSERT INTO coa_queue (username, reason, created_by) VALUES (%s, 'reverted', %s)",
-                            (sub["username"], g.me["username"][:64]))
-            except Exception as exc:
-                if db.is_lock_error(exc):         # audit E6: a rolled-back transaction must not be carried on
-                    raise
-    audit("renewal_reverted", sub["username"], "payment #%d %.2f, expiry back to %s%s" % (
-        p["id"], float(p["amount"] or 0), p["prev_expiry"], ", refunded %.2f to the reseller" % refunded if refunded else ""))
-    return fb, refunded
-
-
 @route("/subscribers/<int:sid>/revert", module="subscribers", methods=["POST"])
+@core.money_retry
+@core.idempotent("revert", target=lambda k: k["sid"])
 def subscriber_revert(sid):
+    """Revert Last Invoice: voids the customer's last renewal through voidlib.void_payment. Nothing is deleted; a reason is required."""
+    import voidlib
+    if not core.can_fn("sub.revert"):
+        abort(403)
     sub = q("SELECT * FROM subscribers WHERE id = %s", (sid,), one=True) or abort(404)
-    p = revertable(sid)
+    names = core.my_downline()
+    if names is not None and sub["created_by"] not in names:
+        abort(403)
     back = redirect(url_for("subscriber_view", sid=sid))
+    p = revertable(sid)
     if not p or p["why"]:
         flash("Nothing to revert%s." % ((": the last renewal was " + p["why"]) if p else ""), "error")
         return back
     if str(p["id"]) != request.form.get("payment_id", ""):
         flash("The last renewal changed meanwhile. Reload the page and try again.", "error")
         return back
+    reason = (request.form.get("reason") or "").strip() or "Revert Last Invoice"
     try:
-        fb, refunded = undo_renewal(sub, p)
-    except ValueError as e:
-        flash(str(e), "error")
+        voidlib.void_payment(p["id"], reason, max_age_hours=None if g.me["role"] == "admin" else REVERT_HOURS)
+    except voidlib.VoidRefused as e:
+        get_db().rollback()
+        flash("Not reverted: %s" % e, "error")
         return back
     commit()
-    flash("Renewal reverted: expiry back to %s%s%s." % (
-        p["prev_expiry"].strftime("%d %b %Y") if p["prev_expiry"] else "none",
-        ", %.2f back to the customer's balance" % fb if fb > 0 else "", ", %.2f back to the reseller" % refunded if refunded else ""),
-        "success")
+    flash("Renewal reverted: expiry back to %s. Nothing was deleted: the payment is marked void." % (
+        p["prev_expiry"].strftime("%d %b %Y") if p["prev_expiry"] else "none"), "success")
     return back
 
 
@@ -362,20 +315,24 @@ def charges_bulk():
         if act == "paid" and not r["paid"]:
             if x("UPDATE sub_charges SET paid = 1, paid_at = NOW() WHERE id = %s AND paid = 0", (r["id"],)) != 1:
                 continue                   # another request already marked it paid: no second payment (audit C4)
-            insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by) "
-                   "VALUES (%s, %s, %s, 0, 'cash', %s, %s)", (r["subscriber_id"], r["username"], r["amount"],
-                                                            "Extra fee: " + r["name"], g.me["username"]))
+            insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by, charge_id) "
+                   "VALUES (%s, %s, %s, 0, 'cash', %s, %s, %s)", (r["subscriber_id"], r["username"], r["amount"],
+                                                                "Extra fee: " + r["name"], g.me["username"], r["id"]))
             n += 1
         elif act == "unpaid" and r["paid"]:
-            if q("SELECT 1 AS x FROM payments WHERE subscriber_id = %s AND days_added = 0 AND note LIKE %s AND note LIKE %s LIMIT 1",
+            if q("SELECT 1 AS x FROM payments_live WHERE subscriber_id = %s AND days_added = 0 AND note LIKE %s AND note LIKE %s LIMIT 1",
                  (r["subscriber_id"], "Extra fee: " + r["name"].replace("%", "\\%").replace("_", "\\_") + "%", "%receipt CR-%")):
                 continue                   # paid through a collection receipt: void the receipt instead (audit C3)
-            x("UPDATE sub_charges SET paid = 0, paid_at = NULL WHERE id = %s", (r["id"],))
-            # the payment that marking it paid wrote (same customer, amount and note) goes too
-            pay = q("SELECT id FROM payments WHERE subscriber_id = %s AND amount = %s AND note = %s AND days_added = 0 "
-                    "ORDER BY id DESC LIMIT 1", (r["subscriber_id"], r["amount"], "Extra fee: " + r["name"]), one=True)
-            if pay:
-                x("DELETE FROM payments WHERE id = %s", (pay["id"],))
+            # the payment that marking it paid wrote is found by the charge's id and VOIDED (marked, never deleted; the void reopens the
+            # charge); a payment made before ids were kept is not guessed from its note: use an ordinary correction (S6, D-S6-3)
+            import voidlib
+            pay = q("SELECT id FROM payments_live WHERE charge_id = %s AND voided_at IS NULL ORDER BY id DESC LIMIT 1", (r["id"],), one=True)
+            if not pay:
+                continue
+            try:
+                voidlib.void_payment(pay["id"], "Charge marked unpaid", locked=True)
+            except voidlib.VoidRefused:
+                continue
             n += 1
         elif act == "delete":
             if r["paid"]:

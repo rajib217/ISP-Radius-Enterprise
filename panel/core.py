@@ -737,7 +737,7 @@ def sub_filters(args):
     elif status == "grace":
         where.append(GRACE_ON)
     elif status == "renewed":                 # renewed by the system from the customer's balance (maintenance.py)
-        where.append("s.id IN (SELECT subscriber_id FROM payments WHERE days_added > 0 AND received_by = 'auto' "
+        where.append("s.id IN (SELECT subscriber_id FROM payments_live WHERE days_added > 0 AND received_by = 'auto' "
                      "AND paid_at >= NOW() - INTERVAL 7 DAY)")
     if args.get("seller"):
         where.append("s.created_by = %s")
@@ -761,7 +761,7 @@ def sub_filters(args):
     act = [args.get(k, "") for k in ("act_from", "act_to")]
     act = [v if re.match(r"^\d{4}-\d{2}-\d{2}$", v) else "" for v in act]
     if act[0] or act[1]:
-        sub = "s.id IN (SELECT subscriber_id FROM payments WHERE days_added > 0"
+        sub = "s.id IN (SELECT subscriber_id FROM payments_live WHERE days_added > 0"
         if act[0]:
             sub += " AND paid_at >= %s"
             params.append(act[0])

@@ -2818,10 +2818,11 @@ def t_s6_refusals():
     cid = run("INSERT INTO collections (receipt_no, subscriber_id, username, collector_id, amount, method, status) VALUES (%s,%s,'x',%s,500,'cash','posted')", (uniq("CR-V"), s6, admin_id()))
     run("UPDATE payments SET collection_id=%s WHERE id=%s", (cid, p6))
     refused("a payment of a collection receipt", p6)
-    s7 = cust("v4")
+    _rid, rname7 = mk_reseller(5000)
+    s7 = cust("v4", created_by=rname7)
     p7 = _renew(s7)
     run("INSERT INTO portal_payments (subscriber_id, amount, fee, days, token, payment_id, status, payment_ref) VALUES (%s,500,0,30,%s,%s,'completed',%s)", (s7, uniq("pt"), uniq("PAY"), p7))
-    refused("a gateway payment (part 4)", p7)
+    refused("a seller's customer's bKash renewal whose seller credit has no exact link (E3, S6 part 3)", p7)
     refused("a payment that does not exist", 99999999)
     f.done()
 
@@ -2912,6 +2913,288 @@ def t_s6_scan():
     assert pid in [r["payment_id"] for r in allq(stmts[1].replace("%", "%%"))], "the list of old renewals does not show payment %d" % pid
     for st in stmts[2:]:
         allq(st.replace("%", "%%"))
+
+
+# ---- S6 part 3: collection void and Revert Last Invoice through voidlib; E3 (bKash renewal); C6 (TrxID of a voided receipt)
+def _void_c(cid, reason="test void", commit=True):
+    import voidlib
+    app, core = X["app"], X["core"]
+    with app.test_request_context("/"):
+        from flask import g
+        g.me = {"username": "admin", "role": "admin", "id": admin_id()}
+        try:
+            vid = voidlib.void_collection(cid, reason)
+            if commit:
+                core.commit()
+            return ("ok", vid)
+        except voidlib.VoidRefused as e:
+            core.get_db().rollback()
+            return ("refused", str(e))
+
+
+def _receipt(sid, amount, **data):
+    """A collection through the real form; returns the collections row."""
+    pay(mk_collector(), sid, amount, uniq("rc"), **data)
+    return one("SELECT * FROM collections WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (sid,))
+
+
+def _void_state2():
+    return _void_state() + (one("SELECT COUNT(*) c FROM payments")["c"], one("SELECT COUNT(*) c FROM sub_ledger")["c"], one("SELECT COUNT(*) c FROM sub_charges WHERE paid=1")["c"],
+                            one("SELECT COUNT(*) c FROM collections WHERE status='void'")["c"])
+
+
+@test("S6.collection_void_effects", "S6 part 3 / C1 / C5 (a receipt void undoes the renewal, reopens the charge by id and takes the extra balance back; every row stays, marked; the links are exact)")
+def t_s6_coll():
+    f = Failures()
+    sid = cust("cv1")
+    ch = run("INSERT INTO sub_charges (subscriber_id, name, amount) VALUES (%s,'Cable',200)", (sid,))
+    exp0 = one("SELECT expiry_date e FROM subscribers WHERE id=%s", (sid,))["e"]
+    pay(mk_collector(), sid, 700, uniq("cv"))
+    c = one("SELECT * FROM collections WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (sid,))
+    f.expect(c is not None and c["links_exact"] == 1, "the new receipt is missing or not marked as exactly linked")
+    if c is None:
+        f.done()
+    f.expect(one("SELECT COUNT(*) c FROM payments WHERE collection_id=%s", (c["id"],))["c"] == 2, "the renewal and the charge payment do not both name the receipt by id")
+    pays0 = one("SELECT COUNT(*) c FROM payments")["c"]
+    r = _void_c(c["id"], "taken from the wrong customer")
+    f.expect(r[0] == "ok", "void refused: %s" % (r,))
+    f.expect(one("SELECT expiry_date e FROM subscribers WHERE id=%s", (sid,))["e"] == exp0, "the expiry is not back")
+    f.expect(one("SELECT paid FROM sub_charges WHERE id=%s", (ch,))["paid"] == 0, "the charge was not reopened")
+    f.expect(one("SELECT COUNT(*) c FROM payments")["c"] == pays0 and one("SELECT COUNT(*) c FROM payments WHERE collection_id=%s AND voided_at IS NOT NULL", (c["id"],))["c"] == 2,
+             "a payment row was deleted or not marked")
+    cc = one("SELECT status, void_by, void_reason FROM collections WHERE id=%s", (c["id"],))
+    f.expect(cc["status"] == "void" and cc["void_reason"] == "taken from the wrong customer", "the receipt is not marked void: %s" % (cc,))
+    v = one("SELECT id FROM payment_voids WHERE source_table='collections' AND source_id=%s", (c["id"],))
+    f.expect(v and one("SELECT COUNT(*) c FROM void_lines WHERE void_id=%s", (v["id"],))["c"] >= 4, "the void record has too few lines")
+    f.expect(_void_c(c["id"], "again")[0] == "refused", "a second void was accepted")
+    # a part payment: no renewal, the charge is paid and the rest waits in the balance; the void takes the balance money back by its id
+    s2 = cust("cv1")
+    ch2 = run("INSERT INTO sub_charges (subscriber_id, name, amount) VALUES (%s,'Cable',200)", (s2,))
+    pay(mk_collector(), s2, 300, uniq("cv"))
+    c2 = one("SELECT * FROM collections WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (s2,))
+    f.expect(c2 is not None and abs(balance_of("subscribers", s2) - 100) < 0.01, "set-up: the rest did not wait in the balance (%s)" % (balance_of("subscribers", s2),))
+    f.expect(one("SELECT COUNT(*) c FROM sub_ledger WHERE collection_id=%s", (c2["id"],))["c"] >= 1, "the balance line does not name the receipt by id")
+    f.expect(_void_c(c2["id"], "part payment void")[0] == "ok" and abs(balance_of("subscribers", s2)) < 0.01 and one("SELECT paid FROM sub_charges WHERE id=%s", (ch2,))["paid"] == 0,
+             "the part payment was not undone (balance %s)" % (balance_of("subscribers", s2),))
+    f.done()
+
+
+@test("S6.collection_void_old_receipt", "S6 part 3 / owner decision 2026-12-23 (a receipt made before the id links is voided by its unique receipt number; a charge payment known only by the charge's name is refused)")
+def t_s6_old_receipt():
+    f = Failures()
+    sid = cust("cv2")
+    c = _receipt(sid, 500)
+    run("UPDATE collections SET links_exact=0 WHERE id=%s", (c["id"],))                       # as a receipt of the old release
+    run("UPDATE payments SET collection_id=NULL WHERE subscriber_id=%s AND days_added>0", (sid,))
+    run("UPDATE sub_ledger SET collection_id=NULL WHERE subscriber_id=%s", (sid,))
+    exp0 = days_left(sid)
+    r = _void_c(c["id"], "old receipt")
+    f.expect(r[0] == "ok" and days_left(sid) < 0, "the old receipt was not voided by its number: %s" % (r,))
+    s2 = cust("cv2")
+    ch = run("INSERT INTO sub_charges (subscriber_id, name, amount) VALUES (%s,'Cable',200)", (s2,))
+    c2 = _receipt(s2, 700)
+    run("UPDATE collections SET links_exact=0 WHERE id=%s", (c2["id"],))
+    run("UPDATE payments SET charge_id=NULL WHERE subscriber_id=%s AND days_added=0", (s2,))   # known only by the charge's name
+    st = _void_state2()
+    r2 = _void_c(c2["id"], "old receipt with a name-only charge")
+    f.expect(r2[0] == "refused" and _void_state2() == st, "a name-only charge payment was voided (%s) or something changed" % (r2,))
+    f.done()
+
+
+@test("S6.collection_void_trxid_and_pos", "S6 part 3 / C6 / D-S6-1 / E5 (voiding a bKash receipt releases its TrxID, a POS receipt its slip; before the void both stay blocked)")
+def t_s6_coll_trx():
+    f = Failures()
+    trx = new_trx()
+    sid = cust("cv3")
+    c = _receipt(sid, 500, method="bkash", trx_id=trx)
+    f.expect(c["trx_id"] == trx and claim_of(trx), "set-up: the bKash receipt has no TrxID or claim")
+    f.expect(attempt("manual top-up", trx) is None and len(booked_rows(trx)) == 1, "set-up: the TrxID was bookable while the receipt stood")
+    r = _void_c(c["id"], "wrong TrxID typed")
+    f.expect(r[0] == "ok", "void refused: %s" % (r,))
+    f.expect(one("SELECT trx_id FROM collections WHERE id=%s", (c["id"],))["trx_id"] is None, "the receipt still holds the TrxID")
+    f.expect(claim_of(trx)["state"] == "released", "the claim was not released")
+    v = one("SELECT trx_released FROM payment_voids WHERE source_table='collections' AND source_id=%s", (c["id"],))
+    f.expect(v and v["trx_released"] == trx, "the void record does not keep the TrxID: %s" % (v,))
+    f.expect(attempt("manual top-up", trx) is None and len(booked_rows(trx)) == 1, "the released TrxID could not be booked again")
+    s2 = cust("cv3")
+    code = ("P" + uniq("pz")).upper()[:10]
+    c2 = _receipt(s2, 500, method="pos", approval=code, last4="1234")
+    s3 = cust("cv3")
+    pay(mk_collector(), s3, 500, uniq("rc"), method="pos", approval=code, last4="1234")
+    f.expect(len(_pos_posted(code)) == 1, "set-up: the slip was bookable twice")
+    r2 = _void_c(c2["id"], "wrong customer")
+    f.expect(r2[0] == "ok", "POS void refused: %s" % (r2,))
+    pay(mk_collector(), s3, 500, uniq("rc"), method="pos", approval=code, last4="1234")
+    f.expect(len(_pos_posted(code)) == 1 and one("SELECT COUNT(*) c FROM collections WHERE subscriber_id=%s AND status='posted'", (s3,))["c"] == 1, "the released slip could not be booked again")
+    f.done()
+
+
+@test("S6.collection_void_refusals", "S6 part 3 (a receipt void is refused and changes nothing when the customer was renewed again, when the balance money was spent, when it is already void; the route is Administrator-only and needs a reason)")
+def t_s6_coll_refusals():
+    f = Failures()
+    s1 = cust("cv4")
+    c1 = _receipt(s1, 500)
+    _renew(s1)
+    st = _void_state2()
+    r = _void_c(c1["id"], "renewed again meanwhile")
+    f.expect(r[0] == "refused" and _void_state2() == st, "a receipt whose renewal is not the last one was voided: %s" % (r,))
+    s2 = cust("cv4")
+    c2 = _receipt(s2, 500, method="cash")
+    s3 = cust("cv4", expired=False)
+    c3 = _receipt(s3, 100) if one("SELECT 1 x FROM sub_charges WHERE subscriber_id=%s", (s3,)) else None
+    s4 = cust("cv4", expired=False)
+    run("INSERT INTO sub_charges (subscriber_id, name, amount) VALUES (%s,'Dev',50)", (s4,))
+    c4 = _receipt(s4, 50)
+    f.expect(c4 is not None and c4["status"] == "posted", "set-up: the charge receipt was not made")
+    run("INSERT INTO collections (receipt_no, subscriber_id, username, collector_id, amount, method, status, links_exact) VALUES (%s,%s,'x',%s,100,'cash','posted',1)", (uniq("CR-Q"), s4, admin_id()))
+    cx = one("SELECT id FROM collections WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (s4,))["id"]
+    lid = run("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, collection_id) VALUES (%s,100,100,'x','admin',%s)", (s4, cx))
+    run("UPDATE subscribers SET balance=0 WHERE id=%s", (s4,))                              # the 100 it left in the balance was spent
+    st = _void_state2()
+    r2 = _void_c(cx, "balance spent")
+    f.expect(r2[0] == "refused" and _void_state2() == st, "a receipt whose balance money was spent was voided: %s" % (r2,))
+    f.expect(_void_c(c2["id"], "ab")[0] == "refused", "a two-letter reason was accepted")
+    f.expect(_void_c(c2["id"], "fine")[0] == "ok" and _void_c(c2["id"], "again please")[0] == "refused", "void then void again")
+    rid, rname = mk_reseller(100)
+    code = client(rid).post("/collections/%d/void" % c4["id"], data={"_csrf": "ci", "reason": "not allowed"}).status_code
+    f.expect(code == 403 and one("SELECT status FROM collections WHERE id=%s", (c4["id"],))["status"] == "posted", "a non-administrator could void (HTTP %s)" % code)
+    f.done()
+
+
+@test("S6.collection_void_concurrent", "S6 part 3 (three void requests for one receipt at the same moment: one is done, the reseller is refunded once)")
+def t_s6_coll_race():
+    f = Failures()
+    for rep in range(2):
+        rid, rname = mk_reseller(5000)
+        sid = cust("cv5", created_by=rname)
+        bal0 = balance_of("panel_admins", rid)
+        c = _receipt(sid, 500)
+        f.expect(abs(balance_of("panel_admins", rid) - (bal0 - 400)) < 0.01, "set-up: the reseller was not charged (%.2f)" % balance_of("panel_admins", rid))
+        res = together([lambda: client(admin_id()).post("/collections/%d/void" % c["id"], data={"_csrf": "ci", "reason": "race void"}).status_code for _ in range(3)])
+        f.expect(all(r in (200, 302) for r in res), "run %d: answers %s" % (rep, res))
+        f.expect(one("SELECT COUNT(*) c FROM payment_voids WHERE source_table='collections' AND source_id=%s", (c["id"],))["c"] == 1, "run %d: not exactly one void" % rep)
+        f.expect(abs(balance_of("panel_admins", rid) - bal0) < 0.01, "run %d: the reseller balance is %.2f (was %.2f)" % (rep, balance_of("panel_admins", rid), bal0))
+    f.done()
+
+
+@test("S6.revert_route", "S6 part 3 / D-S6-4 (Revert Last Invoice: the Administrator can revert a renewal older than 48 hours; the payment stays, marked void; a reason is kept; a stale page is refused; nobody else is limited differently than before)")
+def t_s6_revert():
+    f = Failures()
+    sid = cust("rv1")
+    pid = _renew(sid)
+    run("UPDATE payments SET paid_at = NOW() - INTERVAL 5 DAY WHERE id=%s", (pid,))
+    adm = client(admin_id())
+    r = adm.post("/subscribers/%d/revert" % sid, data={"_csrf": "ci", "payment_id": str(pid + 999), "reason": "stale page"})
+    f.expect(one("SELECT voided_at FROM payments WHERE id=%s", (pid,))["voided_at"] is None, "a stale page reverted the renewal")
+    adm.post("/subscribers/%d/revert" % sid, data={"_csrf": "ci", "payment_id": str(pid), "reason": "customer asked"})
+    p = one("SELECT voided_at, void_id FROM payments WHERE id=%s", (pid,))
+    f.expect(p["voided_at"] is not None and one("SELECT reason FROM payment_voids WHERE id=%s", (p["void_id"],))["reason"] == "customer asked", "the Administrator could not revert a 5-day-old renewal, or the reason was lost")
+    f.expect(days_left(sid) < 0, "the expiry is not back")
+    f.expect(one("SELECT COUNT(*) c FROM payments WHERE id=%s", (pid,))["c"] == 1, "the payment row is gone")
+    s2 = cust("rv1")
+    p2 = _renew(s2)
+    run("UPDATE payments SET paid_at = NOW() - INTERVAL 5 DAY WHERE id=%s", (p2,))
+    r2 = _void(p2, "an assistant", commit=True) if False else None
+    import voidlib
+    with X["app"].test_request_context("/"):
+        from flask import g
+        g.me = {"username": "x", "role": "support", "id": 0}
+        try:
+            voidlib.void_payment(p2, "limited", max_age_hours=48)
+            f.expect(False, "a person with the 48-hour limit voided a 5-day-old renewal")
+        except voidlib.VoidRefused:
+            X["core"].get_db().rollback()
+    f.done()
+
+
+@test("S6.revert_bkash_renewal", "S6 part 3 / E3 / D-S6-2 (reverting a bKash renewal moves the customer's paid money into the balance and takes the seller's credit back by its exact link; its TrxID stays booked; an older renewal without the link is refused)")
+def t_s6_e3():
+    f = Failures()
+    app, core, B = X["app"], X["core"], X["B"]
+
+    def portal(sid, trx):
+        pid = run("INSERT INTO portal_payments (subscriber_id, amount, fee, days, token, payment_id) VALUES (%s,500,0,30,%s,%s)", (sid, uniq("pt"), uniq("PAY")))
+        with app.test_request_context("/"):
+            B.settle_portal(core.q("SELECT * FROM portal_payments WHERE id=%s", (pid,), one=True), {"trxID": trx, "amount": "500.00"})
+        return one("SELECT id, payment_ref FROM portal_payments WHERE id=%s", (pid,))
+    trx = new_trx()
+    s1 = cust("e3a")
+    row = portal(s1, trx)
+    f.expect(row["payment_ref"] and days_left(s1) >= 27, "set-up: the portal payment did not renew")
+    bal0 = balance_of("subscribers", s1)
+    r = _void(row["payment_ref"], "customer wants a refund")
+    f.expect(r[0] == "ok", "void refused: %s" % (r,))
+    f.expect(abs(balance_of("subscribers", s1) - (bal0 + 500)) < 0.01, "the money paid on bKash is not in the customer's balance (%.2f)" % balance_of("subscribers", s1))
+    f.expect(days_left(s1) < 0, "the expiry is not back")
+    c = claim_of(trx)
+    f.expect(c is not None and c["state"] == "booked", "the TrxID of the kept money was released or lost: %s" % (c,))
+    f.expect(attempt("manual top-up", trx) is None and not booked_rows(trx)[1:] and one("SELECT COUNT(*) c FROM topups WHERE trx_id=%s", (trx,))["c"] == 0, "the TrxID of money that stays in the balance could be booked again")
+    rid, rname = mk_reseller(5000)
+    s2 = cust("e3b", created_by=rname)
+    bal_r = balance_of("panel_admins", rid)
+    row2 = portal(s2, new_trx())
+    link = one("SELECT id, user_id, amount FROM user_ledger WHERE payment_id=%s AND amount>0", (row2["payment_ref"],))
+    f.expect(link is not None and link["user_id"] == rid, "set-up: the seller's credit does not name the renewal: %s" % (link,))
+    r2 = _void(row2["payment_ref"], "seller customer refund")
+    f.expect(r2[0] == "ok", "void refused: %s" % (r2,))
+    f.expect(abs(balance_of("panel_admins", rid) - bal_r) < 0.01, "the seller's credit and cost were not both undone (%.2f, was %.2f)" % (balance_of("panel_admins", rid), bal_r))
+    s3 = cust("e3c", created_by=rname)
+    row3 = portal(s3, new_trx())
+    run("UPDATE user_ledger SET payment_id=NULL WHERE payment_id=%s", (row3["payment_ref"],))      # made before the links
+    st = _void_state2()
+    r3 = _void(row3["payment_ref"], "old gateway renewal")
+    f.expect(r3[0] == "refused" and _void_state2() == st, "an old gateway renewal of a seller's customer was voided without its exact credit link: %s" % (r3,))
+    f.done()
+
+
+@test("S6.no_hard_deletes_in_void_paths", "S6 part 3 (the receipt void and Revert Last Invoice no longer delete payments or profit rows)", kind="control")
+def t_s6_nodelete():
+    for rel in ("mod_collect.py", "mod_extras.py"):
+        text = open(os.path.join(ROOT, "panel", rel), encoding="utf-8").read()
+        assert "DELETE FROM payments" not in text and "DELETE FROM payment_credits" not in text, "%s still deletes payments or profit rows" % rel
+    assert "def undo_renewal" not in open(os.path.join(ROOT, "panel", "mod_extras.py"), encoding="utf-8").read(), "the deleting undo_renewal still exists"
+
+
+@test("S6.charge_unpaid_voids", "S6 part 3 (marking a charge unpaid in bulk voids the payment written by marking it paid, found by the charge's id; the row stays, marked; the charge can be paid again)")
+def t_s6_charge():
+    f = Failures()
+    sid = cust("cu1", expired=False)
+    ch = run("INSERT INTO sub_charges (subscriber_id, name, amount) VALUES (%s,'Cable',200)", (sid,))
+    adm = client(admin_id())
+    adm.post("/subscribers/charges/bulk", data={"_csrf": "ci", "action": "paid", "ids": str(ch)})
+    p = one("SELECT id, charge_id FROM payments WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (sid,))
+    f.expect(p is not None and p["charge_id"] == ch, "set-up: the payment does not name its charge")
+    adm.post("/subscribers/charges/bulk", data={"_csrf": "ci", "action": "unpaid", "ids": str(ch)})
+    f.expect(one("SELECT paid FROM sub_charges WHERE id=%s", (ch,))["paid"] == 0, "the charge is still paid")
+    q2 = one("SELECT voided_at FROM payments WHERE id=%s", (p["id"],))
+    f.expect(q2 is not None and q2["voided_at"] is not None, "the payment was deleted or not marked void")
+    adm.post("/subscribers/charges/bulk", data={"_csrf": "ci", "action": "paid", "ids": str(ch)})
+    f.expect(one("SELECT paid FROM sub_charges WHERE id=%s", (ch,))["paid"] == 1 and one("SELECT COUNT(*) c FROM payments WHERE charge_id=%s AND voided_at IS NULL", (ch,))["c"] == 1, "the charge could not be paid again")
+    f.done()
+
+
+@test("S6.readers_exclude_void", "S6 part 3 (a voided payment is not counted or listed anywhere it was before: payments list, dashboard, daily report, reports, accounting summary, the customer's payments, the profit report; its row is still in the table)")
+def t_s6_readers():
+    f = Failures()
+    rid, rname = mk_reseller(5000)
+    sid = cust("rd1", created_by=rname)
+    adm = client(admin_id())
+    pid = _renew(sid, amount="777.77")
+    uname = one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+    pages = ["/payments", "/", "/reports/daily", "/reports", "/reports?tab=profit", "/accounting/summary", "/ledger"]   # the customer's own page also lists the notice that was SENT to him ("payment received"): a message record, not a total
+    before = {u: adm.get(u).get_data(as_text=True) for u in pages}
+    f.expect("777.77" in before["/payments"], "set-up: the payment is not on the payments page before the void")
+    run("UPDATE payment_credits SET amount=amount WHERE 1=0")
+    r = _void(pid, "reader test")
+    f.expect(r[0] == "ok", "void refused: %s" % (r,))
+    for u in pages:
+        page = adm.get(u).get_data(as_text=True)
+        f.expect(page.count("777.77") < before[u].count("777.77") or "777.77" not in before[u], "%s still shows the voided payment (%d times, was %d)" % (u, page.count("777.77"), before[u].count("777.77")))
+        if "777.77" in page:
+            i = page.index("777.77")
+            f.expect(False, "%s shows 777.77 after the void: ...%s..." % (u, re.sub(r"\s+", " ", page[max(0, i - 160):i + 40])))
+    f.expect(one("SELECT COUNT(*) c FROM payments WHERE id=%s", (pid,))["c"] == 1 and one("SELECT COUNT(*) c FROM payments_live WHERE id=%s", (pid,))["c"] == 0, "the row is gone from the table, or still in the live view")
+    f.done()
 
 
 # ============================================================================================ setup and runner

@@ -76,7 +76,7 @@ def context(sub, sessions):
     out["mac_vendor"] = mod_nas.vendor_of(mac)          # TP-Link, Tenda, ... from the MAC Vendor list
     out["groups"] = [r["groupname"] for r in q("SELECT groupname FROM radusergroup WHERE username = %s ORDER BY priority",
                                                 (user,))]
-    out["last_activation"] = q("SELECT paid_at FROM payments WHERE subscriber_id = %s AND days_added > 0 "
+    out["last_activation"] = q("SELECT paid_at FROM payments_live WHERE subscriber_id = %s AND days_added > 0 "
                                "ORDER BY id DESC LIMIT 1", (sid,), one=True)
     import mod_extras
     out["revert"] = mod_extras.revertable(sid) if core.can_fn("sub.revert") else None
@@ -98,7 +98,7 @@ def context(sub, sessions):
 def tabs(sub, sessions):
     sid, user = sub["id"], sub["username"]
     t = {}
-    t["payments"] = q("SELECT * FROM payments WHERE subscriber_id = %s ORDER BY id DESC LIMIT 300", (sid,))
+    t["payments"] = q("SELECT * FROM payments_live WHERE subscriber_id = %s ORDER BY id DESC LIMIT 300", (sid,))
     t["charges"] = q("SELECT * FROM sub_charges WHERE subscriber_id = %s ORDER BY id DESC LIMIT 300", (sid,))
     try:
         t["notifs"] = q("SELECT kind, title, body, created_by, created_at, read_at FROM sub_notifications "

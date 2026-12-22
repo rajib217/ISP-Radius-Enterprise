@@ -22,13 +22,13 @@ def build(cur, day):
     start, end = day, day + timedelta(days=1)
     d = {"day": day}
     p = _one(cur, "SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total, SUM(days_added > 0) AS renewals "
-                  "FROM payments WHERE paid_at >= %s AND paid_at < %s", (start, end))
+                  "FROM payments_live WHERE paid_at >= %s AND paid_at < %s", (start, end))
     d["pay"] = {"n": int(p.get("n") or 0), "total": float(p.get("total") or 0), "renewals": int(p.get("renewals") or 0)}
     d["by_method"] = [{"method": r["method"] or "other", "n": int(r["n"]), "total": float(r["total"])} for r in _all(
-        cur, "SELECT method, COUNT(*) AS n, SUM(amount) AS total FROM payments WHERE paid_at >= %s AND paid_at < %s "
+        cur, "SELECT method, COUNT(*) AS n, SUM(amount) AS total FROM payments_live WHERE paid_at >= %s AND paid_at < %s "
              "GROUP BY method ORDER BY total DESC", (start, end))]
     d["by_person"] = [{"who": r["received_by"] or "—", "n": int(r["n"]), "total": float(r["total"])} for r in _all(
-        cur, "SELECT received_by, COUNT(*) AS n, SUM(amount) AS total FROM payments WHERE paid_at >= %s AND paid_at < %s "
+        cur, "SELECT received_by, COUNT(*) AS n, SUM(amount) AS total FROM payments_live WHERE paid_at >= %s AND paid_at < %s "
              "GROUP BY received_by ORDER BY total DESC LIMIT 15", (start, end))]
     try:
         e = _one(cur, "SELECT COALESCE(SUM(CASE WHEN kind = 'expense' THEN amount END), 0) AS spent, "
@@ -39,7 +39,7 @@ def build(cur, day):
         d["spent"], d["other_in"] = 0.0, 0.0
     # the company's own income: the office's own customers' payments plus the balance resellers bought (a reseller's
     # customer pays the reseller; "Collected" above counts every payment recorded, theirs too)
-    own = _one(cur, "SELECT COALESCE(SUM(p.amount), 0) AS t FROM payments p WHERE p.paid_at >= %s AND p.paid_at < %s AND "
+    own = _one(cur, "SELECT COALESCE(SUM(p.amount), 0) AS t FROM payments_live p WHERE p.paid_at >= %s AND p.paid_at < %s AND "
                + db.OWN_PAYMENT, (start, end))
     try:
         tops = _one(cur, "SELECT COALESCE(SUM(" + db.TOPUP_AMOUNT + "), 0) AS t " + db.TOPUP_FROM +

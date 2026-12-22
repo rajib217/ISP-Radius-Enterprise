@@ -1477,3 +1477,18 @@ CREATE TABLE IF NOT EXISTS void_lines (
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS voided_at DATETIME NULL;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS void_id INT UNSIGNED NULL;
 ALTER TABLE payment_credits ADD COLUMN IF NOT EXISTS voided_at DATETIME NULL;
+
+-- S6 part 3: exact links written from now on. A collection receipt names its balance lines (sub_ledger.collection_id) and its renewal
+-- (payments.collection_id, already used for charge payments); collections.links_exact = 1 marks a receipt made with these links, so its
+-- void uses ids only. A receipt made before has links_exact = 0 and is voided by its unique receipt number (owner decision 2026-12-23).
+-- A seller's credit for a customer's bKash renewal names that renewal (user_ledger.payment_id), so a revert can take exactly it back.
+ALTER TABLE sub_ledger ADD COLUMN IF NOT EXISTS collection_id INT UNSIGNED NULL;
+ALTER TABLE sub_ledger ADD KEY IF NOT EXISTS idx_collection (collection_id);
+ALTER TABLE collections ADD COLUMN IF NOT EXISTS links_exact TINYINT(1) NOT NULL DEFAULT 0;
+ALTER TABLE user_ledger ADD COLUMN IF NOT EXISTS payment_id INT UNSIGNED NULL;
+ALTER TABLE user_ledger ADD KEY IF NOT EXISTS idx_payment (payment_id);
+
+-- S6: the live rows. Totals, lists and reports read these views, so a voided payment (marked, never deleted) is not counted. INVOKER: no
+-- definer account is needed after a restore on another server. Re-created on every apply, so they always match the table's columns.
+CREATE OR REPLACE SQL SECURITY INVOKER VIEW payments_live AS SELECT * FROM payments WHERE voided_at IS NULL;
+CREATE OR REPLACE SQL SECURITY INVOKER VIEW payment_credits_live AS SELECT * FROM payment_credits WHERE voided_at IS NULL;

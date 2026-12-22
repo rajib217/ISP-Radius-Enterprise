@@ -446,7 +446,7 @@ def post(sub, d, amount, method, pos_ref, trx, token):
     boss = core.seller_boss()
     try:
         cid = insert("INSERT INTO collections (receipt_no, subscriber_id, username, collector_id, parent_id, amount, method, pos_ref, "
-                     "trx_id, form_token) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                     "trx_id, form_token, links_exact) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1)",
                      ("tmp-" + secrets.token_hex(8), sub["id"], sub["username"], me["id"], me.get("parent_id"), amount, method,
                       pos_ref, trx, token or None))
     except pymysql.err.IntegrityError as e:
@@ -479,6 +479,8 @@ def post(sub, d, amount, method, pos_ref, trx, token):
                                     label="Collection")
         if not res["ok"]:
             return {"ok": False, "error": res["error"]}
+        if g.get("last_payment"):
+            x("UPDATE payments SET collection_id = %s WHERE id = %s", (cid, g.last_payment))      # S6: the renewal names its receipt by id
         left = round(left - d["package"], 2)
         done.append("renewed to %s" % res["expiry"].strftime("%d %b %Y"))
     # 2. unpaid charges, oldest first, each one only when this money plus what waits in the balance covers it whole
@@ -494,9 +496,9 @@ def post(sub, d, amount, method, pos_ref, trx, token):
                 if cur.rowcount != 1:
                     return {"ok": False, "error": "The customer's balance changed meanwhile. Try again. Nothing was saved."}
                 cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sub["id"],))
-                cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
+                cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, collection_id) VALUES (%s, %s, %s, %s, %s, %s)",
                             (sub["id"], -from_bal, float(cur.fetchone()["balance"]), ("Rest of %s from balance; %s" % (c["name"], note))[:255],
-                             me["username"]))
+                             me["username"], cid))
         x("UPDATE sub_charges SET paid = 1, paid_at = NOW() WHERE id = %s AND paid = 0", (c["id"],))
         insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by, charge_id, collection_id) "
                "VALUES (%s, %s, %s, 0, %s, %s, %s, %s, %s)", (sub["id"], sub["username"], amt, label, ("Extra fee: %s; %s" % (c["name"], note))[:255],
@@ -509,8 +511,8 @@ def post(sub, d, amount, method, pos_ref, trx, token):
             cur.execute("UPDATE subscribers SET balance = balance + %s WHERE id = %s", (left, sub["id"]))
             cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sub["id"],))
             after = float(cur.fetchone()["balance"])
-            cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
-                        (sub["id"], left, after, note[:255], me["username"]))
+            cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, collection_id) VALUES (%s, %s, %s, %s, %s, %s)",
+                        (sub["id"], left, after, note[:255], me["username"], cid))
         done.append("%.2f added to the balance" % left)
     result = "; ".join(done)
     x("UPDATE collections SET result = %s WHERE id = %s", (result[:255], cid))
@@ -729,74 +731,27 @@ def collections():
 
 
 @route("/collections/<int:cid>/void", methods=["POST"])
+@core.money_retry
+@core.idempotent("collection_void", target=lambda k: k["cid"])
 def collection_void(cid):
-    """Administrators only: void a posted collection and undo what it did - the renewal (as Revert Last Invoice: expiry
-    back, the reseller's cost refunded), the charges it paid (unpaid again), the money it left in the balance - and drop
-    its payments, so Payments and the reports no longer count it. Refused (nothing changes) when that is no longer safe."""
+    """Administrators only: void a posted collection and undo what it did - the renewal (the expiry back, the reseller's cost refunded,
+    the upline profit taken back), the charges it paid (reopened by id), the money it left in the balance, its TrxID or POS slip
+    (released) - through voidlib.void_collection. Nothing is deleted: the receipt and its payments are marked void and a void record
+    names every row written. Refused (nothing changes) when that is no longer safe."""
+    import voidlib
     if g.me["role"] != "admin":
         abort(403)
-    c = q("SELECT * FROM collections WHERE id = %s", (cid,), one=True) or abort(404)
+    c = q("SELECT id, receipt_no, status FROM collections WHERE id = %s", (cid,), one=True) or abort(404)
     reason = request.form.get("reason", "").strip()[:255]
     if c["status"] != "posted" or len(reason) < 3:
         flash("Write why the collection is void (a few words)." if c["status"] == "posted" else "Already void.", "error")
         return redirect(url_for("collections"))
-    # claim it first (locked until the commit): a second void of the same receipt (another tab, a replayed request)
-    # changes no row here and stops, so nothing is undone twice
-    with get_db().cursor() as cur:
-        cur.execute("UPDATE collections SET status = 'void', void_by = %s, void_reason = %s, void_at = NOW() "
-                    "WHERE id = %s AND status = 'posted'", (g.me["username"], reason, cid))
-        claimed = cur.rowcount == 1
-    if not claimed:
+    try:
+        voidlib.void_collection(cid, reason)
+    except voidlib.VoidRefused as e:
         get_db().rollback()
-        flash("Already void.", "error")
+        flash("Receipt %s was not voided: %s Nothing was changed." % (c["receipt_no"], e), "error")
         return redirect(url_for("collections"))
-    err = _undo(c)
-    if err:
-        get_db().rollback()
-        flash("Receipt %s was not voided: %s Nothing was changed." % (c["receipt_no"], err), "error")
-        return redirect(url_for("collections"))
-    audit("collection_void", c["username"], "%s %.2f: %s" % (c["receipt_no"], float(c["amount"]), reason))
     commit()
     flash("Receipt %s is void and everything it did was undone." % c["receipt_no"], "success")
     return redirect(url_for("collections"))
-
-
-def _undo(c):
-    """Reverse one collection inside the open transaction. Returns '' or why it cannot be undone."""
-    import mod_extras
-    tag = r"receipt %s([^0-9]|$)" % re.escape(c["receipt_no"])
-    sid = c["subscriber_id"]
-    # 1. what it left in (or, paying a charge, took from) the balance
-    net = float(q("SELECT COALESCE(SUM(amount), 0) AS t FROM sub_ledger WHERE subscriber_id = %s AND note REGEXP %s",
-                  (sid, tag), one=True)["t"] or 0)
-    if net:
-        with get_db().cursor() as cur:
-            cur.execute("UPDATE subscribers SET balance = balance - %s WHERE id = %s AND balance - %s >= 0", (net, sid, net))
-            if cur.rowcount != 1:
-                return "the %.2f it put into the customer's balance has already been spent." % net
-            cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sid,))
-            cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
-                        (sid, -net, float(cur.fetchone()["balance"]), "Void receipt %s" % c["receipt_no"], g.me["username"]))
-    # 2. the charges it paid: unpaid again, their payments gone
-    for p in q("SELECT id, note, charge_id FROM payments WHERE subscriber_id = %s AND days_added = 0 AND "
-               "(collection_id = %s OR (collection_id IS NULL AND note REGEXP %s))", (sid, c["id"], tag)):
-        name = re.match(r"Extra fee: (.*?); ", p["note"] or "")
-        if p.get("charge_id"):         # linked by id: exactly the charge this payment paid, never a charge with the same name (audit C5)
-            x("UPDATE sub_charges SET paid = 0, paid_at = NULL WHERE id = %s AND paid = 1", (p["charge_id"],))
-        elif name:
-            x("UPDATE sub_charges SET paid = 0, paid_at = NULL WHERE subscriber_id = %s AND name = %s AND paid = 1 "
-              "ORDER BY paid_at DESC LIMIT 1", (sid, name.group(1)))
-        x("DELETE FROM payments WHERE id = %s", (p["id"],))
-    # 3. the renewal: only while it is still the customer's last one (as Revert Last Invoice)
-    ren = q("SELECT id FROM payments WHERE subscriber_id = %s AND days_added > 0 AND note REGEXP %s", (sid, tag), one=True)
-    if ren:
-        last = mod_extras.revertable(sid)
-        if not last or last["id"] != ren["id"] or last["why"]:
-            return ("its renewal can no longer be undone (%s)." % (last["why"] if last and last["why"] and last["id"] == ren["id"]
-                                                                   else "the customer was renewed or paid again after it"))
-        sub = q("SELECT * FROM subscribers WHERE id = %s", (sid,), one=True)
-        try:
-            mod_extras.undo_renewal(sub, last)
-        except ValueError as e:
-            return str(e)
-    return ""

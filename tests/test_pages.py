@@ -1186,7 +1186,7 @@ def check_rules(flask_app, ids):
     _prof = adm.get("/reports?tab=profit").get_data(as_text=True)
     adm.post("/subscribers/%d/revert" % _jw["id"], data={"_csrf": "ci", "payment_id": str(_pay1["id"])})
     _b2 = {r["id"]: float(r["balance"]) for r in run_q("SELECT id, balance FROM panel_admins WHERE id IN (%s, %s)", (_rid, _sid3))}
-    _cr2 = one("SELECT COUNT(*) AS n FROM payment_credits WHERE payment_id = %s", (_pay1["id"],))["n"]
+    _cr2 = one("SELECT COUNT(*) AS n FROM payment_credits WHERE voided_at IS NULL AND payment_id = %s", (_pay1["id"],))["n"]
     # the reseller renews the sub-reseller's customer: the sub-reseller (the owner) pays, the reseller gets the margin
     _rc3.post("/subscribers/%d/renew" % _jw["id"], data={"_csrf": "ci", "days": str(_vd), "amount": "0"})
     _b3 = {r["id"]: float(r["balance"]) for r in run_q("SELECT id, balance FROM panel_admins WHERE id IN (%s, %s)", (_rid, _sid3))}
@@ -2664,20 +2664,20 @@ def check_rules(flask_app, ids):
         _ms3.do_renew(_rv, 30, 500.0, "cash", "CI revert twice", notify=False)
         core_commit = __import__("core").commit
         core_commit()
+        import voidlib as _vl
         _p_stale = _mx.revertable(_rv["id"])
-        _sub_stale = one("SELECT * FROM subscribers WHERE id = %s", (_rv["id"],))
-        _mx.undo_renewal(_sub_stale, _p_stale)
+        _vl.void_payment(_p_stale["id"], "CI revert twice")
         core_commit()
         try:
-            _mx.undo_renewal(_sub_stale, _p_stale)     # the same stale page again
+            _vl.void_payment(_p_stale["id"], "CI revert twice again")     # the same stale page again
             _second = "ran"
-        except ValueError as _e:
+        except _vl.VoidRefused as _e:
             _second = str(_e)
             __import__("core").get_db().rollback()
     _rv_after = one("SELECT expiry_date, balance FROM subscribers WHERE id = %s", (_rv["id"],))
-    check(_p_stale and not _p_stale["why"] and "already reverted" in _second and float(_rv_after["balance"]) == 300
+    check(_p_stale and not _p_stale["why"] and "already void" in _second and float(_rv_after["balance"]) == 300
           and _rv_after["expiry_date"] == _rv["expiry_date"],
-          "Revert Last Invoice: a second revert of the same renewal is refused (nothing refunded or changed twice)")
+          "Revert Last Invoice: a second revert of the same renewal is refused (nothing refunded or changed twice; the payment is marked void, not deleted)")
     run("DELETE FROM payments WHERE subscriber_id = %s", (_rv["id"],))
     with flask_app.app_context():
         _rc3 = db.connect()
@@ -2704,21 +2704,12 @@ def check_rules(flask_app, ids):
     run("INSERT INTO collections (receipt_no, subscriber_id, username, collector_id, amount) VALUES ('CI-VOID-2', %s, 'ci.revert2', %s, 10)",
         (_rv["id"], _adm_id))
     _col = one("SELECT * FROM collections WHERE receipt_no = 'CI-VOID-2'")
-    import mod_collect as _mc
-    _keep_q, _keep_undo, _undos = _mc.q, _mc._undo, []
-
-    def _stale_q(sql, args=(), one=False):
-        r = _keep_q(sql, args, one=one)
-        return dict(r, status="posted") if one and r and sql.startswith("SELECT * FROM collections WHERE id") else r
-    _mc.q, _mc._undo = _stale_q, (lambda c: _undos.append(c["id"]) or "")
-    try:
-        for _k in range(2):
-            adm.post("/collections/%d/void" % _col["id"], data={"_csrf": "ci", "reason": "CI double void"})
-    finally:
-        _mc.q, _mc._undo = _keep_q, _keep_undo
+    for _k in range(2):         # the same void sent twice (another tab, a replayed request): done once, recorded once
+        adm.post("/collections/%d/void" % _col["id"], data={"_csrf": "ci", "reason": "CI double void"})
     _col_after = one("SELECT status FROM collections WHERE id = %s", (_col["id"],))
-    check(_fee_pays == 1 and len(_undos) == 1 and _col_after["status"] == "void",
-          "a fee marked paid twice records one payment; a collection voided twice is undone only once")
+    _col_voids = one("SELECT COUNT(*) AS c FROM payment_voids WHERE source_table = 'collections' AND source_id = %s", (_col["id"],))["c"]
+    check(_fee_pays == 1 and _col_voids == 1 and _col_after["status"] == "void",
+          "a fee marked paid twice records one payment; a collection voided twice is undone and recorded only once")
     run("DELETE FROM collections WHERE id = %s", (_col["id"],))
     run("DELETE FROM payments WHERE subscriber_id = %s", (_rv["id"],))
     run("DELETE FROM sub_charges WHERE subscriber_id = %s", (_rv["id"],))
@@ -5117,7 +5108,7 @@ def check_rules(flask_app, ids):
     _svr = adm.get("/subscribers/%d" % _asub["id"]).get_data(as_text=True)
     _rv = adm.post("/subscribers/%d/revert" % _asub["id"], data={"_csrf": "ci", "payment_id": str(_pay["id"])})
     _e_after = one("SELECT expiry_date FROM subscribers WHERE id = %s", (_asub["id"],))["expiry_date"]
-    _gone = not one("SELECT id FROM payments WHERE id = %s", (_pay["id"],))
+    _gone = bool(one("SELECT id FROM payments WHERE id = %s AND voided_at IS NOT NULL", (_pay["id"],)))      # marked void, not deleted
     run("UPDATE panel_admins SET balance = 1000 WHERE id = %s", (ids["reseller"],))
     run("UPDATE subscribers SET expiry_date = CURDATE() + INTERVAL 5 DAY, status = 'active' WHERE id = %s", (_rsub["id"],))
     _rc2.post("/subscribers/%d/renew" % _rsub["id"], data={"_csrf": "ci", "days": "30", "amount": "0"})
@@ -5145,7 +5136,7 @@ def check_rules(flask_app, ids):
     _p1 = one("SELECT COUNT(*) AS c FROM payments WHERE subscriber_id = %s AND note = 'Extra fee: ci-mass-fee'", (_asub["id"],))["c"]
     adm.post("/subscribers/charges/bulk", data={"_csrf": "ci", "action": "unpaid", "ids": [str(_chid)]})
     _c2 = one("SELECT paid FROM sub_charges WHERE id = %s", (_chid,))["paid"]
-    _p2 = one("SELECT COUNT(*) AS c FROM payments WHERE subscriber_id = %s AND note = 'Extra fee: ci-mass-fee'", (_asub["id"],))["c"]
+    _p2 = one("SELECT COUNT(*) AS c FROM payments_live WHERE subscriber_id = %s AND note = 'Extra fee: ci-mass-fee'", (_asub["id"],))["c"]
     adm.post("/subscribers/charges/bulk", data={"_csrf": "ci", "action": "delete", "ids": [str(_chid)]})
     _chp = adm.get("/subscribers/charges").get_data(as_text=True)
     check(_c1 == 1 and _p1 == 1 and _c2 == 0 and _p2 == 0 and not one("SELECT id FROM sub_charges WHERE id = %s", (_chid,))
@@ -5810,7 +5801,7 @@ def check_rules(flask_app, ids):
     _rname2 = one("SELECT username FROM panel_admins WHERE id = %s", (ids["reseller"],))["username"]
     _sp = adm.get("/accounting/summary").get_data(as_text=True)
     _dr = adm.get("/reports/daily").get_data(as_text=True)
-    _today_own = float(one("SELECT COALESCE(SUM(p.amount), 0) AS t FROM payments p WHERE p.paid_at >= CURDATE() AND (p.subscriber_id IS NULL OR "
+    _today_own = float(one("SELECT COALESCE(SUM(p.amount), 0) AS t FROM payments_live p WHERE p.paid_at >= CURDATE() AND (p.subscriber_id IS NULL OR "
                            "p.subscriber_id NOT IN (SELECT id FROM subscribers WHERE created_by IN (SELECT username FROM panel_admins "
                            "WHERE role IN ('reseller', 'subreseller', 'retailer'))))")["t"])
     import dailyreport as _drep
@@ -5818,7 +5809,7 @@ def check_rules(flask_app, ids):
         import core as _core
         with _core.get_db().cursor() as _c:
             _d = _drep.build(_c, _dt.date.today())
-    _all_today = float(one("SELECT COALESCE(SUM(amount), 0) AS t FROM payments WHERE paid_at >= CURDATE()")["t"])
+    _all_today = float(one("SELECT COALESCE(SUM(amount), 0) AS t FROM payments_live WHERE paid_at >= CURDATE()")["t"])      # voided payments are not income
     # Dues: the real due (a reseller's price, less the balance, plus charges) and the real end time
     _dsub = one("SELECT id, username FROM subscribers WHERE created_by = %s ORDER BY id DESC LIMIT 1", (_rname2,))
     run("DELETE FROM sub_charges WHERE subscriber_id = %s", (_dsub["id"],))
@@ -5847,7 +5838,7 @@ def check_rules(flask_app, ids):
     _pays_mid = one("SELECT COUNT(*) AS c FROM payments WHERE note LIKE %s", ("%" + _vc["receipt_no"] + "%",))["c"]
     _rv = adm.post("/collections/%d/void" % _vc["id"], data={"_csrf": "ci", "reason": "ci wrong door"}, follow_redirects=True)
     _after = one("SELECT expiry_date, balance FROM subscribers WHERE id = %s", (_dsub["id"],))
-    _pays_after = one("SELECT COUNT(*) AS c FROM payments WHERE note LIKE %s", ("%" + _vc["receipt_no"] + "%",))["c"]
+    _pays_after = one("SELECT COUNT(*) AS c FROM payments_live WHERE note LIKE %s", ("%" + _vc["receipt_no"] + "%",))["c"]
     _fee_back = one("SELECT paid FROM sub_charges WHERE subscriber_id = %s AND name = 'CI dues fee'", (_dsub["id"],))["paid"]
     _rbal1 = float(one("SELECT balance FROM panel_admins WHERE id = %s", (ids["reseller"],))["balance"])
     _vstat = one("SELECT status FROM collections WHERE id = %s", (_vc["id"],))["status"]
@@ -5977,7 +5968,7 @@ def check_rules(flask_app, ids):
     _rv2 = adm.post("/subscribers/%d/revert" % _ar["id"], data={"_csrf": "ci", "payment_id": str(_arp["id"])})
     _ar_after = one("SELECT expiry_date, balance FROM subscribers WHERE id = %s", (_ar["id"],))
     _rb_after = float(one("SELECT balance FROM panel_admins WHERE id = %s", (ids["reseller"],))["balance"])
-    _gone2 = one("SELECT COUNT(*) AS c FROM payments WHERE id = %s", (_arp["id"],))["c"]
+    _gone2 = one("SELECT COUNT(*) AS c FROM payments_live WHERE id = %s", (_arp["id"],))["c"]      # marked void: not in the live rows
     run("UPDATE subscribers SET auto_renew = 0 WHERE id = %s", (_ar["id"],))
     # the package's Auto Renew switch renews its customers even with their own switch off; one with no balance is not renewed
     _pk = one("SELECT plan_id FROM subscribers WHERE id = %s", (_ar["id"],))["plan_id"]

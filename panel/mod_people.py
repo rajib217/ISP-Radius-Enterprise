@@ -106,7 +106,7 @@ def profile():
     today = date.today()
     mine = q("SELECT COUNT(*) AS subs FROM subscribers WHERE created_by = %s", (me["username"],), one=True)
     pay = q("SELECT COALESCE(SUM(CASE WHEN paid_at >= %s THEN amount ELSE 0 END), 0) AS today_total, "
-            "COALESCE(SUM(amount), 0) AS month_total, COUNT(*) AS payments FROM payments "
+            "COALESCE(SUM(amount), 0) AS month_total, COUNT(*) AS payments FROM payments_live "
             "WHERE received_by = %s AND paid_at >= %s",
             (today, me["username"], today.replace(day=1)), one=True)
     activity = q("SELECT action, target, detail, created_at FROM audit_log WHERE admin = %s "
@@ -140,7 +140,7 @@ def my_packages():
         rows = [r for r in rows if r["id"] in allowed]
     month = {r["plan_id"]: r for r in q(
         "SELECT s.plan_id, COUNT(*) AS payments, COALESCE(SUM(pay.amount), 0) AS amount "
-        "FROM payments pay JOIN subscribers s ON s.id = pay.subscriber_id "
+        "FROM payments_live pay JOIN subscribers s ON s.id = pay.subscriber_id "
         "WHERE pay.received_by = %s AND pay.paid_at >= %s GROUP BY s.plan_id",
         (me, date.today().replace(day=1)))}
     seller = g.me["role"] in core.SELLER_ROLES
@@ -744,7 +744,7 @@ def admin_view(aid):
     first = date.today().replace(day=1)
     rep = q("SELECT COALESCE(SUM(CASE WHEN paid_at >= CURDATE() THEN amount ELSE 0 END), 0) AS today_total, "
             "COALESCE(SUM(CASE WHEN paid_at >= %s THEN amount ELSE 0 END), 0) AS month_total, "
-            "COALESCE(SUM(amount), 0) AS all_total, COUNT(*) AS payments FROM payments WHERE received_by = %s",
+            "COALESCE(SUM(amount), 0) AS all_total, COUNT(*) AS payments FROM payments_live WHERE received_by = %s",
             (first, u["username"]), one=True)
     # Ledgers tab: optional ?from= / ?to= dates for both tables; without them, the latest 50 of each
     try:
@@ -763,14 +763,14 @@ def admin_view(aid):
         return cond, args
     limit = 2000 if (dfrom or dto) else 50
     pc, pa = _span("paid_at")
-    ledger = q("SELECT username, amount, days_added, method, note, paid_at FROM payments WHERE received_by = %s" + pc +
+    ledger = q("SELECT username, amount, days_added, method, note, paid_at FROM payments_live WHERE received_by = %s" + pc +
                " ORDER BY id DESC LIMIT %s", [u["username"]] + pa + [limit])
     wc, wa = _span("created_at")
     wallet = q("SELECT amount, balance_after, method, note, created_by, created_at FROM user_ledger WHERE user_id = %s" + wc +
                " ORDER BY id DESC LIMIT %s", [aid] + wa + [limit])
     sums = None
     if dfrom or dto:
-        sums = {"pay": q("SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total FROM payments WHERE received_by = %s" + pc,
+        sums = {"pay": q("SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total FROM payments_live WHERE received_by = %s" + pc,
                          [u["username"]] + pa, one=True),
                 "wallet": q("SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), 0) AS added, "
                             "COALESCE(SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END), 0) AS taken FROM user_ledger "
@@ -1789,7 +1789,7 @@ def area_report():
         "SELECT s.area, COUNT(DISTINCT ra.username) AS c FROM radacct ra JOIN subscribers s "
         "ON s.username = ra.username WHERE ra.acctstoptime IS NULL GROUP BY s.area")}
     paid = {r["area"]: r for r in q(
-        "SELECT s.area, COUNT(*) AS payments, COALESCE(SUM(p.amount), 0) AS amount FROM payments p "
+        "SELECT s.area, COUNT(*) AS payments, COALESCE(SUM(p.amount), 0) AS amount FROM payments_live p "
         "JOIN subscribers s ON s.id = p.subscriber_id WHERE p.paid_at >= %s AND p.paid_at < %s + INTERVAL 1 DAY "
         "GROUP BY s.area", span)}
     for r in rows:

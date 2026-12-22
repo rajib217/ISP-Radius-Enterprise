@@ -97,15 +97,15 @@ def _pay_filters(args):
 @route("/payments", module="accounting")
 def payments():
     where, params = _pay_filters(request.args)
-    tot = q("SELECT COUNT(*) AS c, COALESCE(SUM(p.amount), 0) AS total FROM payments p" + where, params, one=True)
+    tot = q("SELECT COUNT(*) AS c, COALESCE(SUM(p.amount), 0) AS total FROM payments_live p" + where, params, one=True)
     pg = pager(tot["c"])
-    rows = q("SELECT p.*, s.full_name, s.id AS sid FROM payments p LEFT JOIN subscribers s "
+    rows = q("SELECT p.*, s.full_name, s.id AS sid FROM payments_live p LEFT JOIN subscribers s "
              "ON s.id = p.subscriber_id" + where + " ORDER BY p.id DESC LIMIT %s OFFSET %s",
              params + [pg["per"], pg["offset"]])
     methods = METHODS if core.my_downline() is not None else sorted(
-        set(METHODS) | {r["method"] for r in q("SELECT DISTINCT method FROM payments")})
+        set(METHODS) | {r["method"] for r in q("SELECT DISTINCT method FROM payments_live")})
     names = core.my_downline()
-    staff = [r["received_by"] for r in q("SELECT DISTINCT received_by FROM payments WHERE received_by <> ''" +
+    staff = [r["received_by"] for r in q("SELECT DISTINCT received_by FROM payments_live WHERE received_by <> ''" +
                                          ("" if names is None else " AND received_by IN " + _in(names)) +
                                          " ORDER BY received_by", [] if names is None else list(names))]
     keep = {k: v for k, v in request.args.items() if k != "page" and v}
@@ -118,7 +118,7 @@ def payments():
 def payments_export():
     where, params = _pay_filters(request.args)
     rows = q("SELECT p.id, p.paid_at, p.username, s.full_name, p.amount, p.method, p.days_added, p.period_to, "
-             "p.received_by, p.note FROM payments p LEFT JOIN subscribers s ON s.id = p.subscriber_id" + where +
+             "p.received_by, p.note FROM payments_live p LEFT JOIN subscribers s ON s.id = p.subscriber_id" + where +
              " ORDER BY p.id DESC LIMIT 100000", params)
     out = io.StringIO()
     out.write("﻿")
@@ -181,7 +181,7 @@ def payment_add():
 
 @route("/payments/<int:pid>/receipt", module=("subscribers", "accounting"))
 def receipt(pid):
-    p = q("SELECT p.*, s.full_name, s.phone, s.address, s.area, s.created_by AS owner, pl.label AS plan_label FROM payments p "
+    p = q("SELECT p.*, s.full_name, s.phone, s.address, s.area, s.created_by AS owner, pl.label AS plan_label FROM payments_live p "
           "LEFT JOIN subscribers s ON s.id = p.subscriber_id LEFT JOIN plans pl ON pl.id = s.plan_id "
           "WHERE p.id = %s", (pid,), one=True) or abort(404)
     names = core.my_downline()
@@ -197,13 +197,13 @@ def receipt(pid):
 def payment_delete(pid):
     if core.my_downline() is not None:
         abort(403)
-    first = q("SELECT subscriber_id FROM payments WHERE id = %s", (pid,), one=True) or abort(404)
+    first = q("SELECT subscriber_id FROM payments_live WHERE id = %s", (pid,), one=True) or abort(404)
     if first["subscriber_id"]:
         core.lock_customer(first["subscriber_id"])          # the customer first, like every booking (audit U-07)
-    p = q("SELECT username, amount, days_added, note, payer_id FROM payments WHERE id = %s", (pid,), one=True) or abort(404)
+    p = q("SELECT username, amount, days_added, note, payer_id FROM payments_live WHERE id = %s", (pid,), one=True) or abort(404)
     note = p.get("note") or ""
     made_by_a_workflow = (int(p["days_added"] or 0) > 0 or p.get("payer_id") or note.startswith("Extra fee:")
-                          or "receipt CR-" in note or q("SELECT 1 AS x FROM payment_credits WHERE payment_id = %s LIMIT 1", (pid,), one=True)
+                          or "receipt CR-" in note or q("SELECT 1 AS x FROM payment_credits_live WHERE payment_id = %s LIMIT 1", (pid,), one=True)
                           or q("SELECT 1 AS x FROM portal_payments WHERE payment_ref = %s LIMIT 1", (pid,), one=True)
                           or q("SELECT 1 AS x FROM sms_payments WHERE payment_id = %s LIMIT 1", (pid,), one=True))
     if made_by_a_workflow:
@@ -601,7 +601,7 @@ def acct_summary():
     # the company's income: payments of the office's own customers, the balance resellers buy (a reseller's customer
     # pays the reseller, not the company), and income written in Cashflow
     inc = {r["ym"]: float(r["t"] or 0) for r in q(
-        "SELECT DATE_FORMAT(p.paid_at, '%%Y-%%m') AS ym, SUM(p.amount) AS t FROM payments p WHERE p.paid_at >= %s AND "
+        "SELECT DATE_FORMAT(p.paid_at, '%%Y-%%m') AS ym, SUM(p.amount) AS t FROM payments_live p WHERE p.paid_at >= %s AND "
         + db.OWN_PAYMENT + " GROUP BY ym", (first,))}
     for r in q("SELECT DATE_FORMAT(ul.created_at, '%%Y-%%m') AS ym, SUM(" + db.TOPUP_AMOUNT + ") AS t " + db.TOPUP_FROM +
                " AND ul.created_at >= %s GROUP BY ym", (first,)):
@@ -621,7 +621,7 @@ def acct_summary():
               "net": inc.get(k, 0) - exp.get(k, 0)} for i, k in enumerate(keys)]
     start, end = core.date_range(default_days=today.day - 1)
     span = (start, end)
-    own = q("SELECT COALESCE(SUM(p.amount), 0) AS total, COUNT(*) AS c FROM payments p WHERE p.paid_at >= %s "
+    own = q("SELECT COALESCE(SUM(p.amount), 0) AS total, COUNT(*) AS c FROM payments_live p WHERE p.paid_at >= %s "
             "AND p.paid_at < %s + INTERVAL 1 DAY AND " + db.OWN_PAYMENT, span, one=True)
     tops = q("SELECT COALESCE(SUM(" + db.TOPUP_AMOUNT + "), 0) AS total, COUNT(*) AS c " + db.TOPUP_FROM +
              " AND ul.created_at >= %s AND ul.created_at < %s + INTERVAL 1 DAY", span, one=True)
@@ -635,7 +635,7 @@ def acct_summary():
     spent = {"total": float(spent["total"] or 0), "c": spent["c"]}
     by_cat = q("SELECT category, SUM(amount) AS total FROM expenses WHERE kind = 'expense' AND spent_on >= %s AND spent_on <= %s "
                "GROUP BY category ORDER BY total DESC", span)
-    by_method = q("SELECT p.method, SUM(p.amount) AS total FROM payments p WHERE p.paid_at >= %s "
+    by_method = q("SELECT p.method, SUM(p.amount) AS total FROM payments_live p WHERE p.paid_at >= %s "
                   "AND p.paid_at < %s + INTERVAL 1 DAY AND " + db.OWN_PAYMENT + " GROUP BY p.method ORDER BY total DESC", span)
     if income["topups"]:
         by_method = list(by_method) + [{"method": "Reseller balance", "total": income["topups"]}]

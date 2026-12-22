@@ -172,13 +172,14 @@ def find(p):
 def _credit_seller(cur, sub, amount, trx, by):
     owner = q("SELECT id, username, role FROM panel_admins WHERE username = %s", (sub.get("created_by") or "",), one=True)
     if not owner or owner["role"] not in core.SELLER_ROLES:
-        return
+        return None
     cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s", (amount, owner["id"]))
     cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (owner["id"],))
     after = cur.fetchone()["balance"]
     cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) "
                 "VALUES (%s, %s, %s, 'bkash', %s, %s)",
                 (owner["id"], amount, after, ("Customer %s paid by bKash (SMS), %s" % (sub["username"], trx))[:255], by[:64]))
+    return cur.lastrowid
 
 
 def _to_balance(sub, amount, trx, by, why):
@@ -227,9 +228,11 @@ def settle(row, sub, by):
             why = "%.2f + balance %.2f is less than the package price %.2f" % (amount, have, price)
             if price > 0 and amount + have >= price - 0.001:
                 with get_db().cursor() as cur:
-                    _credit_seller(cur, sub, amount, trx, by)
+                    credit_id = _credit_seller(cur, sub, amount, trx, by)
                 res = mod_subs.activate_one(sub, plan, int(plan["validity_days"] or 30), False, "bKash", amount,
                                             user_note=("bKash %s (SMS)" % trx), label="bKash SMS")
+                if res["ok"] and credit_id and g.get("last_payment"):
+                    core.x("UPDATE user_ledger SET payment_id = %s WHERE id = %s", (g.last_payment, credit_id))    # S6: a revert takes exactly this back
                 if res["ok"]:
                     status = "renewed"
                     msg = "Renewed until %s, %.2f paid%s" % (res["expiry"].strftime("%d %b %Y"), res["price"],

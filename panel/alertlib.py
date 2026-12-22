@@ -178,7 +178,7 @@ def run(conn, cur, s):
                     "SUM(expiry_date BETWEEN CURDATE() + INTERVAL 2 DAY AND CURDATE() + INTERVAL 3 DAY) AS t3, "
                     "SUM(DATE(created_at) = CURDATE() - INTERVAL 1 DAY) AS newc, COUNT(*) AS total FROM subscribers")
         a = cur.fetchone() or {}
-        cur.execute("SELECT COALESCE(SUM(amount), 0) AS m, COUNT(*) AS n FROM payments WHERE DATE(paid_at) = CURDATE() - INTERVAL 1 DAY")
+        cur.execute("SELECT COALESCE(SUM(amount), 0) AS m, COUNT(*) AS n FROM payments_live WHERE DATE(paid_at) = CURDATE() - INTERVAL 1 DAY")
         p = cur.fetchone() or {}
         cur.execute("SELECT COUNT(DISTINCT username) AS c FROM radacct WHERE acctstoptime IS NULL")
         on = cur.fetchone()["c"]

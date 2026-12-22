@@ -682,7 +682,7 @@ def dashboard():
     expiring = q("SELECT s.id, s.username, s.full_name, s.expiry_date FROM subscribers s WHERE " + db.expiring_sql(7) +
                  " ORDER BY s.expiry_date, s.username LIMIT 6")
     month_start = date.today().replace(day=1)
-    revenue = q("SELECT COALESCE(SUM(amount), 0) AS s, COUNT(*) AS c FROM payments WHERE paid_at >= %s",
+    revenue = q("SELECT COALESCE(SUM(amount), 0) AS s, COUNT(*) AS c FROM payments_live WHERE paid_at >= %s",
                 (month_start,), one=True)
     plan_mix = {"items": [{"name": p["name"], "value": p["c"]} for p in plans]}
     money = core.can("accounting")
@@ -1150,7 +1150,7 @@ def subscriber_view(sid):
              "series": [{"name": "Download", "values": [n(daily.get(d, {}).get("down")) for d in days]},
                         {"name": "Upload", "values": [n(daily.get(d, {}).get("up")) for d in days]}]}
     auth = q("SELECT reply, authdate FROM radpostauth WHERE username = %s ORDER BY id DESC LIMIT 6", (user,))
-    pays = q("SELECT * FROM payments WHERE subscriber_id = %s ORDER BY id DESC LIMIT 10", (sid,))
+    pays = q("SELECT * FROM payments_live WHERE subscriber_id = %s ORDER BY id DESC LIMIT 10", (sid,))
     plans = core.filter_plans(q("SELECT id, label, price, validity_days FROM plans ORDER BY download_mbps"))
     tickets = q("SELECT id, subject, status, priority, updated_at FROM tickets WHERE subscriber_id = %s "
                 "ORDER BY id DESC LIMIT 5", (sid,))

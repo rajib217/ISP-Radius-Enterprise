@@ -318,9 +318,11 @@ def _book_portal(row, data, trx_raw, from_status, by=None):
     old_me = getattr(g, "me", None)
     g.me = {"username": "portal:" + sub["username"], "role": "staff", "id": 0}     # "received by"; never a seller
     try:
-        _credit_seller(sub, row, trx)
+        credit_id = _credit_seller(sub, row, trx)
         mod_subs.do_renew(sub, int(row["days"]), float(row["amount"]), "bkash", ("bKash %s" % trx)[:255])
         core.x("UPDATE portal_payments SET payment_ref = %s WHERE id = %s", (g.get("last_payment"), row["id"]))
+        if credit_id and g.get("last_payment"):
+            core.x("UPDATE user_ledger SET payment_id = %s WHERE id = %s", (g.last_payment, credit_id))    # S6: a revert takes exactly this back
         core.audit("portal_payment", sub["username"], "%.2f bKash %s" % (float(row["amount"]), trx), who=sub["username"])
         _reconciled("portal_payments", row["id"], by, trx)
     finally:
@@ -358,7 +360,7 @@ def _credit_seller(sub, row, trx):
     import mod_subs
     owner = core.q("SELECT id, username, role FROM panel_admins WHERE username = %s", (sub.get("created_by") or "",), one=True)
     if not owner or owner["role"] not in core.SELLER_ROLES:
-        return
+        return None
     amount = float(row["amount"])
     with core.get_db().cursor() as cur:
         cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s", (amount, owner["id"]))
@@ -368,9 +370,11 @@ def _credit_seller(sub, row, trx):
                     "VALUES (%s, %s, %s, 'bkash', %s, %s)",
                     (owner["id"], amount, after, ("Customer %s paid in the portal, bKash %s" % (sub["username"], trx))[:255],
                      "portal:" + sub["username"][:56]))
+        credit_id = cur.lastrowid
     why = mod_subs.charge_me(sub, "Portal bKash renewal %s +%d days" % (sub["username"], int(row["days"])), int(row["days"]))
     if why:
         core.audit("portal_seller_short", sub["username"], why[:500], who="bkash")
+    return credit_id
 
 
 def _book_topup(row, data, trx_raw, from_status, by=None):
