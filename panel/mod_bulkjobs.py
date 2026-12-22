@@ -18,8 +18,8 @@ def record(action, total, ok, failed=0, kicked=0, kick_failed=(), note=""):
           "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
           (g.me["username"], action[:32], int(total), int(ok), int(failed), int(kicked),
            "\n".join(names)[:60000] or None, (note or "")[:500]))
-    except Exception:          # the table appears after update.sh has applied the schema
-        pass
+    except Exception as exc:          # the table appears after update.sh has applied the schema
+        core.swallowed("bulk job record", exc)
 
 
 def _scope():

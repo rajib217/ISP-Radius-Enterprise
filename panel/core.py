@@ -1097,8 +1097,8 @@ def attention():
                 import mod_network
                 pct = mod_network.POOL_FULL_PCT
                 c = len(mod_network.full_pools())
-            except Exception:
-                pass
+            except Exception as exc:
+                swallowed("dashboard IP pool count", exc)
             rows.append({"label": "IP pools %d%%+ full" % pct, "c": c, "endpoint": "ip_pools", "args": {}})
     if can(("sms", "email")):
         c = q("SELECT COUNT(*) AS c FROM outbox WHERE status = 'failed' AND created_at >= NOW() - INTERVAL 1 DAY",
@@ -1229,3 +1229,43 @@ def bw_text(plan):
     except (TypeError, ValueError):
         return ""
     return "%s %s" % (("%d" % v) if v == int(v) else ("%g" % v), plan.get("bandwidth_type") or "Mbps")
+
+
+def swallowed(where, exc):
+    """N-13: a failure that must not stop the caller (a log write, a counter, a cleanup) still leaves one line in the service log
+    (journal): where it happened and what it was. Never raises; the text is cut so no long value is copied into the log."""
+    try:
+        import sys
+        print("swallowed in %s: %s: %s" % (where, type(exc).__name__, str(exc)[:160]), file=sys.stderr, flush=True)
+    except Exception:                       # even printing failed: nothing more can be done
+        pass
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def attempt_locks(*names):
+    """Named database locks held while a sign-in attempt is counted, judged and recorded (N-08). Without them the count of earlier
+    failures is read before the parallel attempts have written theirs, so a burst can pass the limit. A lock that is not obtained in
+    5 seconds is skipped (the limit then holds only as before); the transaction is ended after the locks are taken so the count
+    reads fresh rows."""
+    import hashlib
+    got = []
+    try:
+        with get_db().cursor() as cur:
+            for name in sorted(set(names)):
+                key = "att:" + hashlib.sha1(str(name).encode("utf-8")).hexdigest()[:40]
+                cur.execute("SELECT GET_LOCK(%s, 5) AS l", (key,))
+                if (cur.fetchone() or {}).get("l") == 1:
+                    got.append(key)
+        commit()
+        yield
+    finally:
+        try:
+            with get_db().cursor() as cur:
+                for key in got:
+                    cur.execute("SELECT RELEASE_LOCK(%s)", (key,))
+            commit()
+        except Exception:                    # the connection is gone: its locks went with it
+            pass

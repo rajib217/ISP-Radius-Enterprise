@@ -57,7 +57,8 @@ shell tests of S5, S7, S8 passed at their release; `tests/test_apply_durability.
 * A bKash TrxID cannot be booked twice, by any path; a gateway payment without a usable TrxID waits under Settings > Gateway for an Administrator.
 * Payment entry is Administrator-only (server-side).
 * An SMS with an old or future time, or above a limit you set, waits under Needs a match for one click.
-* Restore shows a notice listing pending bKash payments.
+* Restore shows a notice listing pending bKash payments, and the TrxIDs of claims released because the restore removed their booking.
+* A new table `coa_failed` (disconnect back-off); sign-in under short database locks; 2FA backup codes cannot be used twice at once; every page but the backup upload refuses a body over 20 MB.
 
 ## 5. Rollback notes
 
@@ -75,5 +76,5 @@ shell tests of S5, S7, S8 passed at their release; `tests/test_apply_durability.
 
 ## 6. What stays open after this release (see the master report, section 6)
 
-E12, E19, E20, E23, E24, E26, E25 (lost-bookings list, not built), N-03 (statement comparison, needs a real statement sample), N-07 (customer password rule, decision needed),
-N-08, N-10, N-13, N-14, N-15; unverified: B3d, U-06, U-08, U-09; U-10 open by decision. Production was never accessed, so nothing is reported as verified there.
+E12 (rest of the per-table restore rule), E19, E20, E23, E24, E26, E25 (lost-bookings list, not built), N-03 (statement comparison, needs a real statement sample), N-07 (customer password minimum stays 4, by decision),
+N-13 (the ~90 other `except Exception` blocks not reviewed), N-14, N-15 (the one-day drop is unchanged); unverified: B3d, U-06, U-08, U-09; U-10 open by decision. Production was never accessed, so nothing is reported as verified there.

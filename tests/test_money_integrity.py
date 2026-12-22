@@ -3988,6 +3988,217 @@ def t_n03_throttle():
     f.done()
 
 
+# ----------------------------------------------------------------------------------------------- N-08: sign-in limits and one-time codes
+def _n08_user(pw="Passw0rd-n08"):
+    from werkzeug.security import generate_password_hash
+    name = uniq("n8")
+    return run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, created_by) VALUES (%s,%s,%s,'admin',NULL,'admin')",
+               (name, name, generate_password_hash(pw))), name
+
+
+@test("N08.backup_code_once", "N-08: one 2FA backup code signs in only one of two simultaneous requests", kind="control")
+def t_n08_backup():
+    import json, time
+    import totp
+    f = Failures()
+    uid, _name = _n08_user()
+    secret = totp.new_secret()
+    codes = ["1234-5678", "8765-4321"]
+    run("UPDATE panel_admins SET totp_secret=%s, totp_enabled=1, totp_backup_codes=%s, totp_last_step=0 WHERE id=%s",
+        (X["db"].encrypt_value(secret), json.dumps([totp.hash_backup_code(c) for c in codes]), uid))
+
+    def attempt(ip):
+        c = X["app"].test_client()
+        with c.session_transaction() as s:
+            s["pending_uid"], s["pending_since"], s["csrf"] = uid, int(time.time()), "ci"
+        c.post("/login/2fa", data={"_csrf": "ci", "code": codes[0]}, environ_overrides={"REMOTE_ADDR": ip})
+        with c.session_transaction() as s:
+            return s.get("uid") == uid
+    for round_ in range(3):                     # a race is not certain each time: try it a few times with a fresh code
+        run("UPDATE panel_admins SET totp_backup_codes=%s WHERE id=%s", (json.dumps([totp.hash_backup_code(c) for c in codes]), uid))
+        out = together([lambda: attempt("10.81.0.1"), lambda: attempt("10.81.0.2"), lambda: attempt("10.81.0.3")])
+        f.expect(out.count(True) == 1, "round %d: %d of 3 simultaneous requests signed in with ONE backup code (%s)" % (round_, out.count(True), out))
+        left = json.loads(one("SELECT totp_backup_codes b FROM panel_admins WHERE id=%s", (uid,))["b"])
+        f.expect(left == [totp.hash_backup_code(codes[1])], "round %d: the used code was not removed exactly once" % round_)
+    f.done()
+
+
+@test("N08.login_burst", "N-08: a burst of wrong passwords is counted before it is judged: no more failures are recorded than the limit allows", kind="control")
+def t_n08_burst():
+    f = Failures()
+    uid, name = _n08_user()
+    ip = "10.82.0.9"
+
+    def attempt():
+        c = X["app"].test_client()
+        with c.session_transaction() as s:
+            s["csrf"] = "ci"
+        return c.post("/login", data={"_csrf": "ci", "username": name, "password": "wrong-password"}, environ_overrides={"REMOTE_ADDR": ip}).status_code
+    out = together([attempt for _ in range(24)], wait=120)
+    failed = one("SELECT COUNT(*) c FROM audit_log WHERE action='login_failed' AND target=%s", (name,))["c"]
+    f.expect(failed == 8, "%d wrong passwords were recorded from one address in a burst of 24 (the limit is 8; answers %s)" % (failed, sorted(set(map(str, out)))))
+    f.done()
+
+
+@test("N08.switched_session", "N-08: a switched session ends when the REAL person's password is changed, and keeps going when only the other account's is", kind="control")
+def t_n08_switched():
+    f = Failures()
+    real, _n = _n08_user()
+    target = mk_real_collector()
+    app = X["app"]
+    c = client(target)
+    with c.session_transaction() as s:
+        s["real_uid"] = real
+        s["sv"] = int(one("SELECT session_ver v FROM panel_admins WHERE id=%s", (real,))["v"] or 0)
+    with app.test_request_context("/"):
+        from flask import url_for
+        home = url_for("dashboard")
+    def ended(r):
+        return r.status_code == 302 and "/login" in (r.headers.get("Location") or "")
+    r = c.get(home)
+    f.expect(not ended(r), "the switched session did not open the dashboard (%s %s)" % (r.status_code, r.headers.get("Location")))
+    run("UPDATE panel_admins SET session_ver = session_ver + 1 WHERE id=%s", (target,))
+    r = c.get(home)
+    f.expect(not ended(r), "changing the OTHER account's password signed the switched session out (%s)" % r.status_code)
+    run("UPDATE panel_admins SET session_ver = session_ver + 1 WHERE id=%s", (real,))
+    r = c.get(home)
+    f.expect(ended(r), "the REAL person's password change did not end the switched session (%s %s)" % (r.status_code, r.headers.get("Location")))
+    f.done()
+
+
+# ----------------------------------------------------------------------------------------------- N-15: disconnect queue
+@test("N15.queue_and_backoff", "N-15: a day-old queued disconnect is dropped with a CoA log line; the back-off of a failed kick survives a restart", kind="control")
+def t_n15():
+    import noc
+    f = Failures()
+    keep = noc._disconnect
+    calls = []
+    cfg_ = {"coa_port": "3799", "auto_kick_expired": "0", "coa_log": "1"}
+    ip = "10.15.15.15"
+    run("DELETE FROM coa_queue WHERE username LIKE 'n15-%%'")
+    run("INSERT INTO nas (nasname, shortname, type, secret, description, group_id, coa_enabled) VALUES (%s, 'n15-nas', 'other', 'n15-secret', '', 0, 1)", (ip,))
+    rid = run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctupdatetime) "
+              "VALUES ('n15-sess', 'n15-sess-u', 'n15-live', %s, '10.0.15.1', NOW() - INTERVAL 1 HOUR, NOW())", (ip,))
+    conn = X["db"].connect()
+    try:
+        cur = conn.cursor()
+
+        def restart():                                   # what a restart of the service forgets
+            noc._failed_kicks.clear()
+            noc._failed_loaded = False
+        # 1) the stale row: gone, and said so in the CoA log
+        run("INSERT INTO coa_queue (username, reason, created_at) VALUES ('n15-old', 'renewal', NOW() - INTERVAL 2 DAY)")
+        run("INSERT INTO coa_queue (username, reason) VALUES ('n15-new', 'renewal')")
+        noc._disconnect = lambda row, secret, port: (calls.append(row["username"]) or (False, "refused"))
+        restart()
+        noc.coa_round(conn, cur, cfg_, set())
+        f.expect(one("SELECT COUNT(*) c FROM coa_queue WHERE username='n15-old'")["c"] == 0, "the two-day-old row stayed in the queue")
+        f.expect(one("SELECT COUNT(*) c FROM coa_log WHERE username='n15-old' AND message LIKE 'dropped%%'")["c"] == 1, "the dropped disconnect left no CoA log line")
+        # 2) a queued kick for a live session fails: the back-off is written to the table
+        run("INSERT INTO coa_queue (username, reason) VALUES ('n15-live', 'renewal')")
+        calls.clear()
+        restart()
+        noc.coa_round(conn, cur, cfg_, set())
+        f.expect(calls.count("n15-live") == 1, "the live session was not tried once (%s)" % calls)
+        f.expect(one("SELECT COUNT(*) c FROM coa_failed WHERE radacctid=%s", (rid,))["c"] == 1, "the failed kick was not written to coa_failed")
+        # 3) 'restart': the memory is empty, the table is read: the session is NOT hammered again
+        calls.clear()
+        restart()
+        noc.coa_round(conn, cur, cfg_, set())
+        f.expect("n15-live" not in calls, "after a restart the failed session was tried again at once (%s)" % calls)
+        # 4) after the back-off it is tried again; a success clears the row
+        run("UPDATE coa_failed SET failed_at = NOW() - INTERVAL 1 HOUR WHERE radacctid=%s", (rid,))
+        restart()
+        noc._disconnect = lambda row, secret, port: (calls.append(row["username"]) or (True, "ok"))
+        calls.clear()
+        noc.coa_round(conn, cur, cfg_, set())
+        f.expect("n15-live" in calls, "the session was not tried after the back-off had passed")
+        f.expect(one("SELECT COUNT(*) c FROM coa_failed WHERE radacctid=%s", (rid,))["c"] == 0, "a successful kick left its back-off row")
+    finally:
+        noc._disconnect = keep
+        conn.close()
+        run("DELETE FROM coa_queue WHERE username LIKE 'n15-%%'")
+        run("DELETE FROM radacct WHERE acctsessionid = 'n15-sess'")
+        run("DELETE FROM nas WHERE nasname = %s", (ip,))
+        run("DELETE FROM coa_failed")
+    f.done()
+
+
+# ----------------------------------------------------------------------------------------------- N-10: request size
+@test("N10.body_limit", "N-10: a 21 MB body is refused on an ordinary page with or without a Content-Length; the backup upload keeps its own limit", kind="control")
+def t_n10():
+    import io
+    f = Failures()
+    body = b"a=" + b"x" * (21 * 1024 * 1024)
+    c = client(admin_id())
+    r1 = c.post("/settings/bkash-sms", data=body, content_type="application/x-www-form-urlencoded")
+    c2 = client(admin_id())
+    # chunked: no Content-Length at all, the length is only known when the body has been read
+    r2 = c2.post("/settings/bkash-sms", input_stream=io.BytesIO(body), content_type="application/x-www-form-urlencoded",
+                 environ_overrides={"wsgi.input_terminated": True})
+    f.expect(r1.status_code == 413, "21 MB with a Content-Length answered %s" % r1.status_code)
+    f.expect(r2.status_code == 413, "21 MB without a Content-Length answered %s" % r2.status_code)
+    small = client(admin_id()).post("/settings/bkash-sms", data={"_csrf": "ci", "bksms_on": "1", "bksms_senders": "bKash"})
+    f.expect(small.status_code in (200, 302), "an ordinary small form answered %s" % small.status_code)
+    from flask import request
+    with X["app"].test_request_context("/settings/backup/upload", method="POST"):
+        f.expect(request.endpoint == "backup_upload" and request.max_content_length == 4 * 1024 ** 3, "the backup upload lost its own limit (%s)" % request.max_content_length)
+    with X["app"].test_request_context("/settings/bkash-sms", method="POST"):
+        f.expect(request.max_content_length == 20 * 1024 * 1024, "an ordinary page does not stop at 20 MB (%s)" % request.max_content_length)
+    f.done()
+
+
+# ----------------------------------------------------------------------------------------------- N-13: swallowed failures leave a trace
+@test("N13.swallowed_trace", "N-13: the log writes and counters that must not stop their caller now say in the service log when they fail", kind="control")
+def t_n13():
+    import io, contextlib
+    import bkash, mod_bulkjobs
+    core = X["core"]
+    f = Failures()
+    err = io.StringIO()
+    real_x = core.x
+    boom = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("table gone SECRET-VALUE-" + "z" * 400))
+    try:
+        core.x = boom
+        mod_bulkjobs.x = boom
+        with contextlib.redirect_stderr(err):
+            bkash.drop_token()                                         # must not raise
+            with X["app"].test_request_context("/"):
+                from flask import g
+                g.me = {"username": "n13"}
+                mod_bulkjobs.record("n13", 1, 1)                      # must not raise
+    finally:
+        core.x = real_x
+        mod_bulkjobs.x = real_x
+    text = err.getvalue()
+    f.expect("swallowed in bkash token cache drop: RuntimeError" in text, "the failed token-cache drop left no line")
+    f.expect("swallowed in bulk job record: RuntimeError" in text, "the failed bulk job record left no line")
+    f.expect("z" * 200 not in text, "a long value was copied into the log line")
+    f.done()
+
+
+# ----------------------------------------------------------------------------------------------- E12: restore of a backup older than the registry
+@test("E12.old_backup_claims", "E12: a backup that has no TrxID registry keeps the registry table; claims of bookings the restore removed are released and named", kind="control", order=124)
+def t_e12():
+    f = Failures()
+    kept, lost = new_trx(), new_trx()
+    attempt("collector", kept)
+    run("RENAME TABLE trx_claims TO trx_claims_hold")           # the backup is taken as if the registry did not exist yet
+    try:
+        name = _raw_dump_gz("manual")
+    finally:
+        run("RENAME TABLE trx_claims_hold TO trx_claims")
+    attempt("collector", lost)
+    f.expect(claim_of(lost) is not None, "setup: the booking made after the backup has no claim")
+    st = _job_restore(name)
+    msg = st.get("msg") or ""
+    f.expect(claim_of(lost) is None, "a claim of a booking the restore removed is still there: the same payment would be refused")
+    f.expect(claim_of(kept) is not None, "the claim of a booking that survived was released")
+    f.expect(lost in msg and "released" in msg, "the restore result does not name the released TrxID (%s)" % msg[:300])
+    f.expect(attempt("collector", lost) is None and len(booked_rows(lost)) == 1, "the lost payment cannot be entered again after the restore")
+    f.done()
+
+
 def setup():
     guard_env()
     import test_pages as T                       # noqa: E402 - sets up path, environment and the Windows shims

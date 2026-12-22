@@ -625,6 +625,28 @@ def after_restore():
                     notes.append("%d waiting message(s) were held back and %d queued disconnect(s) were dropped (they came with the backup)." % (held, dropped))
             except Exception:
                 conn.rollback()
+            # E12: a registry table that the backup did not have (an older backup) is KEPT by the restore, with the claims of bookings the restore
+            # removed. Such a claim would refuse the same real payment when it is entered again. Only claims whose booking row is gone are
+            # released, and every TrxID is named in the result: nothing is freed silently. (A backup that has the table brings it back as it was.)
+            try:
+                import core as _core
+                freed, shown = 0, []
+                for src, table in _core.CLAIM_TABLE.items():
+                    cur.execute("SELECT c.trx_norm FROM trx_claims c LEFT JOIN `%s` t ON t.id = c.source_id WHERE c.source = %%s AND c.source_id > 0 "
+                                "AND t.id IS NULL ORDER BY c.trx_norm" % table, (src,))
+                    gone = [r["trx_norm"] for r in cur.fetchall()]
+                    if gone:
+                        cur.execute("DELETE FROM trx_claims WHERE source = %%s AND source_id > 0 AND trx_norm IN (%s)" % ", ".join(["%s"] * len(gone)), [src] + gone)
+                        freed += len(gone)
+                        shown += gone
+                cur.execute("DELETE p FROM pos_claims p LEFT JOIN collections t ON t.id = p.source_id WHERE t.id IS NULL")
+                pos_freed = cur.rowcount
+                if freed or pos_freed:
+                    notes.append("%d TrxID claim(s) and %d POS slip claim(s) belonged to bookings this restore removed and were released%s. "
+                                 "If the money really came in, enter it again: it will be booked once."
+                                 % (freed, pos_freed, (" (TrxID: " + ", ".join(shown[:8]) + (" and more" if len(shown) > 8 else "") + ")") if shown else ""))
+            except Exception:
+                conn.rollback()
             # E25: an unfinished bKash payment comes back as 'pending'. A payment that was booked after the backup is lost by the restore;
             # the panel's check asks bKash about each pending one and books it ONCE (a TrxID can be booked only once: S5), so the
             # lost booking is put back and nothing is credited twice, whoever books the same TrxID first.

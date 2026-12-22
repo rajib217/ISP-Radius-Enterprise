@@ -899,6 +899,12 @@ CREATE TABLE IF NOT EXISTS coa_queue (
   KEY idx_user (username)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- N-15: sessions whose disconnect failed lately (the back-off of isp-panel-noc, kept so a restart does not forget it)
+CREATE TABLE IF NOT EXISTS coa_failed (
+  radacctid BIGINT NOT NULL PRIMARY KEY,
+  failed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- Data quotas: a session's byte counter on the first maintenance run of each day it is open (started before that day).
 -- What a long PPPoE session used inside a daily / weekly / package quota period = its counter now minus the mark at
 -- the period's start. Kept only as long as the longest quota period needs.

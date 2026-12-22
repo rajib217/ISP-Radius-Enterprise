@@ -253,8 +253,38 @@ def _disconnect(row, secret, port):
 # else the package's fixed time, else the END of the day (23:59:59). A grace period runs to the end of its day.
 END_MOMENT = radius.END_MOMENT        # one definition, shared with maintenance.py
 
+_failed_loaded = False
+
+
+def _load_failed(cur):
+    """N-15: the back-off of failed kicks is kept in the table coa_failed as well, so a restart of this service does not forget it.
+    Read once per start (the in-memory dict is the working copy). A database without the table yet is tried again next round."""
+    global _failed_loaded
+    if _failed_loaded:
+        return
+    try:
+        cur.execute("SELECT radacctid, UNIX_TIMESTAMP(failed_at) AS t FROM coa_failed WHERE failed_at > NOW() - INTERVAL %s SECOND", (KICK_BACKOFF,))
+        for r in cur.fetchall():
+            _failed_kicks.setdefault(int(r["radacctid"]), float(r["t"]))
+        _failed_loaded = True
+    except Exception as exc:                                  # noqa: BLE001 - the table may not exist yet
+        log("coa: back-off table not readable (%s); the back-off is kept in memory only" % str(exc)[:80])
+
+
+def _save_failed(cur, failed_ids, ok_ids):
+    try:
+        for rid in failed_ids:
+            cur.execute("REPLACE INTO coa_failed (radacctid, failed_at) VALUES (%s, NOW())", (rid,))
+        if ok_ids:
+            cur.execute("DELETE FROM coa_failed WHERE radacctid IN (%s)" % ", ".join(["%s"] * len(ok_ids)), list(ok_ids))
+        cur.execute("DELETE FROM coa_failed WHERE failed_at < NOW() - INTERVAL %s SECOND", (KICK_BACKOFF * 2,))
+    except Exception as exc:                                  # noqa: BLE001
+        log("coa: back-off not saved (%s)" % str(exc)[:80])
+
+
 def coa_round(conn, cur, s, down_routers):
     """Send queued disconnects and drop sessions of customers whose package ran out. Returns (sent, failed)."""
+    _load_failed(cur)
     port = int(s.get("coa_port") or 3799)
     cur.execute("SELECT nasname, secret FROM nas WHERE coa_enabled = 1")
     secrets = {r["nasname"]: r["secret"] for r in cur.fetchall()}
@@ -272,7 +302,15 @@ def coa_round(conn, cur, s, down_routers):
         rows = cur.fetchall()
         qmap[qrow["id"]] = [r["radacctid"] for r in rows]
         todo += [dict(r, why=qrow["reason"] or "queued", qid=qrow["id"]) for r in rows]
-    cur.execute("DELETE FROM coa_queue WHERE created_at < NOW() - INTERVAL 1 DAY")
+    # N-15: a disconnect that waited over a day is still dropped (the customer has long reconnected or been seen to), but no longer silently:
+    # each one is written to the CoA log with the reason
+    cur.execute("SELECT id, username, reason FROM coa_queue WHERE created_at < NOW() - INTERVAL 1 DAY ORDER BY id LIMIT 500")
+    stale = cur.fetchall()
+    if stale:
+        for st in stale:
+            radius.log_coa(cur, st["username"], "", False, "dropped: waited over a day and was never sent (%s)" % (st["reason"] or "queued"), "noc", s.get("coa_log", "1"))
+        cur.execute("DELETE FROM coa_queue WHERE id IN (%s)" % ", ".join(["%s"] * len(stale)), [st["id"] for st in stale])
+        log("coa: %d queued disconnect(s) dropped after a day" % len(stale))
 
     # 2) package ran out while online: the session started before the Expiration moment, so FreeRADIUS never saw it end.
     #    A customer moved into an "expired" policy reconnects into that policy; others are refused at the next login.
@@ -311,14 +349,18 @@ def coa_round(conn, cur, s, down_routers):
     with ThreadPoolExecutor(max_workers=min(16, len(jobs))) as pool:
         results = list(pool.map(lambda r: _disconnect(r, secrets[r["nasipaddress"]], port), jobs))
     sent = failed = 0
+    _bad_ids, _good_ids = [], []
     for r, (ok, msg) in zip(jobs, results):
         radius.log_coa(cur, r["username"], r["nasipaddress"], ok, "%s: %s" % (r["why"], msg), "noc", s.get("coa_log", "1"))
         if ok:
             sent += 1
             _failed_kicks.pop(r["radacctid"], None)
+            _good_ids.append(r["radacctid"])
         else:
             failed += 1
             _failed_kicks[r["radacctid"]] = now
+            _bad_ids.append(r["radacctid"])
+    _save_failed(cur, _bad_ids, _good_ids)
     # A queue row is cleared only once the kick it asked for was actually sent (or there was no live session left
     # to kick). A router that was down or did not answer, or a session skipped this round, keeps its row
     # and is tried again next round, so a disconnect is never silently lost. Rows older than a day were cleared above.

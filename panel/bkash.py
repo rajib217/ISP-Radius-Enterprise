@@ -79,8 +79,8 @@ def _log(step, flow, ref, payment_id, http, ms, ok, body, answer, error=""):
             conn.commit()
         finally:
             conn.close()
-    except Exception:          # the table may be missing until install.sh is re-run; never break a payment for a log
-        pass
+    except Exception as exc:          # the table may be missing until install.sh is re-run; never break a payment for a log
+        core.swallowed("bkash gateway log", exc)
 
 
 # ===================================================================== HTTP
@@ -144,8 +144,8 @@ def drop_token():
     try:
         core.x("DELETE FROM settings WHERE skey = 'bkash_token_cache'")
         core.commit()
-    except Exception:
-        pass
+    except Exception as exc:
+        core.swallowed("bkash token cache drop", exc)
 
 
 def token():

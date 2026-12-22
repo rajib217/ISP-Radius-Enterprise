@@ -46,7 +46,23 @@ core.ENDPOINT_MODULE.update({
 })
 core.ENDPOINT_NEED["tools"] = "view"   # testing a login changes nothing
 
+from flask import Request as _FlaskRequest
+
+
+class PanelRequest(_FlaskRequest):
+    """N-10: the body limit is per page. Only the backup upload may be large (4 GB); every other page stops reading at 20 MB, also when
+    the request has no Content-Length (chunked), which the check in gate() cannot see."""
+    @property
+    def max_content_length(self):
+        return 4 * 1024 ** 3 if self.endpoint == "backup_upload" else 20 * 1024 * 1024
+
+    @max_content_length.setter
+    def max_content_length(self, value):          # newer Flask may assign it; the rule above stays
+        pass
+
+
 app = Flask(__name__)
+app.request_class = PanelRequest
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
 app.secret_key = os.environ.get("PANEL_SECRET_KEY") or ""
 if not app.secret_key:
@@ -59,7 +75,7 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get("PANEL_COOKIE_SECURE", "0") == "1",
     PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
-    MAX_CONTENT_LENGTH=4 * 1024 ** 3,   # only the backup upload may be large; gate() holds every other page to 20 MB
+    MAX_CONTENT_LENGTH=4 * 1024 ** 3,   # the default; PanelRequest holds every page but the backup upload to 20 MB, also without a Content-Length
 )
 
 CUSTOMER_SESSION = timedelta(days=400)     # browsers keep a cookie 400 days at most; every visit starts it again
@@ -365,7 +381,12 @@ def gate():
         session.clear()
         return redirect(url_for("login"))
     # the account's password was changed on another device after this one signed in: sign this one out
-    if int(session.get("sv", 0)) != int(me.get("session_ver") or 0) and not session.get("real_uid"):
+    # N-08: a session switched into another account carries the version of the REAL person's password (set at their sign-in)
+    real_ver = me.get("session_ver")
+    if session.get("real_uid"):
+        real = q("SELECT session_ver, is_active FROM panel_admins WHERE id = %s", (session["real_uid"],), one=True)
+        real_ver = real["session_ver"] if real and real["is_active"] else -1
+    if int(session.get("sv", 0)) != int(real_ver or 0):
         session.clear()
         flash("Your password was changed, so you were signed out. Sign in with the new password.", "warn")
         return redirect(url_for("login"))
@@ -436,6 +457,15 @@ LOGIN_PER_ACCOUNT = 20                   # failed sign-ins for one username in 1
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    if request.method != "POST":
+        return _login()
+    # N-08: the failure count is read, judged and written under one lock per address and per account, so ten parallel guesses cannot
+    # all be counted before any of them is recorded
+    with core.attempt_locks("ip:" + (request.remote_addr or ""), "user:" + request.form.get("username", "").strip()[:64]):
+        return _login()
+
+
+def _login():
     error = None
     if request.method == "POST":
         ip = request.remote_addr or ""
@@ -486,6 +516,13 @@ def login():
 @app.route("/login/2fa", methods=["GET", "POST"])
 def login_2fa():
     """Second step of sign-in for admins with TOTP two-factor enabled."""
+    if request.method != "POST":
+        return _login_2fa()
+    with core.attempt_locks("ip:" + (request.remote_addr or ""), "2fa:%s" % session.get("pending_uid")):      # N-08, as for the password
+        return _login_2fa()
+
+
+def _login_2fa():
     uid = session.get("pending_uid")
     if not uid or int(datetime.now().timestamp()) - session.get("pending_since", 0) > 300:
         session.pop("pending_uid", None)
@@ -518,10 +555,11 @@ def login_2fa():
                 hashes = []
             h = totp.hash_backup_code(code)
             if h in hashes:
-                hashes.remove(h)
-                x("UPDATE panel_admins SET totp_backup_codes = %s WHERE id = %s",
-                  (json.dumps(hashes), user["id"]))
-                ok = True
+                # N-08: the code is used up only by the request that changes the stored list; a second request with the same
+                # code finds the list changed and gets 0 rows
+                rest = [c for c in hashes if c != h]
+                ok = x("UPDATE panel_admins SET totp_backup_codes = %s WHERE id = %s AND totp_backup_codes = %s",
+                       (json.dumps(rest), user["id"], user.get("totp_backup_codes"))) == 1
         if ok:
             nxt = session.get("pending_next") or ""
             session.clear()

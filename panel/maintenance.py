@@ -614,8 +614,9 @@ def run_end(rid, fatal=""):
             c.commit()
         finally:
             c.close()
-    except Exception:
-        pass
+    except Exception as exc:
+        import core as _core
+        _core.swallowed("maintenance run finish", exc)
 
 
 AUDIT_DAYS = 1825               # 5 years (policy D23, decision D-S7-3); it was 365

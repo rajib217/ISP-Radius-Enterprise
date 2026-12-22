@@ -3836,7 +3836,7 @@ def check_rules(flask_app, ids):
                "at 22/11/2026 12:05" % _masked).get_json()
     _row4 = one("SELECT * FROM sms_payments WHERE trx_id = 'CIBK000004'")
     _old_link = adm.get("/settings/bkash-sms?show=unmatched")
-    _un_html = adm.get("/bkash-sms-payments?status=unmatched").get_data(as_text=True)
+    _un_html = adm.get("/bkash-sms-payments?status=unmatched&from=2026-01-01&to=2027-12-31").get_data(as_text=True)    # the list shows 30 days by default: a fixed 2026 SMS date fell out of it on 23 Dec 2026
     _ap = adm.post("/settings/bkash-sms/%d/apply" % _row4["id"], data={"_csrf": "ci", "username": _b["username"]})
     _ap2 = adm.post("/settings/bkash-sms/%d/apply" % _row4["id"], data={"_csrf": "ci", "username": _b["username"]})
     _b3 = one("SELECT balance FROM subscribers WHERE id = %s", (_b["id"],))
@@ -3864,7 +3864,7 @@ def check_rules(flask_app, ids):
                % _b["id"]).get_json()
     _rowt = one("SELECT * FROM sms_payments WHERE trx_id = 'CIBKT00001'")
     _bal_t1 = float(one("SELECT balance FROM subscribers WHERE id = %s", (_b["id"],))["balance"])
-    _ut_html = adm.get("/bkash-sms-payments?status=unmatched&q=CIBKT00001").get_data(as_text=True)
+    _ut_html = adm.get("/bkash-sms-payments?status=unmatched&q=CIBKT00001&from=2026-01-01&to=2027-12-31").get_data(as_text=True)
     _rt_none = _sms("You have received payment of Tk 15.00. Ref RM999998. Fee Tk 0.00. Balance Tk 1.00. TrxID CIBKT00002 at "
                     "11/12/2026 19:25").get_json()
     _rowt2 = one("SELECT * FROM sms_payments WHERE trx_id = 'CIBKT00002'")

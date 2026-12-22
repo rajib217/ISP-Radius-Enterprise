@@ -79,7 +79,8 @@ def profile():
                 # a new session version signs this account out everywhere else; this device keeps the new one
                 x("UPDATE panel_admins SET password_hash = %s, session_ver = session_ver + 1 WHERE id = %s",
                   (generate_password_hash(new), g.me["id"]))
-                session["sv"] = int(q("SELECT session_ver FROM panel_admins WHERE id = %s", (g.me["id"],), one=True)["session_ver"])
+                if not session.get("real_uid"):         # a switched session keeps the REAL person's version (N-08)
+                    session["sv"] = int(q("SELECT session_ver FROM panel_admins WHERE id = %s", (g.me["id"],), one=True)["session_ver"])
                 audit("password_changed", g.me["username"], "other devices signed out")
                 commit()
                 flash("Password changed. Every other device signed in to this account has been signed out.", "success")
