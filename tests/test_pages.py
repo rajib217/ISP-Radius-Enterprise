@@ -3790,7 +3790,9 @@ def check_rules(flask_app, ids):
           and _p2 and _p2["amount"] == 1250.5 and _p2["ref"] == "" and _p2["payer"] == "01712345678"
           and _bks.parse("Your OTP is 1234") is None and _bks.parse("Cash Out Tk 500.00 to 0171. TrxID AB12CD34EF") is None,
           "bKash SMS parser reads amount, payer, reference, TrxID and time")
-    _bs = adm.post("/settings/bkash-sms", data={"_csrf": "ci", "bksms_on": "1", "bksms_senders": "bKash"})
+    run("INSERT INTO settings (skey, svalue) VALUES ('bksms_max_age_hours','0') ON DUPLICATE KEY UPDATE svalue='0'")   # old fixed-date SMS (N-03 age check off here)
+    _bs = adm.post("/settings/bkash-sms", data={"_csrf": "ci", "bksms_on": "1", "bksms_senders": "bKash",
+                                                "bksms_max_each": "0", "bksms_max_day": "0", "bksms_max_age_hours": "0"})
     _bs_html = adm.get("/settings/bkash-sms").get_data(as_text=True)
     _tok = _re2.search(r"/sms-in/([A-Za-z0-9_-]{20,})", _bs_html)
     _tok = _tok.group(1) if _tok else "missing"

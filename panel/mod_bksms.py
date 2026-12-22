@@ -26,7 +26,7 @@ as with a portal bKash payment. Suspended customers are never switched back on b
 Nothing else in the SMS is stored; other SMS the phone forwards are dropped."""
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import abort, flash, g, jsonify, redirect, render_template, request, url_for
 
@@ -287,13 +287,44 @@ def sender_ok(sender, allowed):
     return not names or (sender or "").strip().lower() in names
 
 
+BAD_TOKENS = 10          # wrong tokens from one address in BAD_MINUTES, then 429 until the oldest ones age out (N-03 part 4)
+BAD_MINUTES = 15
+
+
+def path_token_on(s=None):
+    """The token may be in the address (/sms-in/<token>) unless the administrator switched that off (N-03 part 1).
+    Not set = on, so an upgrade does not stop a phone that is already set up."""
+    return (s if s is not None else cfg()).get("bksms_path_token") != "0"
+
+
+def _same(a, b):
+    return bool(a) and bool(b) and secrets.compare_digest(a.strip().encode(), b.encode())
+
+
 @route("/sms-in", methods=["POST"])
 @route("/sms-in/<token>", methods=["POST"])
 def sms_in(token=None):
     s = cfg()
     want = s.get("bksms_token") or ""
-    sent = token or request.headers.get("X-Token", "") or request.headers.get("Authorization", "").replace("Bearer ", "", 1)
-    if not want or not sent or not secrets.compare_digest(sent.strip(), want):
+    ip = (request.remote_addr or "")[:45]
+    if q("SELECT COUNT(*) AS c FROM audit_log WHERE action = 'bkash_sms_badtoken' AND ip = %s "
+         "AND created_at > NOW() - INTERVAL %d MINUTE" % ("%s", BAD_MINUTES), (ip,), one=True)["c"] >= BAD_TOKENS:
+        return jsonify({"ok": False, "status": "too many wrong tokens"}), 429        # not audited again: the table cannot be flooded
+    header = request.headers.get("X-Token", "") or request.headers.get("Authorization", "").replace("Bearer ", "", 1)
+    if token and not path_token_on(s):
+        # the address form is off. The right token in the address is the office's own phone not yet changed: refuse, say so
+        # in the audit log (once an hour) and do NOT count it as an attack, or the phone would lock itself out.
+        if _same(token, want):
+            if not q("SELECT 1 AS x FROM audit_log WHERE action = 'bkash_sms_pathoff' AND created_at > NOW() - INTERVAL 1 HOUR LIMIT 1", one=True):
+                audit("bkash_sms_pathoff", "sms-in", "the phone still sends the token in the address; it must use the X-Token header", who="sms-in")
+                commit()
+            return jsonify({"ok": False, "status": "send the token in the X-Token header"}), 403
+        sent = ""
+    else:
+        sent = token or header
+    if not _same(sent, want):
+        audit("bkash_sms_badtoken", "sms-in", "a wrong or missing token (the token itself is never stored)", who="sms-in")
+        commit()
         abort(403)
     if s.get("bksms_on") != "1":
         return jsonify({"ok": False, "status": "off"})
@@ -344,6 +375,59 @@ def ingest(text, sender, source):
               who="bkash-sms")
         commit()
         return {"ok": True, "status": "unmatched", "trx": p["trx"]}
+    # N-03 parts 2-3: a payment the panel is sure about is still held for one click when it is too old, too large, or would take
+    # the day's automatic total over the limit. The check and the booking run under one lock, so two SMS cannot both slip under.
+    with get_db().cursor() as cur:
+        cur.execute("SELECT GET_LOCK('bksms_auto', 20) AS l")
+        got = (cur.fetchone() or {}).get("l") == 1
+    commit()                      # a fresh view of the table: what another SMS booked while this one waited for the lock must be seen
+    try:
+        if not got:
+            held = "the panel was busy; book it with one click"
+        else:
+            held = hold_reason(p, s)
+        if held:
+            core.x("UPDATE sms_payments SET status = 'unmatched', message = %s, subscriber_id = %s WHERE id = %s",
+                   (("Held, not booked by itself: %s" % held)[:255], sub["id"], new_id))
+            audit("bkash_sms_held", p["trx"], "%.2f for %s: %s" % (p["amount"], sub["username"], held), who="bkash-sms")
+            commit()
+            return {"ok": True, "status": "unmatched", "trx": p["trx"], "why": held}
+        return _book(row, sub, how, p, new_id)
+    finally:
+        if got:
+            with get_db().cursor() as cur:
+                cur.execute("SELECT RELEASE_LOCK('bksms_auto')")
+            commit()
+
+
+def hold_reason(p, s=None):
+    """Why this payment must not be booked by itself, or "" (N-03). Settings (0 or empty = no limit): bksms_max_each (one SMS),
+    bksms_max_day (what the phone and modem booked by themselves today), bksms_max_age_hours (48 when not set: the time inside the SMS)."""
+    s = s if s is not None else cfg()
+
+    def num(key, default):
+        try:
+            return max(0.0, float(s.get(key) if s.get(key) not in (None, "") else default))
+        except (TypeError, ValueError):
+            return float(default)
+    each, day, age = num("bksms_max_each", 0), num("bksms_max_day", 0), num("bksms_max_age_hours", 48)
+    if each and p["amount"] > each:
+        return "%.2f is above the limit for one SMS (%.2f)" % (p["amount"], each)
+    if age and p["paid_at"]:
+        now = datetime.now()
+        if p["paid_at"] < now - timedelta(hours=age):
+            return "the SMS time %s is more than %g hours old" % (p["paid_at"].strftime("%d %b %Y %H:%M"), age)
+        if p["paid_at"] > now + timedelta(minutes=10):
+            return "the SMS time %s is in the future" % p["paid_at"].strftime("%d %b %Y %H:%M")
+    if day:
+        done = q("SELECT COALESCE(SUM(amount), 0) AS t FROM sms_payments WHERE done_by = 'bkash-sms' AND status IN ('renewed', 'balance') "
+                 "AND created_at >= CURDATE()", one=True)["t"]
+        if float(done) + p["amount"] > day + 0.001:
+            return "with this the automatic total today would be %.2f, above the daily limit (%.2f)" % (float(done) + p["amount"], day)
+    return ""
+
+
+def _book(row, sub, how, p, new_id):
     try:
         status, msg = settle(row, sub, "bkash-sms")
     except core.TrxRefused as exc:
@@ -373,28 +457,50 @@ def settings_bksms():
         f = request.form
         import db
         token = s.get("bksms_token") or ""
-        if f.get("new_token") == "1" or not token:
-            token = secrets.token_urlsafe(24)
+        mode = f.get("path_mode")                       # "header": token only in the X-Token header; "path": the address form too
+        if f.get("new_token") == "1" or not token or mode in ("header", "path"):
+            token = secrets.token_urlsafe(24)           # a mode change always makes a new token: every token ever logged dies
+        limits = {}
+        for key in ("bksms_max_each", "bksms_max_day", "bksms_max_age_hours"):
+            raw = (f.get(key) if key in f else s.get(key)) or ""
+            try:
+                val = float(str(raw).replace(",", "").strip() or 0)
+            except ValueError:
+                flash("%s must be a number (0 = no limit). Nothing was saved." % key, "error")
+                return redirect(url_for("settings_bksms"))
+            if val < 0 or val > 10 ** 7:
+                flash("A limit must be between 0 and 10,000,000. Nothing was saved.", "error")
+                return redirect(url_for("settings_bksms"))
+            limits[key] = ("%.2f" % val).rstrip("0").rstrip(".") if val else "0"
         with get_db().cursor() as cur:
             db.save_setting(cur, "bksms_on", "1" if f.get("bksms_on") == "1" else "0")
             db.save_setting(cur, "bksms_senders", (f.get("bksms_senders") or "").strip()[:200])
             db.save_setting(cur, "bksms_token", token)
+            for key, val in limits.items():
+                db.save_setting(cur, key, val)
+            if mode in ("header", "path"):
+                db.save_setting(cur, "bksms_path_token", "0" if mode == "header" else "1")
         audit("settings_saved", "bKash SMS", ("on" if f.get("bksms_on") == "1" else "off") +
-              (", new token" if f.get("new_token") == "1" else ""))
+              (", new token" if f.get("new_token") == "1" or mode else "") +
+              (", token only in the header" if mode == "header" else ", token also in the address" if mode == "path" else "") +
+              ", limits each %s day %s age %sh" % (limits["bksms_max_each"], limits["bksms_max_day"], limits["bksms_max_age_hours"]))
         commit()
-        flash("Saved. A new address was made: put it in the phone's forwarder app, the old one no longer works."
-              if f.get("new_token") == "1" else "Saved.", "success")
+        flash("Saved. A new token was made: put it in the phone's forwarder app (header X-Token), the old one no longer works."
+              if f.get("new_token") == "1" or mode else "Saved.", "success")
         return redirect(url_for("settings_bksms"))
     if request.args.get("show") in STATES:          # old links to the list, which is under Accounting now
         return redirect(url_for("bksms_payments", status=request.args["show"]))
     counts = {r["status"]: r["c"] for r in q("SELECT status, COUNT(*) AS c FROM sms_payments GROUP BY status")}
     token = s.get("bksms_token") or ""
-    hook = url_for("sms_in", token=token, _external=True) if token else ""
+    header_mode = not path_token_on(s)
+    # header mode: the address has no token in it (the token is shown apart, to copy into the app's X-Token header)
+    hook = (url_for("sms_in", _external=True) if header_mode else url_for("sms_in", token=token, _external=True)) if token else ""
+    lim = {k: s.get(k) if s.get(k) not in (None, "") else d for k, d in (("bksms_max_each", "0"), ("bksms_max_day", "0"), ("bksms_max_age_hours", "48"))}
     import gsmlib
     gsm = gsmlib.read_state()
     gsm["bars"] = gsmlib.bars(gsm.get("signal"))
     # the SMS the modem read are in Logs > Modem SMS log (gsm_log), not on this page
-    return render_template("settings_bksms.html", s=s, tab="bksms", counts=counts, hook=hook,
+    return render_template("settings_bksms.html", s=s, tab="bksms", counts=counts, hook=hook, header_mode=header_mode, token=token, lim=lim,
                            states=STATES, senders=s.get("bksms_senders", DEFAULT_SENDERS) if "bksms_senders" in s
                            else DEFAULT_SENDERS, gsm=gsm, ports=gsmlib.candidate_ports(), bauds=gsmlib.BAUDS, gsm_keep_days=gsmlib.KEEP_DAYS,
                            gsm_port=s.get("gsm_port") or "auto", gsm_baud=int(s.get("gsm_baud") or 115200))

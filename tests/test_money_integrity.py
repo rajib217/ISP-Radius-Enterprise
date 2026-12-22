@@ -3810,6 +3810,184 @@ def t_e25():
 
 
 # ============================================================================================ setup and runner
+# ----------------------------------------------------------------------------------------------- N-03: the bKash SMS endpoint
+def _n03_set(**kv):
+    for k, v in kv.items():
+        run("INSERT INTO settings (skey, svalue) VALUES (%s, %s) ON DUPLICATE KEY UPDATE svalue = VALUES(svalue)", (k, str(v)))
+
+
+def _n03_reset():
+    _n03_set(bksms_token="n03-token", bksms_path_token="1", bksms_max_each="0", bksms_max_day="0", bksms_max_age_hours="0", bksms_on="1")
+
+
+def _n03_text(sid, trx, amount=500, hours_ago=None):
+    """A bKash 'received' SMS for this customer; hours_ago is the time written inside it (None: no time in the text)."""
+    app, core = X["app"], X["core"]
+    with app.test_request_context("/"):
+        code = core.sub_code(sid)
+    t = "You have received payment Tk %.2f from 01999000111. Ref %s. Fee Tk 0.00. Balance Tk 9,000.00. TrxID %s" % (amount, code, trx)
+    if hours_ago is not None:
+        from datetime import datetime, timedelta
+        t += " at " + (datetime.now() - timedelta(hours=hours_ago)).strftime("%d/%m/%Y %H:%M")
+    return t
+
+
+def _n03_post(path, text, headers=None, ip="10.30.0.1"):
+    return X["app"].test_client().post(path, data={"text": text, "from": "bKash"}, headers=headers or {}, environ_overrides={"REMOTE_ADDR": ip})
+
+
+def _n03_audits(action, ip=None):
+    if ip:
+        return one("SELECT COUNT(*) c FROM audit_log WHERE action=%s AND ip=%s", (action, ip))["c"]
+    return one("SELECT COUNT(*) c FROM audit_log WHERE action=%s", (action,))["c"]
+
+
+@test("N03.header_mode", "N-03: the token can be kept out of the address; switching makes a new token and the address form is refused", kind="control")
+def t_n03_header():
+    f = Failures()
+    _n03_reset()
+    try:
+        s1, s2, s3, s4, s5 = (cust("n3") for _ in range(5))
+        # default (not set / on): the address form books, as before
+        f.expect(_n03_post("/sms-in/n03-token", _n03_text(s1, new_trx())).status_code == 200 and bool(payments(s1)), "the address form stopped booking while it is still on")
+        adm = client(admin_id())
+        r = adm.post("/settings/bkash-sms", data={"_csrf": "ci", "bksms_on": "1", "bksms_senders": "bKash", "path_mode": "header"})
+        new = one("SELECT svalue v FROM settings WHERE skey='bksms_token'")["v"]
+        f.expect(r.status_code in (200, 302) and new != "n03-token" and one("SELECT svalue v FROM settings WHERE skey='bksms_path_token'")["v"] == "0",
+                 "switching to header mode did not make a new token / turn the address form off")
+        page = adm.get("/settings/bkash-sms").get_data(as_text=True)
+        f.expect(("/sms-in/" + new) not in page and new in page and "n03-token" not in page,
+                 "the settings page still prints the token inside an address (or lost the token)")
+        before = _money_state()
+        old_p = _n03_post("/sms-in/n03-token", _n03_text(s2, new_trx()))
+        new_p = _n03_post("/sms-in/" + new, _n03_text(s2, new_trx()))
+        f.expect(old_p.status_code == 403 and new_p.status_code == 403 and before == _money_state(),
+                 "the address form was accepted in header mode (%s / %s) or changed money" % (old_p.status_code, new_p.status_code))
+        f.expect("X-Token" in new_p.get_data(as_text=True) and "n03-token" not in new_p.get_data(as_text=True) and new not in new_p.get_data(as_text=True),
+                 "the refusal for the right token in the address does not point to the header, or prints a token")
+        f.expect(_n03_post("/sms-in", _n03_text(s2, new_trx()), {"X-Token": "n03-token"}).status_code == 403, "the OLD token worked in the header")
+        f.expect(_n03_post("/sms-in", _n03_text(s3, new_trx()), {"X-Token": new}).status_code == 200 and bool(payments(s3)), "X-Token did not book")
+        f.expect(_n03_post("/sms-in", _n03_text(s4, new_trx()), {"Authorization": "Bearer " + new}).status_code == 200 and bool(payments(s4)), "Bearer did not book")
+        f.expect(not payments(s2), "a refused request booked money")
+        # the audit log names the problem without a token
+        f.expect(_n03_audits("bkash_sms_pathoff") == 1, "the phone still using the address is not named once in the audit log")
+        bad = one("SELECT COUNT(*) c FROM audit_log WHERE detail LIKE %s OR target LIKE %s", ("%" + new + "%", "%" + new + "%"))["c"]
+        f.expect(bad == 0, "the token is in the audit log")
+        # and back: the address form again, with a new token again
+        adm.post("/settings/bkash-sms", data={"_csrf": "ci", "bksms_on": "1", "bksms_senders": "bKash", "path_mode": "path"})
+        new2 = one("SELECT svalue v FROM settings WHERE skey='bksms_token'")["v"]
+        f.expect(new2 != new and _n03_post("/sms-in/" + new2, _n03_text(s5, new_trx())).status_code == 200 and bool(payments(s5)), "allowing the address form again did not work")
+    finally:
+        _n03_reset()
+    f.done()
+
+
+@test("N03.limits", "N-03: a payment above the limit for one SMS or the day is held for one click; two at once cannot both slip under", kind="control")
+def t_n03_limits():
+    import threading
+    f = Failures()
+    _n03_reset()
+    try:
+        a, b, c, d = (cust("n3") for _ in range(4))
+        _n03_set(bksms_max_each=300)
+        t1 = new_trx()
+        r = _n03_post("/sms-in/n03-token", _n03_text(a, t1))
+        row = one("SELECT * FROM sms_payments WHERE trx_id=%s", (t1,))
+        f.expect(r.status_code == 200 and row["status"] == "unmatched" and row["subscriber_id"] == a and row["message"].startswith("Held") and not payments(a),
+                 "a payment above the limit for one SMS was booked or not held with the customer filled in (%s)" % (row and row["status"]))
+        f.expect(_n03_audits("bkash_sms_held") >= 1, "the hold is not in the audit log")
+        uname = one("SELECT username u FROM subscribers WHERE id=%s", (a,))["u"]
+        client(admin_id()).post("/settings/bkash-sms/%d/apply" % row["id"], data={"_csrf": "ci", "username": uname})
+        f.expect(bool(payments(a)) and one("SELECT status s FROM sms_payments WHERE id=%s", (row["id"],))["s"] in ("renewed", "balance"),
+                 "the held payment cannot be booked with one click")
+        # the day's total
+        run("UPDATE sms_payments SET created_at = created_at - INTERVAL 3 DAY")            # earlier tests' bookings are not today's
+        _n03_set(bksms_max_each=0, bksms_max_day=800)
+        r1 = _n03_post("/sms-in/n03-token", _n03_text(b, new_trx()))
+        t2 = new_trx()
+        r2 = _n03_post("/sms-in/n03-token", _n03_text(c, t2))
+        f.expect(bool(payments(b)) and not payments(c) and one("SELECT status s FROM sms_payments WHERE trx_id=%s", (t2,))["s"] == "unmatched",
+                 "the second 500 was not held by the 800 daily limit")
+        t3 = new_trx()                                                # 250 is less than the package: it goes to the balance, not a payment row
+        f.expect(_n03_post("/sms-in/n03-token", _n03_text(d, t3, amount=250)).status_code == 200
+                 and one("SELECT status s FROM sms_payments WHERE trx_id=%s", (t3,))["s"] == "balance",
+                 "an SMS that fits under the daily limit was held")
+        # two at once, room for one
+        run("UPDATE sms_payments SET created_at = created_at - INTERVAL 3 DAY")
+        _n03_set(bksms_max_day=600)
+        e, g2 = cust("n3"), cust("n3")
+        out = {}
+
+        trxs = {"e": new_trx(), "g": new_trx()}
+
+        def go(k, sid):
+            out[k] = _n03_post("/sms-in/n03-token", _n03_text(sid, trxs[k], amount=400), ip="10.30.0.%d" % (10 + len(out))).status_code
+        ths = [threading.Thread(target=go, args=(k, s)) for k, s in (("e", e), ("g", g2))]
+        [t.start() for t in ths]
+        [t.join() for t in ths]
+        booked = one("SELECT COUNT(*) c FROM sms_payments WHERE trx_id IN (%s, %s) AND status IN ('renewed','balance')", (trxs["e"], trxs["g"]))["c"]
+        f.expect(booked == 1, "%d of two simultaneous 400 SMS were booked under a 600 daily limit (HTTP %s)" % (booked, out))
+    finally:
+        _n03_reset()
+    f.done()
+
+
+@test("N03.freshness", "N-03: an SMS whose own time is old or in the future is held; no time in the text, or a recent one, books", kind="control")
+def t_n03_age():
+    f = Failures()
+    _n03_reset()
+    try:
+        _n03_set(bksms_max_age_hours=48)
+        old, fresh, fut, none = (cust("n3") for _ in range(4))
+        t_old = new_trx()
+        _n03_post("/sms-in/n03-token", _n03_text(old, t_old, hours_ago=72))
+        _n03_post("/sms-in/n03-token", _n03_text(fresh, new_trx(), hours_ago=1))
+        t_fut = new_trx()
+        _n03_post("/sms-in/n03-token", _n03_text(fut, t_fut, hours_ago=-5))
+        _n03_post("/sms-in/n03-token", _n03_text(none, new_trx()))
+        f.expect(not payments(old) and one("SELECT status s FROM sms_payments WHERE trx_id=%s", (t_old,))["s"] == "unmatched", "an SMS 72 hours old was booked")
+        f.expect(not payments(fut) and one("SELECT status s FROM sms_payments WHERE trx_id=%s", (t_fut,))["s"] == "unmatched", "an SMS from the future was booked")
+        f.expect(bool(payments(fresh)), "a one-hour-old SMS was held")
+        f.expect(bool(payments(none)), "an SMS with no time in the text was held")
+        _n03_set(bksms_max_age_hours=0)                       # 0 = no check
+        late = cust("n3")
+        _n03_post("/sms-in/n03-token", _n03_text(late, new_trx(), hours_ago=500))
+        f.expect(bool(payments(late)), "the age check cannot be switched off with 0")
+    finally:
+        _n03_reset()
+    f.done()
+
+
+@test("N03.bad_tokens", "N-03: ten wrong tokens from one address lock that address for a while, audited without the token; the phone's own address is never locked", kind="control")
+def t_n03_throttle():
+    f = Failures()
+    _n03_reset()
+    try:
+        ip, sid, sid2 = "10.77.7.7", cust("n3"), cust("n3")
+        guess = "guess-%s" % uniq("t")
+        codes = [_n03_post("/sms-in/%s-%d" % (guess, i), "x", ip=ip).status_code for i in range(10)]
+        f.expect(codes == [403] * 10, "the first ten wrong tokens answered %s" % codes)
+        rows = _n03_audits("bkash_sms_badtoken", ip)
+        f.expect(rows == 10, "%d audit rows for ten wrong tokens" % rows)
+        f.expect(one("SELECT COUNT(*) c FROM audit_log WHERE detail LIKE %s OR target LIKE %s", ("%" + guess + "%", "%" + guess + "%"))["c"] == 0, "a wrong token was written to the audit log")
+        r11 = _n03_post("/sms-in/n03-token", _n03_text(sid, new_trx()), ip=ip)
+        f.expect(r11.status_code == 429 and not payments(sid), "the right token from the locked address answered %s or booked" % r11.status_code)
+        f.expect(_n03_audits("bkash_sms_badtoken", ip) == 10, "a locked address can keep filling the audit log")
+        f.expect(_n03_post("/sms-in/n03-token", _n03_text(sid2, new_trx()), ip="10.77.7.8").status_code == 200 and bool(payments(sid2)), "another address was locked too")
+        run("UPDATE audit_log SET created_at = NOW() - INTERVAL 20 MINUTE WHERE action='bkash_sms_badtoken' AND ip=%s", (ip,))
+        sid3 = cust("n3")
+        f.expect(_n03_post("/sms-in/n03-token", _n03_text(sid3, new_trx()), ip=ip).status_code == 200 and bool(payments(sid3)), "the address stayed locked after the wait")
+        # header mode: the office phone still on the address form is refused again and again but never locked out
+        _n03_set(bksms_path_token="0")
+        ph = "10.88.8.8"
+        codes = [_n03_post("/sms-in/n03-token", _n03_text(sid3, new_trx()), ip=ph).status_code for _ in range(12)]
+        f.expect(codes == [403] * 12, "the phone using the address form got %s" % codes)
+        f.expect(_n03_post("/sms-in", _n03_text(cust("n3"), new_trx()), {"X-Token": "n03-token"}, ip=ph).status_code == 200, "the phone was locked out after using the old address")
+    finally:
+        _n03_reset()
+    f.done()
+
+
 def setup():
     guard_env()
     import test_pages as T                       # noqa: E402 - sets up path, environment and the Windows shims
@@ -3830,6 +4008,8 @@ def setup():
     X["plan"] = one("SELECT * FROM plans WHERE name='home10'")
     X["reseller"] = one("SELECT id FROM panel_admins WHERE username='karim'")["id"]
     run("INSERT INTO settings (skey, svalue) VALUES ('bksms_on','1') ON DUPLICATE KEY UPDATE svalue='1'")
+    # the old tests send SMS with fixed 2026 dates: the age check (N-03, 48 hours) is off for them; N03.* tests switch it on
+    run("INSERT INTO settings (skey, svalue) VALUES ('bksms_max_age_hours','0') ON DUPLICATE KEY UPDATE svalue='0'")
     # nothing may leave this machine: no router, no SMS, no gateway. Only the test's own tools may start (bash, the dump and load commands).
     real_run = subprocess.run
 
