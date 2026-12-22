@@ -690,7 +690,7 @@ def subscribers_mass_activate():
     return redirect(back)
 
 
-MASS_PAY_METHODS = ("cash", "bKash", "Nagad", "bank", "other")
+MASS_PAY_METHODS = ("cash", "Nagad", "bank", "other")        # bKash is not here: one TrxID cannot pay many customers (S5b, policy D14)
 
 
 @route("/subscribers/mass-payment", module="subscribers", methods=["POST"])
@@ -813,10 +813,27 @@ def subscriber_activate():
         return redirect(back)
     # the administrator's custom expiry with Payment off: only the date moves, nothing is taken from the customer
     free = custom and not paying and g.me["role"] == "admin"
+    note = f.get("note", "").strip()
+    trx = None
+    if not from_balance and not free:
+        try:                           # S5b: bKash money needs its TrxID, claimed after the customer lock and before the seller is charged
+            trx = core.bkash_pre_claim(method, "payment")
+        except core.TrxRefused as e:
+            get_db().rollback()
+            flash("%s Nothing was changed." % e, "error")
+            return redirect(back)
+        if trx:
+            note = ("bKash TrxID %s. %s" % (trx, note)).strip()
     res = activate_one(sub, plan, days, from_balance, method, received, custom,
-                       custom_time if custom else "", f.get("note", "").strip(), free=free)
+                       custom_time if custom else "", note, free=free)
     if not res["ok"]:
         flash(res["error"], "error")
+        return redirect(back)
+    try:
+        core.bkash_bind(trx, "payment", g.get("last_payment") or 0, received)
+    except core.TrxRefused as e:
+        get_db().rollback()
+        flash("%s Nothing was changed." % e, "error")
         return redirect(back)
     commit()
     new_expiry, new_time = res["expiry"], res["time"]

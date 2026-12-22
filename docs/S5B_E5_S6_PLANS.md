@@ -2,7 +2,7 @@
 
 Status: **plans only, nothing implemented, nothing committed.** Written after S5 step 4. Each part needs its own approval; tests are written first and shown red, as for S4 and S5. Sources: `docs/REMEDIATION_MASTER_REPORT.md`, `docs/FULL_PROJECT_HEALTH_AUDIT.md`, `docs/S5_TRXID_REGISTRY_PLAN.md`, `docs/REMEDIATION_POLICY.md`.
 
-## 1. S5b: a TrxID wherever bKash money is entered (U-01)
+## 1. S5b: a TrxID wherever bKash money is entered (U-01) (DONE 2026-12-23, see report R14; text below kept as the plan)
 
 **Problem.** bKash money can be entered with no TrxID at all, so it cannot be checked against the registry: Payments add, customer balance add, Mass Payment, Activation / Renew, reseller balance add (`mod_people.BALANCE_METHODS`, `mod_subview.PAY_METHODS`, `mod_accounting.METHODS`, Activation and Renew forms).
 

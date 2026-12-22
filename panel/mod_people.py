@@ -1007,6 +1007,16 @@ def admin_balance():
         if not parent or parent["role"] not in core.SELLER_ROLES:
             parent = None
     note = request.form.get("note", "").strip()
+    trx = None
+    if amount > 0 and not parent:      # S5b: bKash money into the company needs its TrxID; a seller giving from their own balance is a transfer
+        try:
+            trx = core.bkash_pre_claim(method, "userledger")
+        except core.TrxRefused as e:
+            get_db().rollback()
+            flash("%s Nothing was changed." % e, "error")
+            return redirect(back)
+        if trx:
+            note = ("bKash TrxID %s. %s" % (trx, note)).strip()
     core.lock_people([aid] + ([parent["id"]] if parent else []))    # both people at once, in id order (audit U-08)
     with get_db().cursor() as cur:
         if parent:
@@ -1041,8 +1051,14 @@ def admin_balance():
                (aid, amount, new, ("From %s (by %s, %s). %s" % (parent["username"], g.me["username"], method, note)).strip()[:255],
                 g.me["username"]))
     else:
-        insert("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) VALUES (%s, %s, %s, %s, %s, %s)",
-               (aid, amount, new, method, note[:255], g.me["username"]))
+        ulid = insert("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) VALUES (%s, %s, %s, %s, %s, %s)",
+                      (aid, amount, new, method, note[:255], g.me["username"]))
+        try:
+            core.bkash_bind(trx, "userledger", ulid, amount)
+        except core.TrxRefused as e:
+            get_db().rollback()
+            flash("%s Nothing was changed." % e, "error")
+            return redirect(back)
     audit("user_balance", row["username"], "%+.2f -> %.2f (%s)%s" % (amount, new, method,
                                                                      ", from %s" % parent["username"] if parent else ""))
     commit()

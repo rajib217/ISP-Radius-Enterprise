@@ -225,6 +225,24 @@ def claim_trx(raw, source, source_id, amount=None):
     return trx
 
 
+def bkash_pre_claim(method, source):
+    """S5b (policy D6/D14): when a hand entry's method is bKash, its TrxID is required and is claimed at once, right after the customer
+    lock and before any seller row is touched (customer, claim, people). The booking row does not exist yet, so the claim is made with
+    source_id 0 and completed by bkash_bind() when the row has its id. Returns the canonical TrxID, or None when the method is not
+    bKash. Raises TrxRefused (nothing written) when the TrxID is missing, unusable or already booked."""
+    if str(method or "").strip().lower() != "bkash":
+        return None
+    return claim_trx(request.form.get("trx_id", ""), source, 0)
+
+
+def bkash_bind(trx, source, row_id, amount):
+    """Completes the claim of bkash_pre_claim with the booking row's id (and runs the legacy look). No-op when there is no TrxID."""
+    if trx:
+        if not row_id:
+            raise TrxRefused("The booking made no record to attach the TrxID %s to." % trx)
+        claim_trx(trx, source, row_id, amount)
+
+
 def claim_pos(pos_ref, amount, source_id):
     """E5 (owner rule A): one POS slip, one booking. The key is the approval code with the card's last 4 digits (the pos_ref text, upper
     case), the amount and today's date. Written in the collection's own transaction after the collection row exists; a second request

@@ -89,6 +89,7 @@
         <div class="field"><label class="lbl" for="pp-user">Username</label><input id="pp-user" name="username" required spellcheck="false"></div>
         <div class="field"><label class="lbl" for="pp-amount">Amount ({{ currency }})</label><input id="pp-amount" name="amount" type="number" inputmode="decimal" step="0.01" min="0.01" required></div>
         <div class="field"><label class="lbl" for="pp-method">Method</label><select id="pp-method" name="method">{% for m in method_list %}<option>{{ m }}</option>{% endfor %}</select></div>
+        <div class="field" data-trx-box hidden><label class="lbl" for="pp-trx">bKash TrxID <b class="req">*</b></label><input id="pp-trx" name="trx_id" class="mono" maxlength="32" autocomplete="off" spellcheck="false" placeholder="e.g. 9JK4XYZ12A" disabled><div class="help">From the bKash message. One TrxID can be booked only once.</div></div>
         <div class="field"><label class="lbl" for="pp-note">Note</label><input id="pp-note" name="note" maxlength="255" placeholder="Installation fee"></div>
       </div>
     </div>

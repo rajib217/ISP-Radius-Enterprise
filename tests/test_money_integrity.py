@@ -2551,6 +2551,131 @@ def t_e5_backfill():
     f.done()
 
 
+# ---- S5b (U-01): a TrxID wherever bKash money is entered by hand (policy D6/D14): payments add, add balance, activation, renew, reseller balance
+def _b_routes():
+    """name -> function(client, trx_or_None, method) -> HTTP status; each makes a fresh customer / uses the reseller. Positive money only."""
+    def name_of(sid):
+        return one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+
+    def data(d, trx):
+        if trx is not None:
+            d["trx_id"] = trx
+        return d
+    return {
+        "payments/add": lambda c, trx, m: c.post("/payments/add", data=data({"_csrf": "ci", "username": name_of(cust("bb")), "amount": "100", "method": m}, trx)).status_code,
+        "add balance": lambda c, trx, m: c.post("/subscribers/%d/balance" % cust("bb"), data=data({"_csrf": "ci", "amount": "100", "method": m}, trx)).status_code,
+        "activate": lambda c, trx, m: c.post("/subscribers/activate", data=data({"_csrf": "ci", "username": name_of(cust("bb")), "plan_id": str(X["plan"]["id"]), "payment": "on",
+                                                                                  "method": "bKash" if m == "bkash" else m, "amount": "500"}, trx)).status_code,
+        "renew": lambda c, trx, m: c.post("/subscribers/%d/renew" % cust("bb"), data=data({"_csrf": "ci", "days": "30", "amount": "500", "method": m}, trx)).status_code,
+        "reseller balance": lambda c, trx, m: c.post("/admins/balance", data=data({"_csrf": "ci", "user_id": str(X["reseller"]), "amount": "100", "method": m}, trx)).status_code,
+    }
+
+
+ENTRY_SOURCES = ("payment", "subledger", "userledger")
+
+
+@test("S5b.trx_required", "U-01 / D6 (every hand entry of bKash money needs a usable TrxID: none, empty, spaces or a bad format books nothing and writes no claim)")
+def t_s5b_required():
+    f = Failures()
+    adm = client(admin_id())
+    for name, call in _b_routes().items():
+        for bad in (None, "", "   ", "AB-12", "A" * 33):
+            before, claims = _money_state(), one("SELECT COUNT(*) c FROM trx_claims")["c"]
+            code = call(adm, bad, "bkash")
+            f.expect(code in (200, 302), "%s with TrxID %r: HTTP %s" % (name, bad, code))
+            f.expect(_money_state() == before, "%s with TrxID %r: money was booked" % (name, bad))
+            f.expect(one("SELECT COUNT(*) c FROM trx_claims")["c"] == claims, "%s with TrxID %r: a claim was written" % (name, bad))
+    f.done()
+
+
+@test("S5b.trx_books_once", "U-01 / D6 (a good TrxID books the entry once and writes its claim with the booking's real id; the same TrxID is then refused by every other entry route and by the six S5 paths, and the other way round)")
+def t_s5b_once():
+    f = Failures()
+    adm = client(admin_id())
+    routes = _b_routes()
+    for name, call in routes.items():
+        trx = new_trx()
+        before = _money_state()
+        code = call(adm, " " + trx.lower() + " ", "bkash")
+        f.expect(code in (200, 302) and _money_state() != before, "%s: a good TrxID did not book (HTTP %s)" % (name, code))
+        c = claim_of(trx)
+        f.expect(c is not None and c["source"] in ENTRY_SOURCES and c["source_id"] > 0, "%s: claim is %s" % (name, c))
+        for other, ocall in routes.items():
+            b2 = _money_state()
+            ocall(adm, trx, "bkash")
+            f.expect(_money_state() == b2, "%s booked a TrxID that '%s' already booked" % (other, name))
+        for src in SOURCES:
+            f.expect(attempt(src, trx) is None and not booked_rows(trx), "S5 path '%s' booked a TrxID taken by '%s'" % (src, name))
+    for src in SOURCES:                                      # the other direction: a TrxID booked by a S5 path
+        trx = new_trx()
+        book(src, trx)
+        for name, call in routes.items():
+            b2 = _money_state()
+            call(adm, trx, "bkash")
+            f.expect(_money_state() == b2, "'%s' booked a TrxID taken by the S5 path '%s'" % (name, src))
+    f.done()
+
+
+@test("S5b.cash_and_takeback_unchanged", "U-01 / D6 (cash needs no TrxID; taking balance back with bKash as the label needs none; a seller's own transfer is unchanged)", kind="control")
+def t_s5b_cash():
+    f = Failures()
+    adm = client(admin_id())
+    for name, call in _b_routes().items():
+        before = _money_state()
+        call(adm, None, "cash")
+        f.expect(_money_state() != before, "%s: cash without a TrxID did not book" % name)
+    sid = cust("bt", balance=500)
+    before = _money_state()
+    adm.post("/subscribers/%d/balance" % sid, data={"_csrf": "ci", "amount": "-100", "method": "bkash"})
+    f.expect(_money_state() != before and abs(float(one("SELECT balance b FROM subscribers WHERE id=%s", (sid,))["b"]) - 400) < 0.01, "a take-back with bKash as the label was refused")
+    before = _money_state()
+    adm.post("/admins/balance", data={"_csrf": "ci", "user_id": str(X["reseller"]), "amount": "-50", "method": "bkash"})
+    f.expect(_money_state() != before, "a reseller take-back with bKash as the label was refused")
+    f.done()
+
+
+@test("S5b.mass_payment_no_bkash", "U-01 / D14 (Mass Payment no longer takes bKash: nothing is booked; cash still works)")
+def t_s5b_mass():
+    f = Failures()
+    adm = client(admin_id())
+    for trx in (None, new_trx()):
+        sids = [cust("mp") for _ in range(2)]
+        before = _money_state()
+        data = {"_csrf": "ci", "ids": [str(i) for i in sids], "amount": "100", "method": "bKash"}
+        if trx:
+            data["trx_id"] = trx
+        adm.post("/subscribers/mass-payment", data=data)
+        f.expect(_money_state() == before, "Mass Payment booked with bKash (TrxID %r)" % trx)
+        f.expect(not trx or claim_of(trx) is None, "a claim was written by Mass Payment")
+    before = _money_state()
+    adm.post("/subscribers/mass-payment", data={"_csrf": "ci", "ids": str(cust("mp")), "amount": "100", "method": "cash"})
+    f.expect(_money_state() != before, "Mass Payment with cash stopped working")
+    f.done()
+
+
+@test("S5b.concurrent_entries", "U-01 / D6 (one TrxID through five entry routes at the same moment, repeated: exactly one booking, no error, no claim left open)")
+def t_s5b_race():
+    f = Failures()
+    routes = list(_b_routes().items())
+    for rep in range(3):
+        trx = new_trx()
+        before = _money_state()
+        res = together([lambda c=call: c(client(admin_id()), trx, "bkash") for _, call in routes])
+        f.expect(all(r in (200, 302) for r in res), "run %d: answers %s" % (rep, res))
+        c = claim_of(trx)
+        f.expect(c is not None and c["source_id"] > 0, "run %d: claim is %s" % (rep, c))
+        after = _money_state()
+        gained = sum(1 for a, b in zip(after[:3], before[:3]) if a != b)
+        f.expect(one("SELECT COUNT(*) c FROM trx_claims WHERE trx_norm=%s", (trx,))["c"] == 1 and gained >= 1, "run %d: claim or booking missing" % rep)
+        # exactly one route booked: the new rows that name this TrxID in a note
+        booked = (len(allq("SELECT 1 FROM payments WHERE note LIKE %s", ("%" + trx + "%",))) + len(allq("SELECT 1 FROM sub_ledger WHERE note LIKE %s", ("%" + trx + "%",)))
+                  + len(allq("SELECT 1 FROM user_ledger WHERE note LIKE %s", ("%" + trx + "%",))))
+        f.expect(booked >= 1, "run %d: the booking does not name its TrxID in its note" % rep)
+        f.expect(booked <= 2, "run %d: %d notes name it (one booking may write at most a ledger line and a payment line)" % (rep, booked))
+    f.expect(one("SELECT COUNT(*) c FROM trx_claims WHERE source_id=0")["c"] == 0, "a claim with source_id 0 stayed open")
+    f.done()
+
+
 # ============================================================================================ setup and runner
 def setup():
     guard_env()

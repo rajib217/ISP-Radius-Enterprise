@@ -153,10 +153,25 @@ def payment_add():
     if not sub:
         flash("No subscriber has that username.", "error")
         return redirect(url_for("payments"))
+    note = f.get("note", "")
+    try:                               # S5b: bKash money needs its TrxID (no customer lock here: the request key serialises the form)
+        trx = core.bkash_pre_claim(f.get("method", "cash"), "payment")
+    except core.TrxRefused as e:
+        core.get_db().rollback()
+        flash("%s Nothing was recorded." % e, "error")
+        return redirect(url_for("payments"))
+    if trx:
+        note = ("bKash TrxID %s. %s" % (trx, note)).strip()
     pid = insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by) "
                  "VALUES (%s, %s, %s, 0, %s, %s, %s)",
-                 (sub["id"], sub["username"], amount, f.get("method", "cash")[:32], f.get("note", "")[:255],
+                 (sub["id"], sub["username"], amount, f.get("method", "cash")[:32], note[:255],
                   g.me["username"]))
+    try:
+        core.bkash_bind(trx, "payment", pid, amount)
+    except core.TrxRefused as e:
+        core.get_db().rollback()
+        flash("%s Nothing was recorded." % e, "error")
+        return redirect(url_for("payments"))
     audit("payment_added", sub["username"], "%s" % amount)
     core.op_result("payment", pid)
     commit()

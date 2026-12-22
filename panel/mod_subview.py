@@ -275,8 +275,15 @@ def subscriber_balance(sid):
     except (ValueError, AssertionError):
         flash("Enter an amount (use a minus sign to take money off the balance).", "error")
         return back(sid)
+    trx = None
     if amount > 0:
         core.require_admin_payment_entry()          # adding money to a customer's balance records a payment
+        try:                                        # S5b: bKash money needs its TrxID, claimed before the seller's balance is touched
+            trx = core.bkash_pre_claim(request.form.get("method", ""), "subledger")
+        except core.TrxRefused as e:
+            get_db().rollback()
+            flash("%s Nothing was changed." % e, "error")
+            return back(sid)
     new = round(float(sub["balance"] or 0) + amount, 2)
     if new < 0:                       # nobody takes more than the customer has (office staff included)
         flash("The customer's balance cannot go below zero (it is %.2f)." % float(sub["balance"] or 0), "error")
@@ -300,9 +307,15 @@ def subscriber_balance(sid):
     note = request.form.get("note", "").strip()
     method = dict(PAY_METHODS).get(request.form.get("method", ""))
     if method:
-        note = "Payment (%s)%s" % (method, (" · " + note) if note else "")
-    insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind) VALUES (%s, %s, %s, %s, %s, %s)",
-           (sid, amount, new, note[:255], g.me["username"], "topup" if amount > 0 else ""))
+        note = "Payment (%s)%s%s" % (method, (" · TrxID %s" % trx) if trx else "", (" · " + note) if note else "")
+    lid = insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind) VALUES (%s, %s, %s, %s, %s, %s)",
+                 (sid, amount, new, note[:255], g.me["username"], "topup" if amount > 0 else ""))
+    try:
+        core.bkash_bind(trx, "subledger", lid, amount)
+    except core.TrxRefused as e:
+        get_db().rollback()
+        flash("%s Nothing was changed." % e, "error")
+        return back(sid)
     audit("balance_changed", sub["username"], "%+.2f -> %.2f" % (amount, new))
     if amount > 0:
         import appnotify

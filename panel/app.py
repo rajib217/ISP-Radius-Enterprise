@@ -1196,6 +1196,16 @@ def subscriber_renew(sid):
         flash("Enter the number of days (1-3650) and a valid amount.", "error")
         return redirect(back)
     method = request.form.get("method", "cash")
+    note, trx = request.form.get("note", ""), None
+    if not request.form.get("from_balance"):
+        try:                           # S5b: bKash money needs its TrxID, claimed before the seller is charged
+            trx = core.bkash_pre_claim(method, "payment")
+        except core.TrxRefused as e:
+            get_db().rollback()
+            flash("%s Nothing was changed." % e, "error")
+            return redirect(back)
+        if trx:
+            note = ("bKash TrxID %s. %s" % (trx, note)).strip()
     why = mod_subs.charge_me(sub, "Renewal %s +%d days" % (sub["username"], days), days)
     if why:
         flash("Not renewed: %s. Add balance first. Nothing was changed." % why, "error")
@@ -1214,8 +1224,14 @@ def subscriber_renew(sid):
         insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
                (sid, -amount, left, "Renewal +%d days" % days, g.me["username"]))
         method = "balance"
-    new_expiry = mod_subs.do_renew(sub, days, amount, method, request.form.get("note", ""),
+    new_expiry = mod_subs.do_renew(sub, days, amount, method, note,
                                    from_balance=amount if method == "balance" else 0)
+    try:
+        core.bkash_bind(trx, "payment", g.get("last_payment") or 0, amount)
+    except core.TrxRefused as e:
+        get_db().rollback()
+        flash("%s Nothing was changed." % e, "error")
+        return redirect(back)
     audit("renewed", sub["username"], "+%d days, %s" % (days, amount))
     commit()
     flash("Renewed until %s." % new_expiry.strftime("%d %b %Y"), "success")

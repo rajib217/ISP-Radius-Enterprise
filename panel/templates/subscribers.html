@@ -307,7 +307,7 @@
       <div class="grid2">
         <div class="field"><label class="lbl" for="mp-method">Method <b class="req">*</b></label>
           <select id="mp-method" name="method" required><option value="">Select a Method</option>
-            {% for m in ('cash', 'bKash', 'Nagad', 'bank', 'other') %}<option value="{{ m }}">{{ m|capitalize if m in ('cash', 'bank', 'other') else m }}</option>{% endfor %}</select></div>
+            {% for m in ('cash', 'Nagad', 'bank', 'other') %}<option value="{{ m }}">{{ m|capitalize if m in ('cash', 'bank', 'other') else m }}</option>{% endfor %}</select></div>
         <div class="field"><label class="lbl" for="mp-amount">Amount <b class="req">*</b></label>
           <input id="mp-amount" name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" required placeholder="Enter Amount"></div>
       </div>
@@ -396,6 +396,7 @@
       </div>
       <div class="field"><label class="lbl">Paid by</label>
         <div class="seg-choice" role="radiogroup">{% for v, l in (('cash', 'Cash'), ('bkash', 'bKash'), ('nagad', 'Nagad'), ('rocket', 'Rocket'), ('bank', 'Bank')) %}<label><input type="radio" name="method" value="{{ v }}" {{ 'checked' if v == 'cash' }}><span>{{ l }}</span></label>{% endfor %}</div></div>
+      <div class="field" data-trx-box hidden><label class="lbl" for="pay-trx">bKash TrxID <b class="req">*</b></label><input id="pay-trx" name="trx_id" class="mono" maxlength="32" autocomplete="off" spellcheck="false" placeholder="e.g. 9JK4XYZ12A" disabled><div class="help">From the bKash message. One TrxID can be booked only once.</div></div>
       <div class="field"><label class="lbl" for="pay-note">Note</label><input id="pay-note" name="note" maxlength="200" placeholder="Receipt number, who paid…"></div>
       <p class="help" style="margin:0">The amount goes straight into the customer's balance. Activation or Auto renew then takes the package price from it.{% if me.role in ('reseller', 'subreseller', 'retailer') %} It is taken from your own balance ({{ currency }} {{ '%.2f' % me.balance|float }}).{% endif %}</p>
     </div>

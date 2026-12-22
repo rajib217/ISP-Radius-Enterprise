@@ -1243,6 +1243,7 @@ def check_rules(flask_app, ids):
     _pl_pg = adm.get("/subscribers").get_data(as_text=True)
     _ps = one("SELECT id, username, balance FROM subscribers ORDER BY id LIMIT 1")
     _pr = adm.post("/subscribers/%d/balance" % _ps["id"], data={"_csrf": "ci", "amount": "123.45", "method": "bkash",
+                                                                 "trx_id": "PGTRX00123",     # S5b: bKash money needs its TrxID
                                                                  "note": "r1", "next": "/subscribers?page=2"})
     _ps2 = one("SELECT balance FROM subscribers WHERE id = %s", (_ps["id"],))
     _pl = one("SELECT amount, note, kind FROM sub_ledger WHERE subscriber_id = %s ORDER BY id DESC LIMIT 1", (_ps["id"],))
@@ -1251,7 +1252,7 @@ def check_rules(flask_app, ids):
     check('id="pay-dlg"' in _pl_pg and 'data-open="pay-dlg"' in _pl_pg and 'name="amount"' in _pl_pg
           and _pr.status_code == 302 and _pr.headers["Location"].endswith("/subscribers?page=2")
           and round(float(_ps2["balance"]) - float(_ps["balance"]), 2) == 123.45
-          and float(_pl["amount"]) == 123.45 and _pl["note"] == "Payment (bKash) · r1" and _pl["kind"] == "topup"
+          and float(_pl["amount"]) == 123.45 and _pl["note"] == "Payment (bKash) · TrxID PGTRX00123 · r1" and _pl["kind"] == "topup"
           and _pv.headers["Location"].endswith("/subscribers/%d#ledgers" % _ps["id"]),
           "All Subscribers > Payment: a pop-up adds any amount straight to the balance, returns to the list and keeps the "
           "method in the ledger " + repr((_pr.status_code, _pr.headers.get("Location"), _pl)))
@@ -3684,10 +3685,10 @@ def check_rules(flask_app, ids):
         pays1 = one("SELECT COUNT(*) AS c FROM payments WHERE subscriber_id IN (%s, %s)", tuple(pair))["c"]
         check(all(after[i] and (before[i] is None or after[i] > before[i]) for i in pair) and pays1 == pays0 + 2,
               "Cash method activates every ticked customer and records a payment for each")
-        r = adm.post("/subscribers/mass-payment", data={"_csrf": "ci", "ids": [str(i) for i in pair], "method": "bKash",
+        r = adm.post("/subscribers/mass-payment", data={"_csrf": "ci", "ids": [str(i) for i in pair], "method": "Nagad",    # S5b: bKash is no longer offered here
                                                          "amount": "250", "next": "/subscribers"})
         bals = [float(r2["balance"]) for r2 in run_q("SELECT balance FROM subscribers WHERE id IN (%s, %s)", tuple(pair))]
-        led = one("SELECT COUNT(*) AS c FROM sub_ledger WHERE subscriber_id IN (%s, %s) AND note = 'Mass payment (bKash)'", tuple(pair))["c"]
+        led = one("SELECT COUNT(*) AS c FROM sub_ledger WHERE subscriber_id IN (%s, %s) AND note = 'Mass payment (Nagad)'", tuple(pair))["c"]
         check(bals == [250.0, 250.0] and led == 2, "Mass Payment adds the amount to each balance and writes the ledger")
         exp2 = {r2["id"]: r2["expiry_date"] for r2 in run_q("SELECT id, expiry_date FROM subscribers WHERE id IN (%s, %s)", tuple(pair))}
         r = adm.post("/subscribers/mass-activate", data={"_csrf": "ci", "ids": [str(i) for i in pair], "plan_id": "current",
