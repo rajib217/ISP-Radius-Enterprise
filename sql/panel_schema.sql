@@ -810,7 +810,7 @@ CREATE TABLE IF NOT EXISTS topups (
   token       VARCHAR(40)  NOT NULL,
   payment_id  VARCHAR(64)  NOT NULL DEFAULT '',
   trx_id      VARCHAR(64)  NULL,
-  status      ENUM('pending','completed','failed','cancelled','pending_reconciliation') NOT NULL DEFAULT 'pending',
+  status      ENUM('pending','completed','failed','cancelled','pending_reconciliation','voided') NOT NULL DEFAULT 'pending',
   message     VARCHAR(255) NOT NULL DEFAULT '',
   created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -829,7 +829,7 @@ CREATE TABLE IF NOT EXISTS portal_payments (
   token         VARCHAR(40)  NOT NULL,
   payment_id    VARCHAR(64)  NOT NULL DEFAULT '',
   trx_id        VARCHAR(64)  NULL,
-  status        ENUM('pending','completed','failed','cancelled','pending_reconciliation') NOT NULL DEFAULT 'pending',
+  status        ENUM('pending','completed','failed','cancelled','pending_reconciliation','voided') NOT NULL DEFAULT 'pending',
   message       VARCHAR(255) NOT NULL DEFAULT '',
   created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_sub (subscriber_id, id),
@@ -1369,8 +1369,8 @@ CREATE TABLE IF NOT EXISTS trx_claims (
 
 -- S5: a gateway payment whose TrxID is missing or unusable is kept (status pending_reconciliation) with bKash's own answer, until an
 -- Administrator reconciles it. Additive: the new status is appended to the ENUM (existing rows and values are unchanged).
-ALTER TABLE topups MODIFY COLUMN status ENUM('pending','completed','failed','cancelled','pending_reconciliation') NOT NULL DEFAULT 'pending';
-ALTER TABLE portal_payments MODIFY COLUMN status ENUM('pending','completed','failed','cancelled','pending_reconciliation') NOT NULL DEFAULT 'pending';
+ALTER TABLE topups MODIFY COLUMN status ENUM('pending','completed','failed','cancelled','pending_reconciliation','voided') NOT NULL DEFAULT 'pending';
+ALTER TABLE portal_payments MODIFY COLUMN status ENUM('pending','completed','failed','cancelled','pending_reconciliation','voided') NOT NULL DEFAULT 'pending';
 ALTER TABLE topups ADD COLUMN IF NOT EXISTS gateway_response TEXT NULL;
 ALTER TABLE topups ADD COLUMN IF NOT EXISTS reconciled_by VARCHAR(64) NULL;
 ALTER TABLE topups ADD COLUMN IF NOT EXISTS reconciled_at DATETIME NULL;
@@ -1492,3 +1492,9 @@ ALTER TABLE user_ledger ADD KEY IF NOT EXISTS idx_payment (payment_id);
 -- definer account is needed after a restore on another server. Re-created on every apply, so they always match the table's columns.
 CREATE OR REPLACE SQL SECURITY INVOKER VIEW payments_live AS SELECT * FROM payments WHERE voided_at IS NULL;
 CREATE OR REPLACE SQL SECURITY INVOKER VIEW payment_credits_live AS SELECT * FROM payment_credits WHERE voided_at IS NULL;
+
+-- S6 part 4: a voided gateway or top-up row says so (status 'voided', appended to the ENUM; every reader that sums status 'completed' skips it
+-- without a change). Exact links for the new voids: the top-up row names its ledger line, an SMS balance booking names its lines.
+ALTER TABLE topups ADD COLUMN IF NOT EXISTS ledger_id INT UNSIGNED NULL;
+ALTER TABLE sub_ledger ADD COLUMN IF NOT EXISTS sms_id INT UNSIGNED NULL;
+ALTER TABLE user_ledger ADD COLUMN IF NOT EXISTS sms_id INT UNSIGNED NULL;

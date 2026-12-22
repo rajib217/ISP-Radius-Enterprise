@@ -405,6 +405,7 @@ def _book_topup(row, data, trx_raw, from_status, by=None):
                     "VALUES (%s, %s, %s, 'bkash', %s, %s)",
                     (row["user_id"], row["amount"], who["balance"], ("bKash %s %s" % (trx, row["note"])).strip()[:255],
                      who["username"]))
+        cur.execute("UPDATE topups SET ledger_id = %s WHERE id = %s", (cur.lastrowid, row["id"]))      # S6: the void finds the ledger line by id
     core.audit("balance_topup", who["username"], "%.2f bKash %s" % (float(row["amount"]), trx), who=who["username"])
     _reconciled("topups", row["id"], by, trx)
     core.commit()

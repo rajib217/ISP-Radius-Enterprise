@@ -169,27 +169,27 @@ def find(p):
 
 
 # --------------------------------------------------------------------------------------------- crediting
-def _credit_seller(cur, sub, amount, trx, by):
+def _credit_seller(cur, sub, amount, trx, by, sms_id=None):
     owner = q("SELECT id, username, role FROM panel_admins WHERE username = %s", (sub.get("created_by") or "",), one=True)
     if not owner or owner["role"] not in core.SELLER_ROLES:
         return None
     cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s", (amount, owner["id"]))
     cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (owner["id"],))
     after = cur.fetchone()["balance"]
-    cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) "
-                "VALUES (%s, %s, %s, 'bkash', %s, %s)",
-                (owner["id"], amount, after, ("Customer %s paid by bKash (SMS), %s" % (sub["username"], trx))[:255], by[:64]))
+    cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by, sms_id) "
+                "VALUES (%s, %s, %s, 'bkash', %s, %s, %s)",
+                (owner["id"], amount, after, ("Customer %s paid by bKash (SMS), %s" % (sub["username"], trx))[:255], by[:64], sms_id))
     return cur.lastrowid
 
 
-def _to_balance(sub, amount, trx, by, why):
+def _to_balance(sub, amount, trx, by, why, sms_id=None):
     with get_db().cursor() as cur:
-        _credit_seller(cur, sub, amount, trx, by)
+        _credit_seller(cur, sub, amount, trx, by, sms_id)
         cur.execute("UPDATE subscribers SET balance = balance + %s WHERE id = %s", (amount, sub["id"]))
         cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sub["id"],))
         after = float(cur.fetchone()["balance"])
-        cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
-                    (sub["id"], amount, after, ("bKash %s (SMS)" % trx)[:255], by[:64]))
+        cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, sms_id) VALUES (%s, %s, %s, %s, %s, 'topup', %s)",
+                    (sub["id"], amount, after, ("bKash %s (SMS)" % trx)[:255], by[:64], sms_id))
         try:
             import appnotify
             appnotify.balance(cur, sub["id"], amount, after, cfg().get("currency"), "bksms-" + trx, by)
@@ -242,7 +242,7 @@ def settle(row, sub, by):
                     sub = _begin(sub["id"], row)
                     why = res["error"].replace("Not activated: ", "").replace(" Nothing was changed.", "")
         if not status:
-            status, msg = _to_balance(sub, amount, trx, by, why)
+            status, msg = _to_balance(sub, amount, trx, by, why, row["id"])
         core.x("UPDATE sms_payments SET status = %s, message = %s, subscriber_id = %s, username = %s, payment_id = %s, "
                "done_by = %s WHERE id = %s",
                (status, msg[:255], sub["id"], sub["username"], g.get("last_payment") if status == "renewed" else None,
@@ -533,6 +533,27 @@ def bksms_apply(pid):
         raise
     flash("%s: %s" % (sub["username"], msg), "success")
     return _back()
+
+
+@route("/bkash-sms-payments/<int:pid>/void", methods=["POST"])
+@core.money_retry
+@core.idempotent("sms_void", target=lambda k: k["pid"])
+def bksms_void(pid):
+    """Administrator only: undo a booked SMS payment (a renewal, or money put into a balance) and put the SMS back under 'Needs a match'
+    so it can be booked for the right customer (S6 part 4, E14). Nothing is deleted; a reason is required."""
+    import voidlib
+    if g.me["role"] != "admin":
+        abort(403)
+    reason = (request.form.get("reason") or "").strip()
+    try:
+        voidlib.void_sms(pid, reason, refund_outside=request.form.get("refund_outside") == "1")
+    except voidlib.VoidRefused as e:
+        get_db().rollback()
+        flash("Not voided: %s Nothing was changed." % e, "error")
+        return redirect(core.safe_next(request.form.get("next")) or url_for("bksms_payments"))
+    commit()
+    flash("Undone. The SMS is back under Needs a match: book it for the right customer.", "success")
+    return redirect(core.safe_next(request.form.get("next")) or url_for("bksms_payments", status="unmatched"))
 
 
 @route("/settings/bkash-sms/<int:pid>/ignore", methods=["POST"])

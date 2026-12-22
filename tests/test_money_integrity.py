@@ -2677,7 +2677,7 @@ def t_s5b_race():
 
 
 # ---- S6 parts 1 and 2: the void function (panel/voidlib.py), its tables, and the read-only scan of unlinked money
-def _void(pid, reason="test void", commit=True, who="admin"):
+def _void(pid, reason="test void", commit=True, who="admin", **kw):
     """Void one payment through voidlib in its own request context. Returns ('ok', void id) or ('refused', text)."""
     import voidlib
     app, core = X["app"], X["core"]
@@ -2685,7 +2685,7 @@ def _void(pid, reason="test void", commit=True, who="admin"):
         from flask import g
         g.me = {"username": who, "role": "admin", "id": admin_id()}
         try:
-            vid = voidlib.void_payment(pid, reason)
+            vid = voidlib.void_payment(pid, reason, **kw)
             if commit:
                 core.commit()
             return ("ok", vid)
@@ -3194,6 +3194,189 @@ def t_s6_readers():
             i = page.index("777.77")
             f.expect(False, "%s shows 777.77 after the void: ...%s..." % (u, re.sub(r"\s+", " ", page[max(0, i - 160):i + 40])))
     f.expect(one("SELECT COUNT(*) c FROM payments WHERE id=%s", (pid,))["c"] == 1 and one("SELECT COUNT(*) c FROM payments_live WHERE id=%s", (pid,))["c"] == 0, "the row is gone from the table, or still in the live view")
+    f.done()
+
+
+# ---- S6 part 4: gateway rows, SMS bookings (E14) and bKash top-ups
+def _fn_void(name, *args, **kw):
+    """voidlib.<name>(*args) in its own request context, committed. Returns ('ok', value) or ('refused', text)."""
+    import voidlib
+    app, core = X["app"], X["core"]
+    with app.test_request_context("/"):
+        from flask import g
+        g.me = {"username": "admin", "role": "admin", "id": admin_id()}
+        try:
+            v = getattr(voidlib, name)(*args, **kw)
+            core.commit()
+            return ("ok", v)
+        except voidlib.VoidRefused as e:
+            core.get_db().rollback()
+            return ("refused", str(e))
+
+
+def _portal_pay(sid, trx, amount=500):
+    app, core, B = X["app"], X["core"], X["B"]
+    pid = run("INSERT INTO portal_payments (subscriber_id, amount, fee, days, token, payment_id) VALUES (%s,%s,0,30,%s,%s)", (sid, amount, uniq("pt"), uniq("PAY")))
+    with app.test_request_context("/"):
+        B.settle_portal(core.q("SELECT * FROM portal_payments WHERE id=%s", (pid,), one=True), {"trxID": trx, "amount": "%.2f" % amount})
+    return one("SELECT * FROM portal_payments WHERE id=%s", (pid,))
+
+
+def _sms_pay(sid, trx, amount):
+    """An SMS booking through the real ingest: the customer's own reference in the text. Returns the sms_payments row."""
+    app, core, S = X["app"], X["core"], X["S"]
+    with app.test_request_context("/"):
+        code = core.sub_code(sid)
+        S.ingest("You have received payment Tk %.2f from 01999000111. Ref %s. Fee Tk 0.00. Balance Tk 9,000.00. TrxID %s at 22/11/2026 11:07" % (amount, code, trx), "bKash", "phone")
+    return one("SELECT * FROM sms_payments WHERE trx_id=%s", (trx,))
+
+
+def _plan_price():
+    return float(one("SELECT price p FROM plans WHERE id=%s", (X["plan"]["id"],))["p"])
+
+
+@test("S6.void_gateway_marks_row", "S6 part 4 / D-S6-2 (voiding a bKash online renewal marks the gateway row void; with 'repaid outside the panel' the customer's balance is not credited and the void record says how much is owed; the TrxID stays booked either way)")
+def t_s6_gw_row():
+    f = Failures()
+    trx = new_trx()
+    s1 = cust("g1")
+    row = _portal_pay(s1, trx)
+    bal0 = balance_of("subscribers", s1)
+    r = _void(row["payment_ref"], "customer asked for the money back")
+    f.expect(r[0] == "ok", "void refused: %s" % (r,))
+    f.expect(one("SELECT status FROM portal_payments WHERE id=%s", (row["id"],))["status"] == "voided", "the portal row was not marked void")
+    f.expect(abs(balance_of("subscribers", s1) - (bal0 + 500)) < 0.01, "the money did not go to the balance")
+    f.expect(claim_of(trx)["state"] == "booked", "the TrxID of kept money was released")
+    s2 = cust("g1")
+    trx2 = new_trx()
+    row2 = _portal_pay(s2, trx2)
+    bal2 = balance_of("subscribers", s2)
+    r2 = _void(row2["payment_ref"], "repaid on bKash", refund_outside=True)
+    f.expect(r2[0] == "ok", "void with an outside refund refused: %s" % (r2,))
+    f.expect(abs(balance_of("subscribers", s2) - bal2) < 0.01, "the balance was credited although the customer is repaid outside the panel")
+    v = one("SELECT refund_due FROM payment_voids WHERE source_table='payments' AND source_id=%s", (row2["payment_ref"],))
+    f.expect(v and abs(float(v["refund_due"]) - 500) < 0.01, "refund_due is %s (should be 500)" % (v,))
+    pr = one("SELECT status, message FROM portal_payments WHERE id=%s", (row2["id"],))
+    f.expect(pr["status"] == "voided" and "refund" in pr["message"].lower(), "the portal row does not show the refund due: %s" % (pr,))
+    f.expect(claim_of(trx2)["state"] == "booked", "the TrxID of a refunded payment was released")
+    f.done()
+
+
+@test("S6.void_sms_renewal", "S6 part 4 (voiding an SMS-booked renewal undoes it and puts the SMS back under 'Needs a match', so it can be booked for the right customer once; no second seller credit)")
+def t_s6_sms_renewal():
+    f = Failures()
+    rid, rname = mk_reseller(5000)
+    wrong = cust("sm1", created_by=rname)
+    right = cust("sm1", created_by=rname)
+    trx = new_trx()
+    bal0 = balance_of("panel_admins", rid)
+    row = _sms_pay(wrong, trx, _plan_price())
+    f.expect(row is not None and row["status"] == "renewed" and days_left(wrong) >= 27, "set-up: the SMS did not renew the customer (%s)" % (row and row["status"],))
+    r = _fn_void("void_sms", row["id"], "booked for the wrong customer")
+    f.expect(r[0] == "ok", "void refused: %s" % (r,))
+    back = one("SELECT status, subscriber_id, payment_id FROM sms_payments WHERE id=%s", (row["id"],))
+    f.expect(back["status"] == "unmatched" and back["subscriber_id"] is None and back["payment_id"] is None, "the SMS is not back under 'Needs a match': %s" % (back,))
+    f.expect(days_left(wrong) < 0, "the wrong customer is still renewed")
+    f.expect(abs(balance_of("panel_admins", rid) - bal0) < 0.01, "the seller's money is not back to what it was (%.2f, was %.2f)" % (balance_of("panel_admins", rid), bal0))
+    uname = one("SELECT username u FROM subscribers WHERE id=%s", (right,))["u"]
+    client(admin_id()).post("/settings/bkash-sms/%d/apply" % row["id"], data={"_csrf": "ci", "username": uname})
+    f.expect(days_left(right) >= 27 and one("SELECT status FROM sms_payments WHERE id=%s", (row["id"],))["status"] == "renewed", "the SMS could not be booked for the right customer")
+    f.expect(one("SELECT COUNT(*) c FROM trx_claims WHERE trx_norm=%s", (trx,))["c"] == 1, "the TrxID has not exactly one claim")
+    f.done()
+
+
+@test("S6.void_sms_balance", "S6 part 4 / E14 (money an SMS put into the WRONG customer's balance can be undone: the customer's balance and the seller's credit come back, the SMS is free to be booked again; new lines carry their ids, older ones are found by the unique TrxID, an ambiguous match is refused)")
+def t_s6_sms_balance():
+    f = Failures()
+    rid, rname = mk_reseller(5000)
+    wrong = cust("sm2", created_by=rname)
+    trx = new_trx()
+    bal_r = balance_of("panel_admins", rid)
+    row = _sms_pay(wrong, trx, 100)
+    f.expect(row is not None and row["status"] == "balance", "set-up: the SMS did not go to the balance (%s)" % (row and row["status"],))
+    line = one("SELECT id, kind, sms_id FROM sub_ledger WHERE subscriber_id=%s AND amount>0 ORDER BY id DESC LIMIT 1", (wrong,))
+    f.expect(line and line["kind"] == "topup" and line["sms_id"] == row["id"], "the balance line has no kind or no SMS link: %s" % (line,))
+    code = client(admin_id()).post("/subscribers/%d/ledger/%d/reverse" % (wrong, line["id"]), data={"_csrf": "ci"}).status_code
+    f.expect(abs(balance_of("subscribers", wrong) - 100) < 0.01, "the old ledger reverse changed the balance of an SMS line (it must send you to the SMS void)")
+    r = _fn_void("void_sms", row["id"], "wrong customer")
+    f.expect(r[0] == "ok", "void refused: %s" % (r,))
+    f.expect(abs(balance_of("subscribers", wrong)) < 0.01 and abs(balance_of("panel_admins", rid) - bal_r) < 0.01, "balances are not back (customer %.2f, seller %.2f)" % (balance_of("subscribers", wrong), balance_of("panel_admins", rid)))
+    f.expect(one("SELECT status FROM sms_payments WHERE id=%s", (row["id"],))["status"] == "unmatched", "the SMS is not free to be booked again")
+    f.expect(_fn_void("void_sms", row["id"], "again")[0] == "refused", "a second void was accepted")
+    # an older booking (no ids): found by the unique TrxID
+    w2, trx2 = cust("sm2", created_by=rname), new_trx()
+    row2 = _sms_pay(w2, trx2, 100)
+    run("UPDATE sub_ledger SET sms_id=NULL WHERE subscriber_id=%s", (w2,))
+    run("UPDATE user_ledger SET sms_id=NULL WHERE sms_id=%s", (row2["id"],))
+    f.expect(_fn_void("void_sms", row2["id"], "old booking")[0] == "ok" and abs(balance_of("subscribers", w2)) < 0.01, "an older booking was not voided by its TrxID")
+    w3, trx3 = cust("sm2", created_by=rname), new_trx()
+    row3 = _sms_pay(w3, trx3, 100)
+    run("UPDATE sub_ledger SET sms_id=NULL WHERE subscriber_id=%s", (w3,))
+    run("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s,100,200,%s,'admin')", (w3, "bKash %s (SMS) duplicate note" % trx3))
+    st = _void_state2()
+    r3 = _fn_void("void_sms", row3["id"], "ambiguous")
+    f.expect(r3[0] == "refused" and _void_state2() == st, "an ambiguous older booking was voided: %s" % (r3,))
+    f.done()
+
+
+@test("S6.void_topup", "S6 part 4 / C6 (cancelling a bKash recharge, correction to 0: the seller's balance comes back through a correction line, the top-up row is marked void, a hand-typed TrxID is released, a gateway top-up's stays booked; refused when the seller has spent it)")
+def t_s6_topup():
+    f = Failures()
+    rid, rname = mk_reseller(100)
+    adm = client(admin_id())
+    trx = new_trx()
+    adm.post("/bkash-payments/add", data={"_csrf": "ci", "user_id": str(rid), "trx_id": trx, "amount": "700", "note": "typed wrongly"})
+    top = one("SELECT id, ledger_id, status FROM topups WHERE trx_id=%s", (trx,))
+    f.expect(top and top["ledger_id"], "set-up: the top-up row does not name its ledger line: %s" % (top,))
+    lid = top["ledger_id"]
+    f.expect(attempt("collector", trx) is None and not [b for b in booked_rows(trx) if b[0] != "topups"], "set-up: the TrxID was bookable before the void")
+    run("UPDATE panel_admins SET balance = 50 WHERE id=%s", (rid,))                       # the seller spent most of it
+    st = _void_state2()
+    adm.post("/cashflow/topup/%d/correct" % lid, data={"_csrf": "ci", "amount": "0", "reason": "typed wrongly"})
+    f.expect(one("SELECT status FROM topups WHERE id=%s", (top["id"],))["status"] == "completed" and _void_state2() == st, "a recharge the seller already spent was cancelled without the allow-negative tick")
+    run("UPDATE panel_admins SET balance = 800 WHERE id=%s", (rid,))
+    adm.post("/cashflow/topup/%d/correct" % lid, data={"_csrf": "ci", "amount": "0", "reason": "typed wrongly"})
+    f.expect(abs(balance_of("panel_admins", rid) - 100) < 0.01, "the seller's balance is %.2f (should be 800 - 700)" % balance_of("panel_admins", rid))
+    t2 = one("SELECT status, trx_id FROM topups WHERE id=%s", (top["id"],))
+    f.expect(t2["status"] == "voided" and t2["trx_id"] is None, "the top-up row is %s" % (t2,))
+    f.expect(claim_of(trx)["state"] == "released", "the hand-typed TrxID was not released")
+    f.expect(one("SELECT COUNT(*) c FROM user_ledger WHERE method='correction' AND ref_id=%s", (lid,))["c"] == 1, "no correction line for the void")
+    v = one("SELECT trx_released FROM payment_voids WHERE source_table='user_ledger' AND source_id=%s", (lid,))
+    f.expect(v and v["trx_released"] == trx, "the void record does not keep the TrxID: %s" % (v,))
+    f.expect(attempt("collector", trx) is None and len([b for b in booked_rows(trx)]) == 1, "the released TrxID could not be booked again")
+    # a gateway top-up: the TrxID stays booked
+    trx2 = new_trx()
+    tid = run("INSERT INTO topups (user_id, amount, fee, token, payment_id) VALUES (%s,300,0,%s,%s)", (rid, uniq("tt"), uniq("PAY")))
+    with X["app"].test_request_context("/"):
+        X["B"].settle_topup(X["core"].q("SELECT * FROM topups WHERE id=%s", (tid,), one=True), {"trxID": trx2, "amount": "300.00"})
+    lid2 = one("SELECT ledger_id FROM topups WHERE id=%s", (tid,))["ledger_id"]
+    f.expect(lid2, "set-up: the gateway top-up row has no ledger link")
+    adm.post("/cashflow/topup/%d/correct" % lid2, data={"_csrf": "ci", "amount": "0", "reason": "gateway top-up cancelled"})
+    f.expect(one("SELECT status FROM topups WHERE id=%s", (tid,))["status"] == "voided" and claim_of(trx2)["state"] == "booked", "the gateway top-up was not voided, or its TrxID was released")
+    # two cancellations at once
+    trx3 = new_trx()
+    adm.post("/bkash-payments/add", data={"_csrf": "ci", "user_id": str(rid), "trx_id": trx3, "amount": "100", "note": "race"})
+    lid3 = one("SELECT ledger_id FROM topups WHERE trx_id=%s", (trx3,))["ledger_id"]
+    bal = balance_of("panel_admins", rid)
+    res = together([lambda: client(admin_id()).post("/cashflow/topup/%d/correct" % lid3, data={"_csrf": "ci", "amount": "0", "reason": "race void", "allow_negative": "1"}).status_code for _ in range(3)])
+    f.expect(all(r in (200, 302) for r in res), "answers %s" % (res,))
+    f.expect(abs(balance_of("panel_admins", rid) - (bal - 100)) < 0.01, "three cancellations took %.2f off (should be 100)" % (bal - balance_of("panel_admins", rid)))
+    f.done()
+
+
+@test("S6.void_sms_route", "S6 part 4 (the SMS void route is Administrator-only, needs a reason, and returns the SMS to 'Needs a match')")
+def t_s6_sms_route():
+    f = Failures()
+    sid = cust("sm3")
+    row = _sms_pay(sid, new_trx(), _plan_price())
+    rid, rname = mk_reseller(100)
+    st = _void_state2()
+    code = client(rid).post("/bkash-sms-payments/%d/void" % row["id"], data={"_csrf": "ci", "reason": "not allowed"}).status_code
+    f.expect(code == 403 and _void_state2() == st, "a non-administrator could void (HTTP %s)" % code)
+    client(admin_id()).post("/bkash-sms-payments/%d/void" % row["id"], data={"_csrf": "ci", "reason": "ab"})
+    f.expect(one("SELECT status FROM sms_payments WHERE id=%s", (row["id"],))["status"] == "renewed", "a two-letter reason was accepted")
+    client(admin_id()).post("/bkash-sms-payments/%d/void" % row["id"], data={"_csrf": "ci", "reason": "booked by mistake"})
+    f.expect(one("SELECT status FROM sms_payments WHERE id=%s", (row["id"],))["status"] == "unmatched" and days_left(sid) < 0, "the route did not undo the booking")
     f.done()
 
 

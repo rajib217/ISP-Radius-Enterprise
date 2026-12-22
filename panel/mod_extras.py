@@ -154,9 +154,11 @@ def revertable(sid, admin=None):
         return dict(p, why="made before this feature existed")
     if not admin and p["paid_at"] < datetime.now() - timedelta(hours=REVERT_HOURS):
         return dict(p, why="older than %d hours" % REVERT_HOURS)
+    import voidlib
+    gw = voidlib._gateway_of(p["id"])
     if not sub or sub["expiry_date"] != p["period_to"]:
-        return dict(p, why="the expiry was changed after it")
-    return dict(p, why="")
+        return dict(p, why="the expiry was changed after it", gateway=bool(gw))
+    return dict(p, why="", gateway=bool(gw))
 
 
 @route("/subscribers/<int:sid>/revert", module="subscribers", methods=["POST"])
@@ -181,7 +183,8 @@ def subscriber_revert(sid):
         return back
     reason = (request.form.get("reason") or "").strip() or "Revert Last Invoice"
     try:
-        voidlib.void_payment(p["id"], reason, max_age_hours=None if g.me["role"] == "admin" else REVERT_HOURS)
+        voidlib.void_payment(p["id"], reason, max_age_hours=None if g.me["role"] == "admin" else REVERT_HOURS,
+                             refund_outside=request.form.get("refund_outside") == "1")
     except voidlib.VoidRefused as e:
         get_db().rollback()
         flash("Not reverted: %s" % e, "error")

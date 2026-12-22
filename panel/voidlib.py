@@ -51,10 +51,11 @@ def _gateway_of(pid):
     return ("sms", row) if row else None
 
 
-def _prepare(p, sub, max_age_hours=None, in_collection=False):
+def _prepare(p, sub, max_age_hours=None, in_collection=False, refund_outside=False):
     """All the checks for voiding payment row p, and what the void will touch. Raises VoidRefused; writes nothing."""
     pid, sid = p["id"], p["subscriber_id"]
-    plan = {"renewal": int(p["days_added"] or 0) > 0, "fb": 0.0, "gateway": None, "gw_credit": None, "credits": [], "claims": []}
+    plan = {"renewal": int(p["days_added"] or 0) > 0, "fb": 0.0, "gateway": None, "gw_credit": None, "credits": [], "claims": [],
+            "refund_outside": bool(refund_outside)}
     if p.get("voided_at") or core.q("SELECT 1 AS x FROM payment_voids WHERE source_table = 'payments' AND source_id = %s", (pid,), one=True):
         raise VoidRefused("This payment is already void.")
     if not in_collection and (p.get("collection_id") or "receipt CR-" in (p.get("note") or "")):
@@ -82,7 +83,7 @@ def _prepare(p, sub, max_age_hours=None, in_collection=False):
             if owner and not plan["gw_credit"]:
                 raise VoidRefused("The seller's credit for this bKash renewal cannot be found by its exact link (made before this release). "
                                   "Use an ordinary correction.")
-        extra = float(p["amount"] or 0) if gw else 0.0
+        extra = float(p["amount"] or 0) if (gw and not refund_outside) else 0.0
         if round(float(sub["balance"] or 0) + plan["fb"] + extra, 2) < 0:
             raise VoidRefused("The money this renewal added to the customer's balance (%.2f) has already been spent." % -plan["fb"])
         plan["credits"] = core.q("SELECT id, user_id, amount FROM payment_credits WHERE payment_id = %s AND voided_at IS NULL", (pid,))
@@ -111,7 +112,7 @@ def _perform(vid, p, sub, plan, reason):
         _line(vid, "sub_charges", p["charge_id"], p["amount"], "charge reopened")
     if plan["renewal"]:
         fb, gw = plan["fb"], plan["gateway"]
-        extra = float(p["amount"] or 0) if gw else 0.0
+        extra = float(p["amount"] or 0) if (gw and not plan["refund_outside"]) else 0.0
         plan_id = p["prev_plan_id"] or sub["plan_id"]
         with core.get_db().cursor() as cur:
             cur.execute("UPDATE subscribers SET expiry_date = %s, expiry_time = %s, status = %s, plan_id = %s, balance = balance + %s "
@@ -130,7 +131,11 @@ def _perform(vid, p, sub, plan, reason):
             lid = core.insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
                               (sid, extra, now_bal, ("Void of bKash renewal #%d: the money paid on bKash is now the balance" % pid)[:255], by))
             _line(vid, "sub_ledger", lid, extra, "bKash payment moved to the balance")
-            _line(vid, "trx_claims", 0, extra, "TrxID stays booked: its money is now the customer's balance")
+        if gw:
+            _line(vid, "trx_claims", 0, p["amount"], "TrxID stays booked: the money was received on bKash")
+            if plan["refund_outside"]:
+                core.x("UPDATE payment_voids SET refund_due = %s WHERE id = %s", (float(p["amount"] or 0), vid))
+                _line(vid, "payment_voids", vid, p["amount"], "refund due: the customer is repaid outside the panel")
             if plan["gw_credit"]:
                 cr = plan["gw_credit"]
                 with core.get_db().cursor() as cur:
@@ -144,6 +149,15 @@ def _perform(vid, p, sub, plan, reason):
                                 (cr["user_id"], -float(cr["amount"]), after, ("Void of bKash renewal of %s" % sub["username"])[:255], by, pid))
                     ulid = cur.lastrowid
                 _line(vid, "user_ledger", ulid, -float(cr["amount"]), "seller credit taken back")
+            kind, grow = gw
+            msg = ("Voided (%s)%s" % (reason, "; refund due %.2f outside the panel" % float(p["amount"] or 0) if plan["refund_outside"] else ""))[:255]
+            if kind == "portal":
+                core.x("UPDATE portal_payments SET status = 'voided', message = %s WHERE id = %s", (msg, grow["id"]))
+                _line(vid, "portal_payments", grow["id"], p["amount"], "gateway payment marked void")
+            else:                  # an SMS booking goes back under 'Needs a match': it can be booked for the right customer
+                core.x("UPDATE sms_payments SET status = 'unmatched', subscriber_id = NULL, username = '', payment_id = NULL, message = %s WHERE id = %s",
+                       (msg, grow["id"]))
+                _line(vid, "sms_payments", grow["id"], p["amount"], "SMS returned to 'Needs a match'")
         if p.get("payer_id") and p.get("cost") and p.get("cost_paid", 1):
             refund = float(p["cost"])
             with core.get_db().cursor() as cur:
@@ -195,7 +209,7 @@ def _need_reason(reason):
     return reason
 
 
-def void_payment(pid, reason, max_age_hours=None, locked=False):
+def void_payment(pid, reason, max_age_hours=None, locked=False, refund_outside=False):
     """Void payment `pid`. Returns the payment_voids id. Raises VoidRefused (before any row is written). locked=True: the caller has
     already locked the customer inside a transaction with other writes (a bulk action), so the lock call, which ends the old snapshot
     with a rollback, is skipped."""
@@ -211,7 +225,7 @@ def void_payment(pid, reason, max_age_hours=None, locked=False):
     p = core.q("SELECT * FROM payments WHERE id = %s FOR UPDATE", (pid,), one=True)
     if not p:
         raise VoidRefused("This payment does not exist.")
-    plan = _prepare(p, sub, max_age_hours)                        # steps 2: checks and the TrxID claim lock
+    plan = _prepare(p, sub, max_age_hours, refund_outside=refund_outside)        # steps 2: checks and the TrxID claim lock
     people = _people(p, plan)
     if people:
         core.lock_people(people)                                  # step 3: the people, all at once in id order (audit U-08)
@@ -289,4 +303,125 @@ def void_collection(cid, reason):
            (_who(), reason, cid))
     _line(vid, "collections", cid, c["amount"], "receipt marked void")
     core.audit("collection_void", c["username"], "%s %.2f: %s" % (c["receipt_no"], float(c["amount"]), reason), who=_who())
+    return vid
+
+
+def void_sms(smsid, reason, refund_outside=False):
+    """Undo an SMS booking (Administrator): a renewal is voided through void_payment, a balance booking (E14) gives the customer's balance
+    and the seller's credit back; either way the SMS goes back under 'Needs a match' and can be booked again. Returns the payment_voids id."""
+    reason = _need_reason(reason)
+    row = core.q("SELECT * FROM sms_payments WHERE id = %s", (smsid,), one=True)
+    if not row:
+        raise VoidRefused("This SMS payment does not exist.")
+    if row["status"] == "renewed" and row.get("payment_id"):
+        return void_payment(row["payment_id"], reason, refund_outside=refund_outside)
+    if row["status"] != "balance" or not row.get("subscriber_id"):
+        raise VoidRefused("Only a booked SMS payment can be voided (this one is %s)." % row["status"])
+    sid = row["subscriber_id"]
+    sub = core.lock_customer(sid)
+    row = core.q("SELECT * FROM sms_payments WHERE id = %s FOR UPDATE", (smsid,), one=True)
+    if not row or row["status"] != "balance":
+        raise VoidRefused("This SMS payment is already void or changed.")
+    trx = row["trx_id"]
+    amount = float(row["amount"])
+    like = "%" + trx.replace("%", "").replace("_", "") + "%"
+    lines = core.q("SELECT id, amount FROM sub_ledger WHERE subscriber_id = %s AND sms_id = %s AND reversed_at IS NULL", (sid, smsid))
+    if not lines:                                       # an older booking: the unique TrxID in its note, and exactly one such line
+        lines = core.q("SELECT id, amount FROM sub_ledger WHERE subscriber_id = %s AND amount > 0 AND reversed_at IS NULL AND sms_id IS NULL "
+                       "AND note LIKE %s AND note LIKE '%%(SMS)%%'", (sid, like))
+    if len(lines) != 1 or abs(float(lines[0]["amount"]) - amount) > 0.005:
+        raise VoidRefused("The balance line of this SMS booking cannot be found exactly (%d candidates). Use an ordinary correction." % len(lines))
+    owner = core.q("SELECT id FROM panel_admins WHERE username = %s AND role IN (%s)" % ("%s", ",".join(["%s"] * len(core.SELLER_ROLES))),
+                   [sub.get("created_by") or ""] + list(core.SELLER_ROLES), one=True)
+    credit = core.q("SELECT id, user_id, amount FROM user_ledger WHERE sms_id = %s AND amount > 0 ORDER BY id LIMIT 1", (smsid,), one=True)
+    if not credit and owner:
+        cands = core.q("SELECT id, user_id, amount FROM user_ledger WHERE user_id = %s AND amount > 0 AND sms_id IS NULL AND payment_id IS NULL "
+                       "AND method = 'bkash' AND note LIKE %s AND note LIKE '%%(SMS)%%'", (owner["id"], like))
+        if len(cands) != 1:
+            raise VoidRefused("The seller's credit for this SMS booking cannot be found exactly (%d candidates). Use an ordinary correction." % len(cands))
+        credit = cands[0]
+    if credit:
+        core.lock_people([credit["user_id"]])
+    by = _who()
+    vid = _new_void("sub_ledger", lines[0]["id"], "sms_balance", sid, reason)
+    with core.get_db().cursor() as cur:
+        cur.execute("UPDATE subscribers SET balance = balance - %s WHERE id = %s AND balance - %s >= 0", (amount, sid, amount))
+        if cur.rowcount != 1:
+            raise VoidRefused("The %.2f this SMS put into the customer's balance has already been spent." % amount)
+        cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sid,))
+        after = float(cur.fetchone()["balance"])
+    lid = core.insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, sms_id) VALUES (%s, %s, %s, %s, %s, 'reversal', %s)",
+                      (sid, -amount, after, ("Void of the SMS booking %s: %s" % (trx, reason))[:255], by, smsid))
+    core.x("UPDATE sub_ledger SET reversed_at = NOW() WHERE id = %s", (lines[0]["id"],))
+    _line(vid, "sub_ledger", lid, -amount, "balance of the SMS booking taken back")
+    if credit:
+        with core.get_db().cursor() as cur:
+            cur.execute("UPDATE panel_admins SET balance = balance - %s WHERE id = %s AND balance - %s >= 0", (credit["amount"], credit["user_id"], credit["amount"]))
+            if cur.rowcount != 1:
+                raise VoidRefused("The seller has already used the %.2f credited for this SMS payment." % float(credit["amount"]))
+            cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (credit["user_id"],))
+            sb = float(cur.fetchone()["balance"])
+            cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by, sms_id) VALUES (%s, %s, %s, 'bkash', %s, %s, %s)",
+                        (credit["user_id"], -float(credit["amount"]), sb, ("Void of the SMS booking %s for %s" % (trx, sub["username"]))[:255], by, smsid))
+            ulid = cur.lastrowid
+        _line(vid, "user_ledger", ulid, -float(credit["amount"]), "seller credit taken back")
+    if refund_outside:
+        core.x("UPDATE payment_voids SET refund_due = %s WHERE id = %s", (amount, vid))
+        _line(vid, "payment_voids", vid, amount, "refund due: the customer is repaid outside the panel")
+    msg = ("Voided (%s)%s" % (reason, "; refund due %.2f outside the panel" % amount if refund_outside else ""))[:255]
+    core.x("UPDATE sms_payments SET status = 'unmatched', subscriber_id = NULL, username = '', payment_id = NULL, message = %s WHERE id = %s", (msg, smsid))
+    _line(vid, "sms_payments", smsid, amount, "SMS returned to 'Needs a match'")
+    core.audit("sms_voided", sub["username"], "SMS-%d %s %.2f: %s" % (smsid, trx, amount, reason), who=by)
+    return vid
+
+
+def void_topup(lid, reason, allow_negative=False):
+    """Cancel a bKash recharge of a seller (the ledger line `lid`, amount > 0) as a whole (Administrator): the seller's balance gets a
+    correction line for what is left of it (the Cashflow page already nets corrections), the top-up row is marked void, and a hand-typed
+    TrxID is released (a gateway top-up's stays booked: the money really arrived). Returns the payment_voids id."""
+    reason = _need_reason(reason)
+    first = core.q("SELECT user_id FROM user_ledger WHERE id = %s", (lid,), one=True)
+    if not first:
+        raise VoidRefused("This recharge does not exist.")
+    core.get_db().rollback()
+    core.claim_op()
+    acct = core.q("SELECT id, username, balance FROM panel_admins WHERE id = %s FOR UPDATE", (first["user_id"],), one=True)
+    top = core.q("SELECT * FROM user_ledger WHERE id = %s FOR UPDATE", (lid,), one=True)
+    if not top or float(top["amount"]) <= 0 or top["method"] in ("activation", "correction", "transfer", "profit"):
+        raise VoidRefused("This is not a recharge that can be cancelled.")
+    adj = float(core.q("SELECT COALESCE(SUM(amount), 0) AS a FROM user_ledger WHERE method = 'correction' AND ref_id = %s", (lid,), one=True)["a"] or 0)
+    net = round(float(top["amount"]) + adj, 2)
+    if net <= 0:
+        raise VoidRefused("This recharge is already cancelled.")
+    row = core.q("SELECT * FROM topups WHERE ledger_id = %s AND status = 'completed' FOR UPDATE", (lid,), one=True)
+    if not row and top["method"] == "bkash":              # an older recharge: the unique TrxID is in the ledger note, and exactly one top-up matches
+        cands = [t for t in core.q("SELECT * FROM topups WHERE user_id = %s AND status = 'completed' AND ledger_id IS NULL AND amount = %s", (top["user_id"], top["amount"]))
+                 if t.get("trx_id") and t["trx_id"] in (top["note"] or "")]
+        if len(cands) == 1:
+            row = cands[0]
+    bal = round(float(acct["balance"] or 0), 2)
+    if round(bal - net, 2) < 0 and not allow_negative:
+        raise VoidRefused("%s has only %.2f left (the rest is spent), so taking back %.2f leaves %.2f. Tick \"Allow the balance to go below zero\" to do it anyway." % (
+            acct["username"], bal, net, round(bal - net, 2)))
+    by = _who()
+    manual = bool(row and row.get("payment_id") == "manual")
+    trx = (row.get("trx_id") if row else None)
+    claim = core.q("SELECT trx_norm FROM trx_claims WHERE source = 'topup' AND source_id = %s AND state = 'booked' FOR UPDATE", (row["id"],), one=True) if row else None
+    vid = _new_void("user_ledger", lid, "topup", None, reason, (claim["trx_norm"] if (claim and manual) else None))
+    new = round(bal - net, 2)
+    core.x("UPDATE panel_admins SET balance = %s WHERE id = %s", (new, acct["id"]))
+    cid = core.insert("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by, ref_id) VALUES (%s, %s, %s, 'correction', %s, %s, %s)",
+                      (acct["id"], -net, new, ("Void of TOP%d: %.2f -> 0.00. %s" % (lid, net, reason))[:255], by, lid))
+    _line(vid, "user_ledger", cid, -net, "recharge cancelled by a correction line")
+    if row:
+        core.x("UPDATE topups SET status = 'voided', message = %s WHERE id = %s", (("Voided (%s)" % reason)[:255], row["id"]))
+        _line(vid, "topups", row["id"], net, "top-up marked void")
+        if manual and claim:
+            core.x("UPDATE trx_claims SET state = 'released' WHERE trx_norm = %s", (claim["trx_norm"],))
+            core.x("UPDATE topups SET trx_id = NULL WHERE id = %s", (row["id"],))
+            _line(vid, "trx_claims", 0, net, "TrxID %s released" % claim["trx_norm"])
+            core.x("UPDATE payment_voids SET trx_released = %s WHERE id = %s", (claim["trx_norm"], vid))
+        elif trx:
+            _line(vid, "trx_claims", 0, net, "TrxID stays booked: the money arrived on bKash")
+    core.audit("topup_voided", acct["username"], "TOP%d %.2f, balance %.2f -> %.2f: %s" % (lid, net, bal, new, reason), who=by)
     return vid

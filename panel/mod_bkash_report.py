@@ -28,7 +28,7 @@ from core import audit, commit, insert, q, route
 from mod_ledger import _safe, _xlsx
 
 STATUSES = [("completed", "Completed"), ("pending", "Pending"), ("failed", "Failed"), ("cancelled", "Cancelled"),
-            ("pending_reconciliation", "Needs reconciliation")]
+            ("pending_reconciliation", "Needs reconciliation"), ("voided", "Void")]
 KINDS = [("renewal", "Customer renewal"), ("topup", "Balance top-up"), ("manual", "bKash received (by hand)")]
 PTYPES = [("reseller", "Resellers"), ("subreseller", "Sub-resellers"), ("retailer", "Retailers")]
 TRX_RE = re.compile(r"^[A-Za-z0-9]{6,20}$")
@@ -276,6 +276,7 @@ def bkash_payment_add():
         after = float(cur.fetchone()["balance"])
         cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) VALUES (%s, %s, %s, 'bkash', %s, %s)",
                     (who["id"], amount, after, ("bKash %s (by hand)%s" % (trx, (": " + note) if note else ""))[:255], g.me["username"]))
+        cur.execute("UPDATE topups SET ledger_id = %s WHERE id = %s", (cur.lastrowid, tid))             # S6: the void finds the ledger line by id
     audit("bkash_manual", who["username"], "%.2f bKash %s%s" % (amount, trx, (" - " + note) if note else ""))
     commit()
     flash("%.2f received from %s (Trx ID %s). Their balance is now %.2f." % (amount, who["username"], trx, after), "success")

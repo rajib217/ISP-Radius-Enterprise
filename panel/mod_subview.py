@@ -338,6 +338,10 @@ def subscriber_ledger_reverse(sid, lid):
     with get_db().cursor() as cur:
         cur.execute("SELECT * FROM sub_ledger WHERE id = %s AND subscriber_id = %s FOR UPDATE", (lid, sid))
         row = cur.fetchone()
+        if row and row.get("sms_id"):
+            get_db().rollback()
+            flash("This balance line came from an SMS payment: void the SMS payment (bKash SMS Payments) so the seller's credit comes back too.", "error")
+            return _back(sid, "ledgers")
         if not row or row["kind"] != "topup" or float(row["amount"]) <= 0 or row["reversed_at"]:
             get_db().rollback()
             flash("This line cannot be reversed: only a balance top-up made by hand, and only once.", "error")

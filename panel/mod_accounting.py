@@ -401,6 +401,17 @@ def cashflow_topup_correct(lid):
     if len(reason) < 3:
         flash("Write why it is being corrected (for example: typed 5000 instead of 500). Nothing was changed.", "error")
         return _back()
+    if right == 0 and top["role"] in ("reseller", "subreseller", "retailer"):
+        import voidlib                   # S6 part 4: cancelling a recharge entirely is a void (top-up row marked, hand-typed TrxID released)
+        try:
+            voidlib.void_topup(lid, reason, allow_negative=f.get("allow_negative") == "1")
+        except voidlib.VoidRefused as e:
+            core.get_db().rollback()
+            flash("%s Nothing was changed." % e, "error")
+            return _back()
+        commit()
+        flash("TOP%d is cancelled. %s's balance went down by what was left of it." % (lid, top["username"]), "success")
+        return _back()
     core.get_db().rollback()     # end the old snapshot: what is read after the lock must be current (audit E2)
     with core.get_db().cursor() as cur:
         # every correction of this person's recharges locks their balance row first, so they run one after another and
