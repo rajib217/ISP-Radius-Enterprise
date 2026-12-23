@@ -1309,7 +1309,12 @@ def _entry_routes(owner):
     ]
 
 
-@test("PAY.non_admin_denied", "Administrator-only payment entry: every non-administrator role is refused on every payment-entry route, and nothing is written")
+# the customer payment routes a reseller, sub-reseller or retailer may use for their own customers (owner, 2026-12-23); the rest stay Administrator-only
+SELLER_ROUTES = {"renew", "activate", "mass-activate", "mass-payment", "bulk renew", "add balance", "charge paid"}     # "charges bulk paid" is the Accounting module's invoice tool: a seller never had it, still refused
+SELLER_LABELS = ("reseller", "subreseller", "retailer")
+
+
+@test("PAY.non_admin_denied", "Payment entry: collectors, staff and every other role are refused on every payment-entry route; resellers, sub-resellers and retailers are refused on the routes that record money received by the company (Payments > add, collect, bKash recharge, seller recharge); nothing is written")
 def t_pay_denied():
     rid, rname = mk_reseller(5000)
     sub_id = run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, balance, created_by) VALUES (%s,%s,'x','subreseller',%s,3000,%s)",
@@ -1329,11 +1334,45 @@ def t_pay_denied():
     f = Failures()
     for label, uid, owner in actors:
         for rname_, call in _entry_routes(owner):
+            if label in SELLER_LABELS and rname_ in SELLER_ROUTES:
+                continue                                    # allowed for their own customers: PAY.sellers_allowed
             before = _money_state()
             code = call(client(uid))
             after = _money_state()
             f.expect(code == 403, "%s on '%s': HTTP %s (should be 403)" % (label, rname_, code))
             f.expect(before == after, "%s on '%s': money tables changed" % (label, rname_))
+    f.done()
+
+
+@test("PAY.sellers_allowed", "Payment entry: a reseller, sub-reseller and retailer can record a payment for their OWN customer on every customer payment route (renew, activate, mass activate, mass payment, bulk renew, add balance, charge paid); not for another seller's customer; the invoice bulk tool stays refused", kind="control")
+def t_pay_sellers():
+    f = Failures()
+    rid, rname = mk_reseller(5000)
+    sr = run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, balance, created_by) VALUES (%s,%s,'x','subreseller',%s,3000,%s)",
+             (uniq("sr"), "sr", rid, rname))
+    srname = one("SELECT username u FROM panel_admins WHERE id=%s", (sr,))["u"]
+    rt = run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, balance, created_by) VALUES (%s,%s,'x','retailer',%s,3000,%s)",
+             (uniq("rt"), "rt", sr, srname))
+    rtname = one("SELECT username u FROM panel_admins WHERE id=%s", (rt,))["u"]
+    for uid_ in (sr, rt):                                   # the package must be theirs to sell (a permission the panel always had)
+        run("INSERT INTO user_plans (user_id, plan_id, price, sub_profit, subreseller_profit) VALUES (%s,%s,%s,%s,0)", (uid_, X["plan"]["id"], 400, 50))
+    for label, uid, owner in (("reseller", rid, rname), ("subreseller", sr, srname), ("retailer", rt, rtname)):
+        for rname_, call in _entry_routes(owner):
+            if rname_ not in SELLER_ROUTES:
+                continue
+            before = _money_state()
+            code = call(client(uid))
+            after = _money_state()
+            f.expect(code in (200, 302), "%s on '%s': HTTP %s (should work for their own customer)" % (label, rname_, code))
+            f.expect(before != after, "%s on '%s': nothing was recorded" % (label, rname_))
+    # not another seller's customer: nothing recorded
+    other_id, other_name = mk_reseller(5000)
+    for rname_, call in _entry_routes(other_name):
+        if rname_ not in SELLER_ROUTES:
+            continue
+        before = _money_state()
+        call(client(rid))
+        f.expect(before == _money_state(), "a reseller changed money for another reseller's customer on '%s'" % rname_)
     f.done()
 
 
@@ -1375,7 +1414,7 @@ def t_pay_reads():
     f.done()
 
 
-@test("PAY.switched_profile", "Administrator-only payment entry: a switched profile never gains administrator rights", kind="control")
+@test("PAY.switched_profile", "Payment entry: a switched profile counts as the account switched into and never gains administrator rights (the Administrator-only routes stay refused)", kind="control")
 def t_pay_switched():
     rid, rname = mk_reseller(5000)
     f = Failures()
@@ -1383,7 +1422,7 @@ def t_pay_switched():
         c = client(rid)
         with c.session_transaction() as sess:
             sess["real_uid"] = real
-        for name_, call in _entry_routes(rname)[:6]:
+        for name_, call in [r for r in _entry_routes(rname) if r[0] not in SELLER_ROUTES]:        # a switched reseller may do what the reseller may, not more
             before = _money_state()
             code = call(c)
             f.expect(code == 403 and before == _money_state(), "%s: '%s' answered %s or changed money" % (label, name_, code))

@@ -6310,16 +6310,16 @@ def check_rules(flask_app, ids):
     check("for chip in (500, 1000, 2000)" in _cf_src and "due.total >= chip" in _cf_src,
           "quick chips are rendered only when the due covers them")
     _gate_stack.close()                                           # the payment-entry gate is back in force
-    # ---- Administrator-only payment entry: the gate itself, on real routes
+    # ---- Payment entry: Payments > add (money received by the company) is Administrator-only; resellers and sub-resellers pay for their OWN customers
+    # on the customer routes (tests/test_money_integrity.py: PAY.sellers_allowed, PAY.non_admin_denied)
     _pe_sub = one("SELECT id, username, created_by FROM subscribers WHERE created_by = 'karim' LIMIT 1") or one("SELECT id, username, created_by FROM subscribers LIMIT 1")
     _pe_pay = one("SELECT COUNT(*) AS n FROM payments")["n"]
     for _who, _uid in (("reseller", ids["reseller"]), ("sub-reseller", ids["subreseller"])):
         _c = client(_uid)
         _codes = (_c.post("/payments/add", data={"_csrf": "ci", "username": _pe_sub["username"], "amount": "10", "method": "cash"}).status_code,
-                  _c.post("/subscribers/%d/renew" % _pe_sub["id"], data={"_csrf": "ci", "days": "30", "amount": "0"}).status_code,
-                  _c.post("/subscribers/%d/balance" % _pe_sub["id"], data={"_csrf": "ci", "amount": "10", "method": "cash"}).status_code,
-                  _c.post("/subscribers/mass-payment", data={"_csrf": "ci", "ids": str(_pe_sub["id"]), "amount": "10", "method": "cash"}).status_code)
-        check(_codes == (403, 403, 403, 403), "payment entry: %s is refused on payments/add, renew, add balance and mass payment (got %s)" % (_who, _codes))
+                  _c.post("/admins/balance", data={"_csrf": "ci", "user_id": str(ids["reseller"]), "amount": "10", "method": "cash"}).status_code,
+                  _c.post("/bkash-payments/add", data={"_csrf": "ci", "user_id": str(ids["reseller"]), "trx_id": "PEGATE0001", "amount": "10"}).status_code)
+        check(_codes == (403, 403, 403), "payment entry: %s is refused on payments/add, a seller's balance recharge and a seller's bKash recharge (got %s)" % (_who, _codes))
     check(one("SELECT COUNT(*) AS n FROM payments")["n"] == _pe_pay, "payment entry: the refused requests recorded nothing")
     _ap = adm.post("/payments/add", data={"_csrf": "ci", "username": _pe_sub["username"], "amount": "10", "method": "cash"}).status_code
     check(_ap in (200, 302) and one("SELECT COUNT(*) AS n FROM payments")["n"] == _pe_pay + 1, "payment entry: the administrator can record a payment")

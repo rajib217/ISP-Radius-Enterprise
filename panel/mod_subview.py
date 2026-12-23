@@ -281,7 +281,7 @@ def subscriber_balance(sid):
         return back(sid)
     trx = None
     if amount > 0:
-        core.require_admin_payment_entry()          # adding money to a customer's balance records a payment
+        core.require_seller_payment_entry()         # adding money to a customer's balance records a payment (the Administrator or a seller, own customers)
         try:                                        # S5b: bKash money needs its TrxID, claimed before the seller's balance is touched
             trx = core.bkash_pre_claim(request.form.get("method", ""), "subledger")
         except core.TrxRefused as e:

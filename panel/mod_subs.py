@@ -590,7 +590,7 @@ def _names(rows, limit=8):
 
 
 @route("/subscribers/mass-activate", module="subscribers", methods=["POST"])
-@core.admin_enters_payments
+@core.seller_enters_payments
 def subscribers_mass_activate():
     """Mass Activation: renew every ticked customer on their current package or a chosen one.
       balance: only customers whose balance covers the price are activated (paid from the balance), others skipped
@@ -694,7 +694,7 @@ MASS_PAY_METHODS = ("cash", "Nagad", "bank", "other")        # bKash is not here
 
 
 @route("/subscribers/mass-payment", module="subscribers", methods=["POST"])
-@core.admin_enters_payments
+@core.seller_enters_payments
 def subscribers_mass_payment():
     """Mass Payment: add the same amount to the balance of every ticked customer (Ledger: Balance Topup). A seller pays
     it from their own balance, as with Add Balance on one customer. Activation can then take it from the balance."""
@@ -753,7 +753,7 @@ def subscribers_mass_payment():
 
 
 @route("/subscribers/activate", module="subscribers", methods=["POST"])
-@core.admin_enters_payments
+@core.seller_enters_payments
 @core.money_retry
 @core.idempotent("activate")
 def subscriber_activate():
@@ -943,7 +943,7 @@ def _charge(cid):
 
 
 @route("/subscribers/charges/<int:cid>/paid", module="subscribers", methods=["POST"])
-@core.admin_enters_payments
+@core.seller_enters_payments
 @core.money_retry
 @core.idempotent("charge_paid", target=lambda k: k["cid"])
 def charge_paid(cid):

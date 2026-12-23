@@ -129,6 +129,25 @@ def require_admin_payment_entry():
         abort(403)
 
 
+def require_seller_payment_entry():
+    """Policy (owner, 2026-12-23): the Administrator, and a reseller, sub-reseller or retailer for THEIR OWN customers (the route's own scope
+    rules still decide whose customers those are), may record a payment on a customer: renew, activate, add balance, mark a charge paid.
+    Collectors, staff and every other role may not. Everything that records money received by the company (Payments > add, a seller's bKash
+    recharge, a seller's balance recharge, a collection, the gateway reconcile) stays Administrator-only (require_admin_payment_entry)."""
+    me = getattr(g, "me", None)
+    if not me or me.get("role") not in ("admin",) + SELLER_ROLES:
+        abort(403)
+
+
+def seller_enters_payments(fn):
+    """Route decorator for the customer payment routes the sellers may use (see require_seller_payment_entry)."""
+    @wraps(fn)
+    def wrapper(*a, **k):
+        require_seller_payment_entry()
+        return fn(*a, **k)
+    return wrapper
+
+
 def admin_enters_payments(fn):
     """Route decorator: refuse everyone but the Administrator before anything else runs."""
     @wraps(fn)

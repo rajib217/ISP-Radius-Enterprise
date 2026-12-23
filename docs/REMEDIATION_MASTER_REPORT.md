@@ -305,6 +305,16 @@ Replaces the earlier plan and its decision and BLOCKED tables (they were owner-d
 * **Results:** money suite 166 tests, all passed (5 parts: 33/34/33/33/33); `tests/test_pages.py` all rules hold, exit 0, no `swallowed in` line.
 * Production not accessed; not pushed or deployed.
 
+### Release R30: resellers and sub-resellers can record payments for their own customers again (uncommitted)
+
+* **Why:** after the first production update (`d88640e`, 2026-12-23) resellers and sub-resellers reported they could not take a payment for their subscribers. Cause: R7 (Administrator-only payment entry) had said so on purpose ("Consequence the owner should know: resellers, sub-resellers, retailers ... can no longer renew, activate ..."), and the owner had not seen that consequence until production.
+* **Owner's answer (asked in chat):** yes, the sellers may, for their own customers.
+* **Code:** `core.require_seller_payment_entry` / `core.seller_enters_payments` (Administrator, reseller, sub-reseller, retailer). Applied to: renew, activate, mass-activate, mass-payment, bulk renew, Add Balance (positive amount), Mark As Paid on one charge, and the bulk charge action `paid` (the last stays refused for sellers by the Accounting module's own permission). **Still Administrator-only:** Payments > add, bill collection, a seller's bKash recharge, a seller's balance recharge, gateway reconcile / recheck / close. Collectors, staff and every other role are refused everywhere, as before.
+* **Unchanged and still in force for sellers:** the route's own downline scope (a seller cannot pay for another seller's customer), the package they may sell, their balance (the cost is taken from it), request keys, the TrxID registry (a bKash payment needs its TrxID), voids stay Administrator-only.
+* **Tests:** `PAY.non_admin_denied` now says what it always tested for collectors, staff and other roles and, for resellers, sub-resellers and retailers, only the routes that stay Administrator-only (no assertion was removed: the seller routes moved to the new test); new `PAY.sellers_allowed` (own customer works on every seller route for all three roles; another seller's customer changes nothing; the invoice bulk tool stays refused).
+* **Results:** money suite 167 tests: 166 passed in the five-part run and the one failure (`PAY.switched_profile`, which still expected the old rule that a switched-in reseller is refused on renew) was corrected to the new rule and passed on its own run together with `PAY.sellers_allowed` and `PAY.non_admin_denied`; `tests/test_pages.py` all rules hold, exit 0 (its payment-entry check was updated: sellers refused on Payments > add, a seller's balance recharge and a seller's bKash recharge). The whole money suite was not run again after that last test-only correction.
+* **Production:** the fix is on the branch/main working tree only after commit; it reaches the server only after a push to main and an update there. Not pushed or deployed.
+
 ## 6. Findings register: current status
 
 Statuses use the audit's words. A finding not listed in a release stays as it was in the audit: OPEN or UNVERIFIED. *Corrected 2026-12-23:* E13 and the phase rows S4, S5 and S6 above had not been brought up to date after their releases; they now say what the releases say. Original severities are in

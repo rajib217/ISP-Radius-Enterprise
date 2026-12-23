@@ -14,7 +14,10 @@ On 2026-12-22 the owner removed the "owner decision" paperwork: the questions D1
 6. **No push, merge or deploy** without the owner's explicit instruction at that time. Production was not accessed by any of this work.
 7. **Statuses are earned by tests.** A finding is FIXED only when its regression test passed (and, for money findings, the reconciliation on the isolated data succeeded). Production is never reported as verified.
 
-## 2. Payment entry: Administrator only
+## 2. Payment entry: Administrator only, and sellers for their own customers
+
+**Changed 2026-12-23 (owner, after the first production update):** a reseller, sub-reseller or retailer may again record a payment on THEIR OWN customers: renew, activate, Mass Activation, Mass Payment, bulk renew, Add Balance (positive) and Mark As Paid on one charge (`core.require_seller_payment_entry`, decorator `core.seller_enters_payments`). The route's own scope rules still decide whose customers those are, and the package must be one the seller may sell. Collectors, staff and every other role are still refused. Everything that records money received by the company stays Administrator-only: Payments > add, bill collection, a seller's bKash recharge, a seller's balance recharge, the gateway reconcile. The invoice bulk tool (Accounting module) was never a seller tool and stays refused. The table below shows the routes as first written (all Administrator-only); rows 3 to 9 are now also open to sellers as just described.
+
 
 **Rule:** only the Administrator role may create, enter or record a payment. It is enforced on the server in the route itself (`core.require_admin_payment_entry`, decorator `core.admin_enters_payments`). A hidden button is not relied on. Anyone else gets HTTP 403 and nothing is written. Reading is unchanged: payment history, receipts and reports keep their existing permissions.
 

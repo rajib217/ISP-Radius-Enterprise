@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<title>নতুন সার্ভারে সরানোর চেকলিস্ট · ISP RADIUS Panel</title>
+<style>
+  @page { size: A4; margin: 16mm 14mm 16mm 14mm; }
+  :root { --ink: #0f172a; --muted: #475569; --line: #cbd5e1; --soft: #f1f5f9; --accent: #1d4ed8; --warn: #b45309; --warnbg: #fffbeb; --bad: #b91c1c; --badbg: #fef2f2; }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--ink); font: 11pt/1.6 "Nirmala UI", "Noto Sans Bengali", "Vrinda", sans-serif; }
+  h1 { font-size: 20pt; margin: 0 0 2mm; }
+  .sub { color: var(--muted); margin: 0 0 6mm; }
+  h2 { font-size: 13.5pt; margin: 7mm 0 2.5mm; padding-bottom: 1.5mm; border-bottom: 2px solid var(--accent); color: var(--accent); break-after: avoid; }
+  h2 small { color: var(--muted); font-weight: normal; font-size: 10pt; }
+  ul.chk { list-style: none; margin: 0; padding: 0; }
+  ul.chk > li { position: relative; padding: 1.4mm 0 1.4mm 8mm; border-bottom: 1px dotted var(--line); break-inside: avoid; }
+  ul.chk > li::before { content: ""; position: absolute; left: 0; top: 2.6mm; width: 4mm; height: 4mm; border: 1.4px solid var(--ink); border-radius: 1mm; }
+  ul.chk ul { margin: 1mm 0 0 0; padding-left: 5mm; }
+  ul.chk ul li { margin: .4mm 0; }
+  code, pre { font-family: Consolas, "Courier New", monospace; font-size: 9.2pt; }
+  code { background: var(--soft); padding: 0 1.2mm; border-radius: 1mm; }
+  pre { background: var(--soft); border: 1px solid var(--line); border-radius: 1.5mm; padding: 2.4mm 3mm; margin: 1.6mm 0 .6mm; white-space: pre-wrap; word-break: break-all; }
+  .box { border-radius: 2mm; padding: 3mm 4mm; margin: 3mm 0; break-inside: avoid; }
+  .warn { background: var(--warnbg); border: 1px solid #f59e0b; }
+  .warn b.t { color: var(--warn); }
+  .bad { background: var(--badbg); border: 1px solid #f87171; }
+  .bad b.t { color: var(--bad); }
+  .info { background: #eff6ff; border: 1px solid #93c5fd; }
+  table { width: 100%; border-collapse: collapse; margin: 2mm 0; font-size: 10pt; break-inside: avoid; }
+  th, td { border: 1px solid var(--line); padding: 1.6mm 2.4mm; text-align: left; vertical-align: top; }
+  th { background: var(--soft); }
+  .fill { display: inline-block; min-width: 55mm; border-bottom: 1px solid var(--ink); }
+  .foot { margin-top: 8mm; color: var(--muted); font-size: 9pt; border-top: 1px solid var(--line); padding-top: 2mm; }
+  .pb { break-before: page; }
+</style>
+</head>
+<body>
+
+<h1>নতুন সার্ভারে সরানোর চেকলিস্ট</h1>
+<p class="sub">ISP RADIUS Panel · পুরোনো সার্ভার থেকে নতুন সার্ভারে ডাটাসহ সরানো · প্রতিটা ধাপ শেষ হলে বাক্সে টিক দিন</p>
+
+<table>
+  <tr><th style="width:34%">তথ্য</th><th>লিখে রাখুন</th></tr>
+  <tr><td>পুরোনো সার্ভারের IP</td><td><span class="fill"></span></td></tr>
+  <tr><td>নতুন সার্ভারের IP</td><td><span class="fill"></span></td></tr>
+  <tr><td>প্যানেলের ডোমেইন</td><td>panel.rightnet.com.bd</td></tr>
+  <tr><td>bKash-এর ডোমেইন (থাকলে)</td><td><span class="fill"></span></td></tr>
+  <tr><td>রাউটারের সংখ্যা ও নাম</td><td><span class="fill"></span></td></tr>
+  <tr><td>কাজের তারিখ ও সময় (রাতে)</td><td><span class="fill"></span></td></tr>
+</table>
+
+<div class="box bad"><b class="t">সবচেয়ে বড় দুটো ঝুঁকি</b><br>
+১. পুরোনো সার্ভারের <code>PANEL_SETTINGS_KEY</code> কপি করতে ভুলে যাওয়া (ধাপ ২ ও ৫)।<br>
+২. কোনো রাউটার পুরোনো সার্ভারেই থেকে যাওয়া, অথবা দুই সার্ভার একসাথে লগইনের উত্তর দেওয়া (ধাপ ৬ ও ৭)।</div>
+
+<h2>ধাপ ১ · নতুন সার্ভার তৈরি <small>(কাজের কয়েক দিন আগে)</small></h2>
+<ul class="chk">
+  <li><b>Ubuntu Server 24.04 LTS</b>, একদম নতুন। root বা sudo দিয়ে SSH ঢোকা যায়।</li>
+  <li>সাইজ: অন্তত <b>4 core, 8 GB RAM, SSD</b> (৬০০+ অনলাইন গ্রাহক, আরও বাড়বে)।</li>
+  <li>সার্ভারের একটা <b>public IP</b> আছে। ইন্টারনেট থেকে <b>TCP 80 ও 443</b> খোলা (HTTPS সার্টিফিকেটের জন্য)।</li>
+  <li>সার্ভার MikroTik-এর পেছনে private IP-তে থাকলে রাউটারে TCP 80 ও 443 এই সার্ভারে port forward করা আছে।</li>
+  <li>সব রাউটারে <b>RouterOS 7.15.2 বা নতুন</b> আছে (নতুন FreeRADIUS-এর Message-Authenticator চেকের জন্য দরকার)।</li>
+</ul>
+
+<h2>ধাপ ২ · পুরোনো সার্ভার থেকে যা নিতে হবে <small>(কাজের দিন, শুরুতেই)</small></h2>
+<ul class="chk">
+  <li>পুরোনো প্যানেলে <b>Settings &gt; Backup &amp; Restore</b> থেকে নতুন একটা backup নিন আর <code>.sql.gz</code> ফাইলটা নিজের কম্পিউটারে ডাউনলোড করুন।</li>
+  <li>পুরোনো সার্ভারের <code>/etc/isp-panel/panel.env</code> ফাইলের কপি নিরাপদে নিজের কাছে রাখুন। বিশেষ করে এই লাইনটা:
+    <pre>sudo grep '^PANEL_SETTINGS_KEY=' /etc/isp-panel/panel.env</pre>
+    এই key ছাড়া bKash, SMTP ও Telegram-এর সেটিং আর 2FA পড়া যাবে না। ফাইলটা কাউকে পাঠাবেন না, কোথাও প্রকাশ্যে রাখবেন না।</li>
+  <li>পুরোনো প্যানেলে কোন ভার্সন চলছে দেখে রাখুন (নতুন সার্ভারে একই বা নতুন কোড থাকবে):
+    <pre>cd /opt/isp-panel/src &amp;&amp; git log --oneline -1</pre></li>
+  <li>প্রতিটা রাউটারের <b>Network &gt; Routers</b>-এর IP আর secret তালিকা মিলিয়ে নিন (backup-এ এগুলো থাকে, তবু লিখে রাখা ভালো)।</li>
+</ul>
+
+<h2>ধাপ ৩ · DNS নতুন সার্ভারে <small>(install-এর আগে)</small></h2>
+<ul class="chk">
+  <li>ডোমেইন প্যানেলে (যেমন Hostinger) <code>panel.rightnet.com.bd</code>-এর <b>A record</b> নতুন সার্ভারের IP-তে বদলান। bKash-এর <code>pay.</code> সাবডোমেইন থাকলে সেটাও।</li>
+  <li>পুরোনো কোনো <b>AAAA (IPv6) record</b> থাকলে মুছে দিন বা ঠিক করুন। ভুল AAAA থাকলে সার্টিফিকেট আটকে যায়।</li>
+  <li>DNS নতুন IP দেখাচ্ছে কিনা চেক করুন (কয়েক মিনিট থেকে কয়েক ঘণ্টা লাগতে পারে):
+    <pre>nslookup panel.rightnet.com.bd 1.1.1.1</pre></li>
+</ul>
+<div class="box warn"><b class="t">মনে রাখুন:</b> DNS ঠিক না হলে installer অপেক্ষা করে। বারবার ভুল DNS নিয়ে চেষ্টা করলে Let's Encrypt কিছুক্ষণের জন্য সার্টিফিকেট দেওয়া বন্ধ রাখে।</div>
+
+<h2>ধাপ ৪ · নতুন সার্ভারে install</h2>
+<ul class="chk">
+  <li>SSH দিয়ে নতুন সার্ভারে ঢুকে চালান:
+    <pre>sudo apt update &amp;&amp; sudo apt install -y git
+sudo git clone https://github.com/rajib217/ISP-Radius-Enterprise.git /opt/isp-panel/src
+cd /opt/isp-panel/src
+sudo bash install.sh</pre></li>
+  <li>প্রশ্নের উত্তর দিন (কোম্পানির নাম, admin, ডোমেইন, প্রথম রাউটার, bKash)। শেষে সারাংশ দেখে <code>Y</code> দিন। ৫ থেকে ১০ মিনিট লাগে।</li>
+  <li>শেষে দেখুন <b>HTTPS OK, trusted certificate</b> লেখা এসেছে। "NOT READY" এলে ধাপ ১ ও ৩ আবার দেখুন, তারপর <code>sudo bash install.sh</code> আবার চালান।</li>
+  <li>শেষে যে <b>MikroTik কমান্ড</b> দেখায় সেগুলো কপি করে রাখুন (ধাপ ৬-এ লাগবে)।</li>
+  <li>নতুন প্যানেলে লগইন হয় কিনা দেখুন। সব সার্ভিস চলছে কিনা:
+    <pre>systemctl status freeradius isp-panel isp-panel-noc mariadb caddy --no-pager</pre></li>
+</ul>
+
+<h2 class="pb">ধাপ ৫ · পুরোনো ডাটা restore আর key বসানো</h2>
+<ul class="chk">
+  <li>নতুন প্যানেলে <b>Settings &gt; Backup &amp; Restore</b> থেকে ধাপ ২-এর <code>.sql.gz</code> ফাইল upload করে <b>Restore</b> করুন।<br>
+    এরপর পুরোনো admin, reseller, staff-এর পাসওয়ার্ড আবার চলবে (install-এ বানানো নতুন admin-এর জায়গায়)।</li>
+  <li>নতুন সার্ভারের <code>/etc/isp-panel/panel.env</code>-এ <code>PANEL_SETTINGS_KEY=</code> লাইনটা পুরোনো সার্ভারের মান দিয়ে বদলান:
+    <pre>sudo nano /etc/isp-panel/panel.env</pre>
+    শুধু এই একটা লাইন বদলাবেন। DB পাসওয়ার্ড বা অন্য লাইন বদলাবেন না, ওগুলো নতুন সার্ভারের নিজের।</li>
+  <li>সার্ভিসগুলো restart করুন:
+    <pre>sudo systemctl restart isp-panel isp-panel-noc isp-panel-sender</pre></li>
+  <li>ড্যাশবোর্ডে <b>"Secret settings unreadable"</b> নোটিশ নেই, নিশ্চিত হন। থাকলে key ভুল বসেছে।</li>
+  <li>মিলিয়ে দেখুন: গ্রাহকের সংখ্যা, কয়েকজনের মেয়াদ আর balance, প্যাকেজ, reseller balance, Network &gt; Routers-এর তালিকা।</li>
+  <li><b>Settings &gt; General</b>-এ timezone ঠিক আছে, আর সার্ভারের timezone মিল নিয়ে কোনো হলুদ সতর্কবার্তা নেই।</li>
+</ul>
+<div class="box info"><b>2FA চালু থাকা কেউ লগইন করতে না পারলে</b> (key মিলছে না বা ফোন নেই), সার্ভারে:
+<pre>sudo bash -c 'cd /opt/isp-panel/app &amp;&amp; set -a &amp;&amp; . /etc/isp-panel/panel.env &amp;&amp; python3 manage.py reset-2fa USERNAME'</pre></div>
+
+<h2>ধাপ ৬ · রাউটার নতুন সার্ভারে ঘোরানো <small>(রাতে, কম অনলাইন থাকার সময়)</small></h2>
+<ul class="chk">
+  <li>নতুন প্যানেলে প্রতিটা রাউটার <b>Network &gt; Routers</b>-এ আছে আর তার IP হলো রাউটার যে IP থেকে পাঠায় সেটা। (firewall শুধু এই রাউটারগুলোর জন্য RADIUS খোলে, এক মিনিটের মধ্যে।)</li>
+  <li>প্রথমে <b>একটা রাউটার</b>: Winbox &gt; New Terminal-এ পুরোনো RADIUS entry বদলে নতুন সার্ভারের IP দিন (বা installer-এর কমান্ড বসান):
+    <pre>/radius print
+/radius set [find comment="ISP RADIUS Panel"] address=NEW_SERVER_IP secret="SECRET"
+/radius incoming set accept=yes port=3799
+/ppp aaa set use-radius=yes accounting=yes interim-update=5m</pre></li>
+  <li>নতুন প্যানেলে <b>Network &gt; Test login</b> দিয়ে একজন গ্রাহক Accepted হয় কিনা দেখুন। "Recent login attempts"-এ ওই রাউটারের লগইন আসছে কিনা দেখুন।</li>
+  <li>একজন গ্রাহককে প্যানেল থেকে <b>Disconnect</b> করে দেখুন (CoA, UDP 3799 কাজ করছে কিনা)।</li>
+  <li>সব ঠিক থাকলে <b>বাকি রাউটারগুলো</b> একে একে বদলান। প্রতিটার পরে Online পেজে গ্রাহক আসছে কিনা দেখুন।</li>
+</ul>
+<div class="box warn"><b class="t">স্বাভাবিক ব্যাপার:</b> রাউটার বদলানোর সময় অনলাইন গ্রাহকরা একবার disconnect হয়ে আবার connect হয়। প্রথম কয়েক মিনিট "online" সংখ্যা কম বা ভুল দেখাতে পারে।</div>
+
+<h2>ধাপ ৭ · পুরোনো সার্ভার বন্ধ</h2>
+<ul class="chk">
+  <li>সব রাউটার নতুন সার্ভারে এসেছে, Online সংখ্যা স্বাভাবিক হয়েছে, নিশ্চিত হন।</li>
+  <li>পুরোনো সার্ভারে RADIUS বন্ধ করুন, যাতে দুই সার্ভার একসাথে উত্তর না দেয়:
+    <pre>sudo systemctl disable --now freeradius isp-panel-maint.timer isp-panel-noc</pre></li>
+  <li>পুরোনো সার্ভারটা <b>কয়েক দিন রেখে দিন</b> (মুছবেন না), যাতে দরকার হলে ফিরে যাওয়া যায়।</li>
+</ul>
+
+<h2>ধাপ ৮ · install-এর পরে যা আবার সেট করবেন</h2>
+<ul class="chk">
+  <li><b>bKash:</b> Settings &gt; bKash পেজে callback URL নতুন ডোমেইন দেখাচ্ছে কিনা দেখুন। portal থেকে একটা ছোট পেমেন্ট দিয়ে টেস্ট করুন।</li>
+  <li><b>SMS / Email / Telegram:</b> একটা টেস্ট বার্তা পাঠান।</li>
+  <li><b>Auto-deploy:</b> নতুন সার্ভারে চালান
+    <pre>sudo bash /opt/isp-panel/src/deploy/setup-auto-deploy.sh</pre>
+    তারপর GitHub &gt; Settings &gt; Secrets-এ <code>SERVER_HOST</code>, <code>SERVER_KNOWN_HOSTS</code> (আর দরকার হলে <code>SERVER_SSH_KEY</code>) নতুন সার্ভারের দিন।</li>
+  <li><b>Backup:</b> Settings &gt; Backup &amp; Restore-এ রোজকার backup আর Google Drive কপি চালু আছে কিনা দেখুন।</li>
+  <li><b>নিরাপত্তা</b> (installer করে না): SSH শুধু key দিয়ে লগইন, <code>fail2ban</code>, admin-দের 2FA চালু।</li>
+  <li>নতুন সার্ভারের <code>/etc/isp-panel/panel.env</code>-এর একটা কপি নিরাপদ জায়গায় রাখুন।</li>
+</ul>
+
+<h2>সমস্যা হলে</h2>
+<table>
+  <tr><th style="width:36%">সমস্যা</th><th>কী করবেন</th></tr>
+  <tr><td>HTTPS "NOT READY"</td><td>80/443 খোলা নেই বা DNS/AAAA ভুল। <code>journalctl -u caddy -n 50 --no-pager</code> দেখুন, ঠিক করে install.sh আবার চালান।</td></tr>
+  <tr><td>গ্রাহক লগইন করতে পারছে না</td><td>Network &gt; Routers-এ রাউটারের IP আর secret মিলছে কিনা। Test login আর Logs &amp; System Health-এ refuse-এর কারণ দেখুন।</td></tr>
+  <tr><td>Online পেজ খালি</td><td>রাউটারে <code>accounting=yes</code> আর <code>interim-update=5m</code> নেই।</td></tr>
+  <tr><td>Disconnect কাজ করে না</td><td>রাউটারে <code>/radius incoming set accept=yes port=3799</code> নেই, বা মাঝে UDP 3799 আটকানো।</td></tr>
+  <tr><td>"Secret settings unreadable"</td><td>panel.env-এ পুরোনো <code>PANEL_SETTINGS_KEY</code> বসেনি। ধাপ ৫ আবার করুন।</td></tr>
+  <tr><td>Admin পাসওয়ার্ড ভুলে গেছেন</td><td><code>sudo bash -c 'cd /opt/isp-panel/app &amp;&amp; set -a &amp;&amp; . /etc/isp-panel/panel.env &amp;&amp; python3 manage.py reset-password admin "NewPassw0rd"'</code></td></tr>
+</table>
+
+<p class="foot">ISP RADIUS Panel · সার্ভার মাইগ্রেশন চেকলিস্ট · তৈরি ২১ নভেম্বর ২০২৬ · install.sh ও README অনুযায়ী</p>
+</body>
+</html>
