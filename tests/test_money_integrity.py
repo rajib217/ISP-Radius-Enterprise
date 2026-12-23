@@ -4228,6 +4228,32 @@ def t_e25_lost():
     f.done()
 
 
+@test("E12.audit_log_back", "E12 (plan 11.3): audit lines written after the backup are put back by a restore, with their old numbers; nothing doubled; the copy table is gone", kind="control", order=126)
+def t_e12_audit():
+    f = Failures()
+    name = _raw_dump_gz("manual")
+    ids = []
+    for k in range(3):
+        ids.append(run("INSERT INTO audit_log (admin, action, target, detail) VALUES ('tester', 'e12_audit_after', %s, 'written after the backup')", ("t%d" % k,)))
+    before = one("SELECT COUNT(*) n FROM audit_log")["n"]
+    st = _job_restore(name)
+    msg = st.get("msg") or ""
+    got = allq("SELECT id, target FROM audit_log WHERE action = 'e12_audit_after' ORDER BY id")
+    f.expect([r["id"] for r in got] == ids, "the audit lines written after the backup are not back with their old numbers: %s (wanted %s)" % ([r["id"] for r in got], ids))
+    f.expect("3 audit log line(s)" in msg, "the restore result does not say how many audit lines were put back: %s" % msg[:300])
+    # the put-back adds exactly one line of its own
+    after = one("SELECT COUNT(*) n FROM audit_log")["n"]
+    f.expect(after == before + 1, "audit lines before %s, after %s: expected exactly one new line (the put-back note)" % (before, after))
+    f.expect(one("SELECT COUNT(*) n FROM audit_log WHERE action = 'restore_audit_back'")["n"] >= 1, "the put-back left no audit line of its own")
+    f.expect(not allq("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE 'audit\\_keep\\_%%'"),
+             "the temporary copy of the audit log is still there")
+    # control: restoring a backup taken now loses no audit line and says nothing about it
+    name2 = _raw_dump_gz("manual")
+    st2 = _job_restore(name2)
+    f.expect("audit log line(s)" not in (st2.get("msg") or ""), "a lossless restore claims it put audit lines back")
+    f.done()
+
+
 # ----------------------------------------------------------------------------------------------- U-06: what update.sh's own backup leaves out
 @test("U06.update_backup_tables", "U-06: the tables the update backup leaves out hold no money, no evidence and no claim; the panel's own backup leaves out none", kind="control")
 def t_u06():
