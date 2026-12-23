@@ -26,6 +26,7 @@ DEFAULT_SETTINGS = {
     "server_stats_days": "180",  # keep CPU / RAM / disk samples for this many days
     "archive_months": "12",      # move accounting rows older than this to radacct_archive (0 = never)
     "coa_port": "3799",          # router port for disconnect requests
+    "coa_queue_max_hours": "24", # a queued disconnect that waited longer than this is dropped, with a line in the CoA log (N-15)
     # general
     "show_credit": "0", "company_slogan": "", "support_phone": "", "support_email": "", "company_address": "", "timezone": "Asia/Dhaka",
     "address": "", "city": "", "country": "", "zip_code": "", "latitude": "", "longitude": "",

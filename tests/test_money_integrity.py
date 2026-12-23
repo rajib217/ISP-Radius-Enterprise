@@ -4068,6 +4068,45 @@ def t_n08_switched():
 
 
 # ----------------------------------------------------------------------------------------------- N-15: disconnect queue
+@test("N15.queue_limit_setting", "N-15: the time a queued disconnect may wait is a setting (default 24 hours); a row older than it is dropped and logged, a younger one stays", kind="control", order=127)
+def t_n15_limit():
+    import noc
+    f = Failures()
+    keep = noc._disconnect
+    noc._disconnect = lambda row, secret, port: (False, "refused")
+    run("DELETE FROM coa_queue WHERE username LIKE 'n15l-%%'")
+    ip = "10.15.16.16"
+    run("INSERT INTO nas (nasname, shortname, type, secret, description, group_id, coa_enabled) VALUES (%s, 'n15l-nas', 'other', 'n15-secret', '', 0, 1)", (ip,))
+    for u in ("n15l-5h", "n15l-30h", "n15l-bad"):                  # a live session each: a queue row of an offline customer is cleared anyway
+        run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctupdatetime) "
+            "VALUES (%s, %s, %s, %s, '10.0.16.1', NOW() - INTERVAL 1 HOUR, NOW())", (u + "-s", u + "-u", u, ip))
+    run("INSERT INTO coa_queue (username, reason, created_at) VALUES ('n15l-5h', 'renewal', NOW() - INTERVAL 5 HOUR), ('n15l-30h', 'renewal', NOW() - INTERVAL 30 HOUR)")
+    conn = X["db"].connect()
+    try:
+        cur = conn.cursor()
+        noc._failed_kicks.clear()
+        noc._failed_loaded = False
+        base = {"coa_port": "3799", "auto_kick_expired": "0", "coa_log": "1"}
+        noc.coa_round(conn, cur, dict(base), set())                           # no setting: 24 hours
+        conn.commit()
+        f.expect(one("SELECT COUNT(*) c FROM coa_queue WHERE username='n15l-30h'")["c"] == 0, "default: a 30-hour-old row stayed")
+        f.expect(one("SELECT COUNT(*) c FROM coa_queue WHERE username='n15l-5h'")["c"] == 1, "default: a 5-hour-old row was dropped")
+        noc.coa_round(conn, cur, dict(base, coa_queue_max_hours="2"), set())   # 2 hours
+        conn.commit()
+        f.expect(one("SELECT COUNT(*) c FROM coa_queue WHERE username='n15l-5h'")["c"] == 0, "2 hours: a 5-hour-old row stayed")
+        f.expect(one("SELECT COUNT(*) c FROM coa_log WHERE username='n15l-5h' AND message LIKE 'dropped: waited over 2 hour(s)%%'")["c"] == 1, "the CoA log does not say the limit")
+        run("INSERT INTO coa_queue (username, reason, created_at) VALUES ('n15l-bad', 'renewal', NOW() - INTERVAL 30 HOUR)")
+        noc.coa_round(conn, cur, dict(base, coa_queue_max_hours="oops"), set())  # a broken value falls back to 24
+        conn.commit()
+        f.expect(one("SELECT COUNT(*) c FROM coa_queue WHERE username='n15l-bad'")["c"] == 0, "a broken setting stopped the drop")
+        page = client(admin_id()).post("/settings/software", data={"_csrf": "ci", "interim_interval": "600", "stale_minutes": "0", "coa_port": "3799", "coa_queue_max_hours": "0"})
+        f.expect(one("SELECT svalue v FROM settings WHERE skey='coa_queue_max_hours'") in (None, ) or one("SELECT svalue v FROM settings WHERE skey='coa_queue_max_hours'")["v"] != "0", "0 hours was saved")
+    finally:
+        noc._disconnect = keep
+        conn.close()
+    f.done()
+
+
 @test("N15.queue_and_backoff", "N-15: a day-old queued disconnect is dropped with a CoA log line; the back-off of a failed kick survives a restart", kind="control")
 def t_n15():
     import noc

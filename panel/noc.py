@@ -302,15 +302,19 @@ def coa_round(conn, cur, s, down_routers):
         rows = cur.fetchall()
         qmap[qrow["id"]] = [r["radacctid"] for r in rows]
         todo += [dict(r, why=qrow["reason"] or "queued", qid=qrow["id"]) for r in rows]
-    # N-15: a disconnect that waited over a day is still dropped (the customer has long reconnected or been seen to), but no longer silently:
-    # each one is written to the CoA log with the reason
-    cur.execute("SELECT id, username, reason FROM coa_queue WHERE created_at < NOW() - INTERVAL 1 DAY ORDER BY id LIMIT 500")
+    # N-15: a disconnect that waited too long (Settings > Software, default 24 hours) is dropped (the customer has long reconnected or been seen
+    # to), but not silently: each one is written to the CoA log with the reason
+    try:
+        hours = max(1, min(720, int(s.get("coa_queue_max_hours") or 24)))
+    except (TypeError, ValueError):
+        hours = 24
+    cur.execute("SELECT id, username, reason FROM coa_queue WHERE created_at < NOW() - INTERVAL %s HOUR ORDER BY id LIMIT 500", (hours,))
     stale = cur.fetchall()
     if stale:
         for st in stale:
-            radius.log_coa(cur, st["username"], "", False, "dropped: waited over a day and was never sent (%s)" % (st["reason"] or "queued"), "noc", s.get("coa_log", "1"))
+            radius.log_coa(cur, st["username"], "", False, "dropped: waited over %d hour(s) and was never sent (%s)" % (hours, st["reason"] or "queued"), "noc", s.get("coa_log", "1"))
         cur.execute("DELETE FROM coa_queue WHERE id IN (%s)" % ", ".join(["%s"] * len(stale)), [st["id"] for st in stale])
-        log("coa: %d queued disconnect(s) dropped after a day" % len(stale))
+        log("coa: %d queued disconnect(s) dropped after %d hour(s)" % (len(stale), hours))
 
     # 2) package ran out while online: the session started before the Expiration moment, so FreeRADIUS never saw it end.
     #    A customer moved into an "expired" policy reconnects into that policy; others are refused at the next login.

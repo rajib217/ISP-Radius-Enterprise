@@ -350,7 +350,7 @@ def settings_software():
         f = request.form
         try:
             new = {"interim_interval": _int(f, "interim_interval", 0, 86400), "stale_minutes": _int(f, "stale_minutes", 0, 10080),
-                   "coa_port": _int(f, "coa_port", 1, 65535)}
+                   "coa_port": _int(f, "coa_port", 1, 65535), "coa_queue_max_hours": _int(f, "coa_queue_max_hours", 1, 720)}
         except ValueError:
             flash("One of the numbers is out of range. Nothing was saved.", "error")
             return redirect(url_for("settings_software"))
