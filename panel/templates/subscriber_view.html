@@ -69,6 +69,7 @@
   </div></div>
   <div class="sv2-col"><h3>Account</h3><div class="sv2-grp">
   {% if can_fn('sub.edit') %}<a class="btn sm primary" href="{{ url_for('subscriber_edit', sid=sub.id) }}">{{ icon('edit') }}Edit Profile</a>{% endif %}
+  {% if transfer_to %}<button class="btn sm primary" data-open="transfer-dlg">{{ icon('swap') }}Transfer</button>{% endif %}
   {% if can_fn('sub.service') %}<button class="btn sm primary" data-open="svc-dlg">{{ icon('sliders') }}Service Settings</button>{% endif %}
   {% if can_fn('sub.password') %}<button class="btn sm primary" data-open="pw-dlg">{{ icon('user') }}Password</button>{% endif %}
   {% if can_fn('sub.toggle_pw') %}<button class="btn sm primary" type="button" data-reveal="pw" data-reveal-label>{{ icon('eye') }}Toggle Password</button>{% endif %}
@@ -402,6 +403,12 @@
   <div class="modal-head"><h2 id="mg-title">Migrate to another package</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
   <div class="modal-body"><div class="field"><label class="lbl" for="mg-plan">New package</label><select id="mg-plan" name="plan_id">{% for p in plans %}<option value="{{ p.id }}" {{ 'selected' if p.id == sub.plan_id }}>{{ p.label }} ({{ currency }} {{ p.price|money }})</option>{% endfor %}</select><div class="help">The expiry date stays the same. The new speed applies at the customer's next login.</div></div></div>
   <div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Migrate</button></div></form></dialog>
+{% if transfer_to %}<dialog class="modal" id="transfer-dlg" aria-labelledby="tr-title"><form method="post" action="{{ url_for('subscriber_transfer', sid=sub.id) }}">{{ csrf_input() }}
+  <div class="modal-head"><h2 id="tr-title">Transfer to another reseller</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
+  <div class="modal-body stack"><p class="muted">{{ sub.username }} now belongs to <b>{{ sub.created_by or 'the office' }}</b>. After the transfer the customer, their open tickets and every later renewal belong to the new owner. Balance, payments and ledger stay as they are.</p>
+    <div class="field"><label class="lbl" for="tr-to">New owner</label><select id="tr-to" name="to_user" required>{% for t in transfer_to %}<option value="{{ t.username }}">{{ t.username }}{% if t.full_name %} ({{ t.full_name }}){% endif %} &middot; {{ 'Office' if t.role == 'admin' else t.role }}</option>{% endfor %}</select>
+      <div class="help">Their package list and balance decide later renewals: give them this customer's package first.</div></div></div>
+  <div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Transfer</button></div></form></dialog>{% endif %}
 <dialog class="modal" id="balance-dlg" aria-labelledby="bl-title"><form method="post" action="{{ url_for('subscriber_balance', sid=sub.id) }}">{{ csrf_input() }}
   <div class="modal-head"><h2 id="bl-title">Add balance</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
   <div class="modal-body stack"><p class="muted">Current balance: {{ currency }} {{ '%.2f' % sub.balance|float }}</p>

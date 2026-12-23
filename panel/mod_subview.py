@@ -240,6 +240,29 @@ def ledger(sub, payments, charges, balance_rows):
 
 
 # ===================================================================== actions
+@route("/subscribers/<int:sid>/transfer", module="subscribers", methods=["POST"])
+@core.money_retry
+def subscriber_transfer(sid):
+    """Move this one customer to another reseller or the office: the same rules as Subscribers > tick > Transfer to... (the Transfer
+    Subscribers permission, only the signed-in person's own customers, only to people they may give customers to, the new owner's customer
+    limit, open tickets follow). The customer row is locked first, so a payment being booked finishes before the owner changes."""
+    import mod_extras
+    if not core.can("subscribers", "edit") or not core.can_fn("usr.transfer"):
+        abort(403)
+    _sub(sid)
+    core.lock_customer(sid)
+    sub = _sub(sid)
+    to_user = request.form.get("to_user", "")
+    moved, why = mod_extras.transfer([sub], to_user)
+    if why:
+        get_db().rollback()
+        flash(why, "error")
+        return _back(sid)
+    commit()
+    flash("%s now belongs to %s." % (sub["username"], to_user), "success")
+    return _back(sid)
+
+
 @route("/subscribers/<int:sid>/migrate", module="subscribers", methods=["POST"])
 def subscriber_migrate(sid):
     sub = _sub(sid)

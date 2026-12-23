@@ -2870,6 +2870,39 @@ def t_s6_refusals():
     f.done()
 
 
+@test("SUB.profile_transfer", "Subscriber page: one customer can be transferred to another reseller from the profile page by someone with Transfer Subscribers; not without it, not another seller's customer, not to a wrong target; open tickets follow; money is untouched", kind="control", order=129)
+def t_profile_transfer():
+    f = Failures()
+    a_id, a_name = mk_reseller(5000)
+    b_id, b_name = mk_reseller(5000)
+    sid = cust("tr", created_by=a_name, balance=70)
+    tk = run("INSERT INTO tickets (subscriber_id, seller, subject, status) VALUES (%s, %s, 'x', 'open')", (sid, a_name))
+    owner = lambda: one("SELECT created_by o, balance b FROM subscribers WHERE id=%s", (sid,))
+    url = "/subscribers/%d/transfer" % sid
+    adm = client(admin_id())
+    page = adm.get("/subscribers/%d" % sid).get_data(as_text=True)
+    f.expect('id="transfer-dlg"' in page and 'data-open="transfer-dlg"' in page and b_name in page, "the Administrator's customer page has no Transfer button and list")
+    # a reseller without the permission: no button, 403, nothing moves
+    rp = client(a_id).get("/subscribers/%d" % sid).get_data(as_text=True)
+    f.expect('data-open="transfer-dlg"' not in rp, "a reseller without Transfer Subscribers sees the button")
+    r = client(a_id).post(url, data={"_csrf": "ci", "to_user": b_name})
+    f.expect(r.status_code == 403 and owner()["o"] == a_name, "a reseller without the permission moved a customer (HTTP %s)" % r.status_code)
+    # another seller's customer
+    r = client(b_id).post(url, data={"_csrf": "ci", "to_user": b_name})
+    f.expect(r.status_code == 403 and owner()["o"] == a_name, "a seller took another seller's customer (HTTP %s)" % r.status_code)
+    # a target that does not exist
+    adm.post(url, data={"_csrf": "ci", "to_user": "nobody-such"})
+    f.expect(owner()["o"] == a_name, "moved to a target that does not exist")
+    pays = one("SELECT COUNT(*) n FROM payments")["n"]
+    r = adm.post(url, data={"_csrf": "ci", "to_user": b_name})
+    o = owner()
+    f.expect(r.status_code == 302 and o["o"] == b_name and float(o["b"]) == 70, "the Administrator's transfer did not work (HTTP %s, owner %s, balance %s)" % (r.status_code, o["o"], o["b"]))
+    f.expect(one("SELECT seller s FROM tickets WHERE id=%s", (tk,))["s"] == b_name, "the open ticket did not follow the customer")
+    f.expect(one("SELECT COUNT(*) n FROM payments")["n"] == pays, "a transfer wrote a payment")
+    f.expect(one("SELECT COUNT(*) n FROM audit_log WHERE action='subscribers_transferred' AND target=%s", (b_name,))["n"] >= 1, "no audit line")
+    f.done()
+
+
 @test("U10.ordinary_correction", "U-10: an old payment that cannot be voided exactly gets one ordinary correction by the Administrator (reason and amount cap; record only, or the amount goes to the customer's balance); nothing else moves; a payment that can be voided is refused; one correction per payment", kind="control", order=128)
 def t_u10():
     f = Failures()

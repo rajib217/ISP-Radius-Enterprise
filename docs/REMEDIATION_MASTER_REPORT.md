@@ -323,6 +323,11 @@ Replaces the earlier plan and its decision and BLOCKED tables (they were owner-d
 * **Not checked:** how it LOOKS. By the owner's standing instruction (no localhost or browser checks) it was not opened in a browser; the first look is on the live panel. A technician sees no balance, due or price (as before).
 * Production not accessed; not pushed or deployed.
 
+### Release R32: Transfer button on the subscriber page; void boxes removed from the bKash SMS list (UI, uncommitted)
+
+* **Transfer:** the profile page's Account group has a **Transfer** button (only for someone with Transfer Subscribers, `usr.transfer`) that moves this one customer to another reseller or the office (`POST /subscribers/<id>/transfer`, the same rules as the list's bulk "Transfer to...": only the signed-in person's own customers, only to people they may give customers to, the new owner's customer limit, open tickets follow, audit line; the customer row is locked first). Balance, payments and ledger are not changed. Test `SUB.profile_transfer`.
+* **bKash SMS Payments list:** the per-row "Why? / repaid outside / Void" controls (added in S6 part 4) were removed at the owner's request. The void route stays; an SMS renewal can still be voided from the Payments list, but an SMS booking that only went into the customer's balance has no button anywhere now.
+
 ## 6. Findings register: current status
 
 Statuses use the audit's words. A finding not listed in a release stays as it was in the audit: OPEN or UNVERIFIED. *Corrected 2026-12-23:* E13 and the phase rows S4, S5 and S6 above had not been brought up to date after their releases; they now say what the releases say. Original severities are in

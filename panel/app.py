@@ -1205,7 +1205,9 @@ def subscriber_view(sid):
     extra = mod_subview.context(sub, sessions)
     if sessions and sessions[0]["acctstarttime"]:
         extra["uptime"] = max(int((datetime.now() - sessions[0]["acctstarttime"]).total_seconds()), 0)
-    return render_template("subscriber_view.html", sub=sub, x=extra, t=mod_subview.tabs(sub, sessions),
+    import mod_extras
+    transfer_to = [t_ for t_ in mod_extras.transfer_targets() if t_["username"] != sub["created_by"]]
+    return render_template("subscriber_view.html", sub=sub, x=extra, t=mod_subview.tabs(sub, sessions), transfer_to=transfer_to,
                            month_gb=(n(month["up"]) + n(month["down"])) / mod_subview.GB,
                            password=pw["value"] if pw else "",
                            sessions=sessions, history=history, month=month, usage=usage, auth=auth,
