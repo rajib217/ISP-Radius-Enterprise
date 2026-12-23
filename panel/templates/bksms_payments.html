@@ -58,14 +58,6 @@
           <span class="badge {{ badge.get(r.status, 'mute') }}">{{ state_names.get(r.status, r.status) }}</span>
           {% if r.message %}<div class="muted" style="font-size:12px">{{ r.message }}</div>{% endif %}
           {% if r.done_by and r.status in ('renewed', 'balance', 'ignored') %}<div class="muted" style="font-size:12px">by {{ r.done_by }}</div>{% endif %}
-          {% if me.role == 'admin' and r.status in ('renewed', 'balance') %}
-          <form method="post" action="{{ url_for('bksms_void', pid=r.id) }}" class="row-gap" style="margin-top:6px" data-confirm="Undo the booking of TrxID {{ r.trx_id }}? The SMS goes back under Needs a match.">
-            {{ csrf_input() }}<input type="hidden" name="next" value="{{ request.full_path }}">
-            <input name="reason" placeholder="Why? (a few words)" required minlength="3" maxlength="255" style="max-width:170px" aria-label="Reason to void TrxID {{ r.trx_id }}">
-            <label class="muted" style="font-size:12px"><input type="checkbox" name="refund_outside" value="1"> repaid outside</label>
-            <button class="btn sm" type="submit">Void</button>
-          </form>
-          {% endif %}
           {% if can_book and r.status == 'unmatched' %}
           <form method="post" action="{{ url_for('bksms_apply', pid=r.id) }}" class="row-gap" style="margin-top:6px">
             {{ csrf_input() }}<input type="hidden" name="next" value="{{ request.full_path }}">
