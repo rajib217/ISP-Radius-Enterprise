@@ -1,4 +1,5 @@
 """Data for the tabs of the home page (only the tab that is open is calculated)."""
+import tracelog
 import threading
 import time
 from datetime import date, timedelta
@@ -233,7 +234,8 @@ def traffic_series(rng):
         rows = q("SELECT FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(ts) / %s) * %s) AS b, AVG(down_bps) AS down, AVG(up_bps) AS up "
                  "FROM traffic_snapshots WHERE ts >= NOW() - INTERVAL " + back + " GROUP BY b ORDER BY b",
                  (bucket, bucket))
-    except Exception:          # table not created yet: install.sh has not been re-run after the upgrade
+    except Exception as _exc:          # table not created yet: install.sh has not been re-run after the upgrade
+        tracelog.swallowed("dash.traffic_series", _exc)
         rows = []
     return {"unit": "bps", "labels": [r["b"].strftime(fmt) for r in rows],
             "stamps": [r["b"].strftime("%d %b %Y, %H:%M") for r in rows],
@@ -246,7 +248,8 @@ def throughput_now():
     try:
         r = q("SELECT ts, down_bps, up_bps, sessions FROM traffic_snapshots WHERE ts >= NOW() - INTERVAL 15 MINUTE "
               "ORDER BY ts DESC LIMIT 1", one=True)
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("dash.throughput_now", _exc)
         return None
     return r
 

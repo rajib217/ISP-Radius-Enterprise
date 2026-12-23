@@ -1,4 +1,5 @@
 """Settings pages for email, the SMS gateway and automatic messages (General settings stay in app.py)."""
+import tracelog
 import json
 import os
 import re
@@ -710,7 +711,8 @@ def settings_gateway(slug):
                   "UNION ALL SELECT 'topup', t.id, a.username, t.amount + t.fee, t.payment_id, t.message, t.created_at, t.status, (t.gateway_response IS NOT NULL) AS has_answer "
                   "FROM topups t LEFT JOIN panel_admins a ON a.id = t.user_id WHERE t.status IN ('pending', 'pending_reconciliation') "
                   "ORDER BY (status = 'pending_reconciliation') DESC, created_at DESC LIMIT 30")
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("mod_settings.settings_gateway", _exc)
         get_db().rollback()
     for r in logs:
         try:

@@ -1,4 +1,5 @@
 """Packages: list, the full Add / Edit Package page, and saving every setting."""
+import tracelog
 import re
 
 from flask import abort, flash, g, redirect, render_template, request, url_for
@@ -330,6 +331,7 @@ def resync_customers(plan, kick=False):
             try:
                 cur.execute("INSERT INTO coa_queue (username, reason, created_by) VALUES (%s, 'package changed', %s)",
                             (u, (g.me["username"] if getattr(g, "me", None) else "")[:64]))
-            except Exception:          # the queue table appears after update.sh; the rows above are still rewritten
+            except Exception as _exc:          # the queue table appears after update.sh; the rows above are still rewritten
+                tracelog.swallowed("mod_plans.resync_customers", _exc)
                 break
     return len(subs), len(online)

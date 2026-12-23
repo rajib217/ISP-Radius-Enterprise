@@ -9,6 +9,7 @@ Money rules:
   * confirm() never guesses. When execute times out or is refused, it asks bKash for the payment's status.
     When bKash cannot be reached at all, the row stays 'pending' and sweep() asks again later.
   * Every request and answer is written to gateway_logs, with secrets and tokens removed."""
+import tracelog
 import json
 import time
 import urllib.error
@@ -586,7 +587,8 @@ def sweep(limit=20):
     try:                       # keep 400 days of gateway history (disputes can come months later)
         core.x("DELETE FROM gateway_logs WHERE created_at < NOW() - INTERVAL 400 DAY LIMIT 5000")
         core.commit()
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("bkash.sweep", _exc)
         core.get_db().rollback()
     changed = hold_stale()
     if not configured():

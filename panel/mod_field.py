@@ -10,6 +10,7 @@ job list (tickets assigned to them, finished with a note and a photo).
   /jobs/<tid>/start, /done      "work started" / "done" (note + optional photo) on a ticket
   /tickets/photo/<name>         a job photo
 Sellers see only their own downline's customers everywhere here (core.scope_sql / the sid check in app.gate)."""
+import tracelog
 import os
 import re
 import secrets
@@ -398,7 +399,8 @@ def stock_items():
     """Stock a technician may record as used (name, unit, how many left); they never see the Inventory pages."""
     try:
         return q("SELECT id, name, unit, qty FROM inventory_items WHERE qty > 0 ORDER BY category, name LIMIT 300")
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("mod_field.stock_items", _exc)
         return []
 
 
@@ -636,7 +638,8 @@ def work_rows(ids, since=None, until=None):
                  "w.due_at, w.arrived_at, w.rating, w.rating_note, 1 AS deleted FROM staff_work_log w "
                  "WHERE w.kind = 'job' AND w.admin_id IN (" + mark + ") AND NOT EXISTS (SELECT 1 FROM tickets t WHERE t.id = w.ticket_id)",
                  list(ids))
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("mod_field.work_rows", _exc)
         gone = []
     rows = [r for r in list(live) + list(gone)
             if (not since or (r["closed_at"] or r["created_at"]) >= since) and (not until or (r["closed_at"] or r["created_at"]) < until)]

@@ -9,6 +9,7 @@ a service worker (fast static files, an offline page) and the launch splash scre
                                  form tokens); only /static and the icons are, and /offline is shown with no network.
   /offline                       "You are offline" page
 """
+import tracelog
 import hashlib
 import json
 import math
@@ -69,7 +70,8 @@ def _logo_icon(path, size, maskable):
     try:
         from PIL import Image, ImageDraw
         logo = Image.open(path).convert("RGBA")
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("mod_pwa._logo_icon", _exc)
         return None
     tile = Image.new("RGBA", (size, size), (255, 255, 255, 255))
     if not maskable:                           # rounded square with transparent corners

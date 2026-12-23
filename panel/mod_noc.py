@@ -3,6 +3,7 @@
 The page polls /api/noc every 3 seconds and only asks for rows newer than the ones it already shows, so each
 poll is a couple of indexed queries. Router figures come from the isp-panel-noc service (noc.py, every 30 s).
 """
+import tracelog
 import re
 from datetime import datetime, timedelta
 
@@ -32,7 +33,8 @@ def _health():
         rows = q("SELECT n.id, n.shortname, n.nasname, n.snmp_community, h.checked_at, h.reachable, h.rtt_ms, h.snmp_ok, "
                  "h.cpu_pct, h.ram_pct, h.uptime_s, h.board, h.pppoe, h.error, h.fails, h.rebooted_at, h.reboot_closed FROM nas n "
                  "LEFT JOIN nas_health h ON h.nas_id = n.id ORDER BY n.shortname LIMIT 300")
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("mod_noc._health", _exc)
         return []
     out = []
     for r in rows:

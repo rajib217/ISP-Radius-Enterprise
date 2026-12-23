@@ -7,6 +7,7 @@ balance and the seller's own package price is then taken from it, exactly as if 
 (the seller keeps the difference as balance). See bkash.settle_portal.
 
 The portal has its own session key ("cid"); it never gives access to anything in the admin panel."""
+import tracelog
 import secrets
 from datetime import date, timedelta
 
@@ -316,7 +317,8 @@ def portal():
     try:
         onu = q("SELECT rx_dbm, status, last_seen FROM onus WHERE username = %s ORDER BY last_seen DESC LIMIT 1",
                 (user,), one=True)
-    except Exception:                  # the OLT tables are optional
+    except Exception as _exc:                  # the OLT tables are optional
+        tracelog.swallowed("mod_portal.portal", _exc)
         onu = None
     plan = mod_subs._plan(sub["plan_id"]) if sub.get("plan_id") else None
     ends = mod_subs.end_moment(sub, plan)
@@ -507,7 +509,8 @@ def portal_receipt(tid, key):
         if due:                                      # at most one bKash check per 15 seconds per payment
             try:
                 bkash.check("portal", row)
-            except Exception:
+            except Exception as _exc:
+                tracelog.swallowed("mod_portal.portal_receipt", _exc)
                 core.get_db().rollback()
             row = q("SELECT * FROM portal_payments WHERE id = %s", (tid,), one=True)
     sub = q("SELECT s.id, s.username, s.full_name, s.expiry_date, s.created_by, p.label AS plan_label, p.name AS plan_name "

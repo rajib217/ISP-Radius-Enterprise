@@ -136,6 +136,16 @@ def encrypt_value(value):
     return _ENC_PREFIX + f.encrypt(str(value).encode()).decode()
 
 
+def secrets_unprotected():
+    """N-14: "" when secret settings are stored encrypted; otherwise why they are not (they stay readable text in the database and in every backup).
+    Without a key, or without python3-cryptography, encrypt_value() returns the value unchanged."""
+    if _get_fernet() is not None:
+        return ""
+    if not os.environ.get("PANEL_SETTINGS_KEY", "").strip():
+        return "PANEL_SETTINGS_KEY is not set in panel.env"
+    return "python3-cryptography is not installed, or PANEL_SETTINGS_KEY is not a valid key"
+
+
 _warned = False
 
 

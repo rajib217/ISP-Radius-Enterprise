@@ -7,6 +7,7 @@
   * closes sessions that stopped sending updates (power cut, cable pulled)
   * once a day: trims login logs, archives old accounting rows, trims history
 """
+import tracelog
 import json
 import os
 import shutil
@@ -596,7 +597,8 @@ def run_start(conn, cur):
         cur.execute("DELETE FROM maintenance_runs WHERE started_at < NOW() - INTERVAL 14 DAY")
         conn.commit()
         return rid
-    except Exception:          # the table appears after update.sh has applied the schema
+    except Exception as _exc:          # the table appears after update.sh has applied the schema
+        tracelog.swallowed("maintenance.run_start", _exc)
         conn.rollback()
         return None
 
@@ -658,7 +660,8 @@ def main():
     try:                       # request keys: a form is valid 12 hours, so rows older than 30 days can never be replayed
         cur.execute("DELETE FROM op_requests WHERE created_at < NOW() - INTERVAL 30 DAY LIMIT 5000")
         conn.commit()
-    except Exception:          # the table does not exist until update.sh has applied the schema
+    except Exception as _exc:          # the table does not exist until update.sh has applied the schema
+        tracelog.swallowed("maintenance.main", _exc)
         conn.rollback()
 
     try:                       # U-03: an SMS left 'working' by a stopped service becomes visible
@@ -767,7 +770,8 @@ def main():
     try:
         cur.execute("UPDATE radpostauth SET pass = '' WHERE pass <> '' AND authdate < NOW() - INTERVAL 3 DAY")
         conn.commit()
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("maintenance.main", _exc)
         conn.rollback()
 
     cur.execute("SELECT svalue FROM settings WHERE skey = 'last_daily'")

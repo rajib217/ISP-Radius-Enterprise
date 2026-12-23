@@ -1,4 +1,5 @@
 """Subscriber profile page: extra data for the tabs, balance, migration, service switches, photo, password."""
+import tracelog
 import os
 import re
 from datetime import date, timedelta
@@ -88,7 +89,8 @@ def context(sub, sessions):
         import mod_subs
         try:
             out["cust_price"] = mod_subs.customer_price(sub, plan)
-        except Exception:
+        except Exception as _exc:
+            tracelog.swallowed("mod_subview.context", _exc)
             out["cust_price"] = None
     out["isp_name"] = core.cfg()["isp_name"]
     out["interim_min"] = round(int(core.cfg()["interim_interval"] or 0) / 60, 2)
@@ -103,7 +105,8 @@ def tabs(sub, sessions):
     try:
         t["notifs"] = q("SELECT kind, title, body, created_by, created_at, read_at FROM sub_notifications "
                         "WHERE subscriber_id = %s ORDER BY id DESC LIMIT 50", (sid,))
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("mod_subview.tabs", _exc)
         t["notifs"] = []
     t["messages"] = q("SELECT channel, to_addr, subject, body, status, error, created_at, sent_at FROM outbox "
                       "WHERE subscriber_id = %s ORDER BY id DESC LIMIT 50", (sid,))
@@ -113,7 +116,8 @@ def tabs(sub, sessions):
     try:
         t["online_pay"] = q("SELECT id, amount, fee, days, status, payment_id, trx_id, message, created_at FROM portal_payments "
                             "WHERE subscriber_id = %s ORDER BY id DESC LIMIT 100", (sid,))
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("mod_subview.tabs", _exc)
         t["online_pay"] = []
     attrs = []
     for table in ("radcheck", "radreply"):
@@ -546,7 +550,8 @@ def rate_response(username):
                 down += int(t["down_bps"] or 0)
                 up += int(t["up_bps"] or 0)
                 known = True
-        except Exception:       # traffic_last appears after install.sh / update.sh has run
+        except Exception as _exc:       # traffic_last appears after install.sh / update.sh has run
+            tracelog.swallowed("mod_subview.rate_response", _exc)
             known = False
     newest = max((r["upd"] for r in sessions if r["upd"]), default=None)
     resp = jsonify(online=bool(sessions), known=known, down=down, up=up,

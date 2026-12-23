@@ -1,4 +1,5 @@
 """ISP RADIUS Panel - web admin for FreeRADIUS + MariaDB (PPPoE subscribers)."""
+import tracelog
 import csv
 import io
 import json
@@ -275,14 +276,16 @@ def _portal_unread():
     try:
         return q("SELECT COUNT(*) AS c FROM sub_notifications WHERE subscriber_id = %s AND read_at IS NULL",
                  (session["cid"],), one=True)["c"]
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("app._portal_unread", _exc)
         return 0
 
 
 def _pwa_name():
     try:
         return cfg().get("isp_name") or "ISP Panel"
-    except Exception:            # no database yet (first start): the page still renders
+    except Exception as _exc:            # no database yet (first start): the page still renders
+        tracelog.swallowed("app._pwa_name", _exc)
         return "ISP Panel"
 
 
@@ -290,7 +293,8 @@ def _pwa_icon_key():
     try:
         import mod_pwa
         return mod_pwa.icon_key()
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("app._pwa_icon_key", _exc)
         return "mark"
 
 
@@ -306,6 +310,7 @@ def inject():
         "full_width": nav.full_width() if getattr(g, "me", None) else False,
         "me": getattr(g, "me", None),
         "switched_from": session.get("real_uid"),
+        "secrets_warning": db.secrets_unprotected() if getattr(g, "me", None) and g.me["role"] == "admin" else "",
         "isp_name": cfg()["isp_name"] if "uid" in session else "ISP Panel",
         "brand": mod_settings.brand_urls(),
         "gateways": mod_settings.GATEWAYS,
@@ -634,7 +639,8 @@ def maint_health():
                  one=True)
         day = q("SELECT COUNT(*) AS n, SUM(failed IS NOT NULL OR fatal <> '' OR finished_at IS NULL) AS bad "
                 "FROM maintenance_runs WHERE started_at >= NOW() - INTERVAL 1 DAY", one=True)
-    except Exception:          # the table appears after update.sh has applied the schema
+    except Exception as _exc:          # the table appears after update.sh has applied the schema
+        tracelog.swallowed("app.maint_health", _exc)
         return {"state": "never", "steps": [], "n": 0, "bad": 0}
     if not last:
         return {"state": "never", "steps": [], "n": 0, "bad": 0}
@@ -1614,7 +1620,8 @@ def subscribers_bulk():
                     cur.executemany("INSERT INTO coa_queue (username, reason, created_by) VALUES (%s, %s, %s)",
                                     [(n, "bulk " + action, g.me["username"]) for n in dict.fromkeys(retry)])
                 commit()
-            except Exception:      # table missing until install.sh is re-run
+            except Exception as _exc:      # table missing until install.sh is re-run
+                tracelog.swallowed("app.subscribers_bulk", _exc)
                 get_db().rollback()
         msg += " %d live session(s) disconnected%s." % (done, ", %d queued to retry" % len(set(retry)) if retry else "")
     mod_bulkjobs.record(action, len(subs), len(subs), 0, kicked=done, kick_failed=retry)

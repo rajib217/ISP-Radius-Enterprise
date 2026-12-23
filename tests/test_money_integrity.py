@@ -4199,6 +4199,168 @@ def t_e12():
     f.done()
 
 
+# ----------------------------------------------------------------------------------------------- U-06: what update.sh's own backup leaves out
+@test("U06.update_backup_tables", "U-06: the tables the update backup leaves out hold no money, no evidence and no claim; the panel's own backup leaves out none", kind="control")
+def t_u06():
+    import re
+    f = Failures()
+    text = open(os.path.join(ROOT, "update.sh"), encoding="utf-8").read()
+    m = re.search(r'^HISTORY_TABLES="([^"]+)"', text, re.M)
+    left_out = set(m.group(1).split()) if m else set()
+    f.expect(bool(left_out), "HISTORY_TABLES was not found in update.sh")
+    # every table that has an amount or a balance column is money: none of them may be left out
+    money = {r["t"] for r in allq("SELECT DISTINCT table_name t FROM information_schema.columns WHERE table_schema = DATABASE() "
+                                   "AND (column_name IN ('amount', 'balance', 'balance_after', 'price', 'fee', 'credit', 'debit') OR column_name LIKE 'amount\\_%%')")}
+    evidence = {"payments", "payment_credits", "collections", "topups", "portal_payments", "sms_payments", "user_ledger", "sub_ledger", "sub_charges",
+                "trx_claims", "pos_claims", "op_requests", "payment_voids", "void_lines", "audit_log", "subscribers", "panel_admins", "settings", "expenses"}
+    f.expect(len(money) > 8, "the money-table query found only %d tables: the test would prove nothing" % len(money))
+    f.expect(not (left_out & money), "the update backup leaves out table(s) with money columns: %s" % sorted(left_out & money))
+    f.expect(not (left_out & evidence), "the update backup leaves out evidence table(s): %s" % sorted(left_out & evidence))
+    f.expect(left_out <= {"radacct_archive", "radpostauth", "traffic_snapshots", "traffic_last", "gateway_logs", "stats_snapshots"},
+             "a new table was added to HISTORY_TABLES without a review: %s" % sorted(left_out - {"radacct_archive", "radpostauth", "traffic_snapshots", "traffic_last", "gateway_logs", "stats_snapshots"}))
+    # their structure is still dumped (the NODATA part), so a restore of this backup has the tables
+    f.expect("--no-data --skip-add-drop-table" in text, "the update backup no longer dumps the structure of the left-out tables")
+    # the panel's own (nightly / manual) backup is complete
+    f.expect("--ignore-table" not in open(os.path.join(ROOT, "panel", "backuplib.py"), encoding="utf-8").read(), "the panel's own backup leaves a table out")
+    f.done()
+
+
+# ----------------------------------------------------------------------------------------------- N-14: secrets stored as readable text
+@test("N14.secrets_warning", "N-14: an administrator is told on the Settings pages and the dashboard when secret settings are not encrypted (no key or no cryptography)", kind="control")
+def t_n14():
+    db = X["db"]
+    f = Failures()
+    try:
+        from cryptography.fernet import Fernet
+    except ImportError:
+        raise NotRun("python3-cryptography is not installed here")
+    saved = (db._fernet, db._fernet_tried, os.environ.get("PANEL_SETTINGS_KEY"))
+    try:
+        db._fernet, db._fernet_tried = None, True              # as on a server with no key or no cryptography
+        os.environ["PANEL_SETTINGS_KEY"] = ""
+        why = db.secrets_unprotected()
+        f.expect("PANEL_SETTINGS_KEY is not set" in why, "no key: the reason is %r" % why)
+        os.environ["PANEL_SETTINGS_KEY"] = "not-a-valid-key"
+        f.expect("python3-cryptography" in db.secrets_unprotected(), "an invalid key is not named")
+        page = client(admin_id()).get("/settings/bkash-sms").get_data(as_text=True)
+        f.expect("Secrets not encrypted" in page, "the Settings page shows no warning to the administrator")
+        dash = client(admin_id()).get("/").get_data(as_text=True)
+        f.expect("NOT encrypted" in dash, "the dashboard shows no warning to the administrator")
+        reseller = client(X["reseller"]).get("/").get_data(as_text=True)
+        f.expect("NOT encrypted" not in reseller and "Secrets not encrypted" not in reseller, "a reseller sees the warning")
+        # with a working key: nothing to say
+        key = Fernet.generate_key().decode()
+        db._fernet, db._fernet_tried = Fernet(key.encode()), True
+        os.environ["PANEL_SETTINGS_KEY"] = key
+        f.expect(db.secrets_unprotected() == "", "a working key still gives a warning")
+        page = client(admin_id()).get("/settings/bkash-sms").get_data(as_text=True)
+        f.expect("Secrets not encrypted" not in page, "the warning stays although secrets are encrypted")
+    finally:
+        db._fernet, db._fernet_tried = saved[0], saved[1]
+        if saved[2] is None:
+            os.environ.pop("PANEL_SETTINGS_KEY", None)
+        else:
+            os.environ["PANEL_SETTINGS_KEY"] = saved[2]
+    f.done()
+
+
+# ----------------------------------------------------------------------------------------------- E24 / plan test H23: old work does not run again
+@test("E24.old_work_not_run", "E24 / H23: a waiting SMS, a waiting email and a queued disconnect that came back with a backup are never sent by the real sender and the real disconnect round; new ones still are", kind="control", order=125)
+def t_e24():
+    import sender, sendlib, noc
+    f = Failures()
+    ip = "10.24.24.24"
+    run("DELETE FROM outbox WHERE to_addr LIKE 'e24-%%'")
+    run("INSERT INTO nas (nasname, shortname, type, secret, description, group_id, coa_enabled) VALUES (%s, 'e24-nas', 'other', 'e24-secret', '', 0, 1)", (ip,))
+    run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, framedipaddress, acctstarttime, acctupdatetime) "
+        "VALUES ('e24-sess', 'e24-sess-u', 'e24-live', %s, '10.0.24.1', NOW() - INTERVAL 1 HOUR, NOW())", (ip,))
+    run("INSERT INTO outbox (channel, to_addr, subject, body, status) VALUES ('sms', 'e24-old-sms', '', 'old sms', 'pending'), ('email', 'e24-old@example.com', 'old', 'old mail', 'pending')")
+    run("INSERT INTO coa_queue (username, reason) VALUES ('e24-live', 'old renewal')")
+    name = _raw_dump_gz("manual")                                       # all three are waiting in this backup
+    _job_restore(name)
+    sms_sent, mail_sent, kicked = [], [], []
+    keep = (sendlib.send_sms, sendlib.Mailer, noc._disconnect)
+    conn = X["db"].connect()
+    try:
+        sendlib.send_sms = lambda s, to, body: sms_sent.append(to)
+
+        class FakeMailer:
+            def __init__(self, s): pass
+            def send(self, to, subject, body): mail_sent.append(to)
+            def close(self): pass
+        sendlib.Mailer = FakeMailer
+        noc._disconnect = lambda row, secret, port: (kicked.append(row["username"]) or (True, "ok"))
+        cur = conn.cursor()
+        cfg_ = {"sms_url": "http://sms.invalid/send", "sms_via": "", "sms_rate": 6000, "smtp_host": "smtp.invalid", "email_rate": 6000, "modules_off": "",
+                "coa_port": "3799", "auto_kick_expired": "0", "coa_log": "0"}
+        noc._failed_kicks.clear()
+        noc._failed_loaded = False
+        sender.work(conn, cur, cfg_)
+        noc.coa_round(conn, cur, cfg_, set())
+        f.expect("e24-old-sms" not in sms_sent, "the sender sent an SMS that was only waiting in the backup")
+        f.expect("e24-old@example.com" not in mail_sent, "the sender sent an email that was only waiting in the backup")
+        f.expect("e24-live" not in kicked, "a disconnect that was only waiting in the backup was sent")
+        # the sender and the disconnect round still work for NEW work
+        run("INSERT INTO outbox (channel, to_addr, subject, body, status) VALUES ('sms', 'e24-new-sms', '', 'new sms', 'pending')")
+        run("INSERT INTO coa_queue (username, reason) VALUES ('e24-live', 'new renewal')")
+        sender.work(conn, cur, cfg_)
+        noc.coa_round(conn, cur, cfg_, set())
+        f.expect("e24-new-sms" in sms_sent, "the sender no longer sends a new SMS (the test proves nothing)")
+        f.expect("e24-live" in kicked, "the disconnect round no longer sends a new disconnect (the test proves nothing)")
+    finally:
+        sendlib.send_sms, sendlib.Mailer, noc._disconnect = keep
+        conn.close()
+        run("DELETE FROM outbox WHERE to_addr LIKE 'e24-%%'")
+        run("DELETE FROM coa_queue WHERE username = 'e24-live'")
+        run("DELETE FROM radacct WHERE acctsessionid = 'e24-sess'")
+        run("DELETE FROM nas WHERE nasname = %s", (ip,))
+    f.done()
+
+
+@test("N13.no_silent_except", "N-13: no `except Exception` in the panel swallows a failure without a trace, a re-raise or a message, except the reviewed clean-ups", kind="control")
+def t_n13_lint():
+    import ast
+    import glob
+    LOUD = {"swallowed", "log", "print", "exception", "warning", "error", "audit", "flash", "info", "debug", "log_coa", "abort", "jsonify", "critical", "print_exc"}
+    # reviewed: closing a connection, releasing a lock, printing itself failing, reading a setting that may be absent, the health answer
+    ALLOW = {("app.py", "healthz"), ("core.py", "close_db"), ("core.py", "attempt_locks"), ("db.py", "_get_fernet"), ("db.py", "_try_decrypt"),
+             ("noc.py", "one_round"), ("noc.py", "traffic_loop"), ("sendlib.py", "close"), ("nav.py", "bottom_nav"), ("tracelog.py", "swallowed"), ("sender.py", "main")}
+    f = Failures()
+    seen = 0
+    for path in sorted(glob.glob(os.path.join(ROOT, "panel", "*.py"))):
+        tree = ast.parse(open(path, encoding="utf-8").read())
+        parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+        for h in ast.walk(tree):
+            if not isinstance(h, ast.ExceptHandler):
+                continue
+            names = [] if h.type is None else ([h.type] if not isinstance(h.type, ast.Tuple) else list(h.type.elts))
+            if h.type is not None and not any(isinstance(n, ast.Name) and n.id in ("Exception", "BaseException") for n in names):
+                continue
+            seen += 1
+            loud = False
+            for n in ast.walk(ast.Module(body=h.body, type_ignores=[])):
+                if isinstance(n, ast.Raise):
+                    loud = True
+                if isinstance(n, ast.Call):
+                    fn = n.func
+                    if (fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")) in LOUD:
+                        loud = True
+                if h.name and isinstance(n, ast.Name) and n.id == h.name:
+                    loud = True
+            if loud:
+                continue
+            q_, func = h, "<module>"
+            while q_ in parents:
+                q_ = parents[q_]
+                if isinstance(q_, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    func = q_.name
+                    break
+            if (os.path.basename(path), func) not in ALLOW:
+                f.expect(False, "%s:%d (%s) swallows a failure without a trace: add tracelog.swallowed(...) or review it into ALLOW" % (os.path.basename(path), h.lineno, func))
+    f.expect(seen > 60, "the scan saw only %d except blocks: the test proves nothing" % seen)
+    f.done()
+
+
 def setup():
     guard_env()
     import test_pages as T                       # noqa: E402 - sets up path, environment and the Windows shims

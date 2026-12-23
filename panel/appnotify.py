@@ -6,6 +6,7 @@ one per "expires in 3 days" for a given expiry date, and so on).
 
   kinds: payment, balance, expiring, expired, custom, ticket (a complaint: received, technician, reply, solved)
   read_at NULL = unread (the bell's red number and the app icon badge)"""
+import tracelog
 
 KINDS = ("payment", "balance", "expiring", "expired", "custom", "ticket")
 KEEP_DAYS = 120
@@ -32,7 +33,8 @@ def unread(cur, sid):
     try:
         cur.execute("SELECT COUNT(*) AS c FROM sub_notifications WHERE subscriber_id = %s AND read_at IS NULL", (sid,))
         return int(cur.fetchone()["c"])
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("appnotify.unread", _exc)
         return 0
 
 

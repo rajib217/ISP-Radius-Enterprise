@@ -14,6 +14,7 @@ A backup is one .tar file holding everything needed to bring the panel back:
 Older backups are a bare .sql.gz (database only); they still restore. Not included on purpose: /etc/isp-panel/panel.env
 (PANEL_SETTINGS_KEY reads the encrypted secret settings; keep a copy of it apart from the backups).
 """
+import tracelog
 import glob
 import gzip
 import hashlib
@@ -332,7 +333,8 @@ def drain_requests(conn, timeout=600):
         try:
             cur.execute("SELECT COUNT(*) AS c FROM information_schema.INNODB_TRX WHERE trx_mysql_thread_id <> CONNECTION_ID()")
             open_n = int(cur.fetchone()["c"])
-        except Exception:                         # no PROCESS right: look at our own busy connections instead
+        except Exception as _exc:                         # no PROCESS right: look at our own busy connections instead
+            tracelog.swallowed("backuplib.drain_requests", _exc)
             cur.execute("SHOW FULL PROCESSLIST")
             me = conn.thread_id()
             open_n = sum(1 for r in cur.fetchall() if r.get("Id") != me and r.get("Command") not in ("Sleep", "Daemon", "Binlog Dump"))
@@ -368,7 +370,8 @@ def apply_counters(conn, floors):
             if row is not None and floor > now:
                 cur.execute("ALTER TABLE `%s` AUTO_INCREMENT = %d" % (table, floor))
                 moved += 1
-        except Exception:                          # a table the restored data no longer has: nothing to move
+        except Exception as _exc:                          # a table the restored data no longer has: nothing to move
+            tracelog.swallowed("backuplib.apply_counters", _exc)
             conn.rollback()
     conn.commit()
     return moved
@@ -623,7 +626,8 @@ def after_restore():
                 dropped = cur.rowcount
                 if held or dropped:
                     notes.append("%d waiting message(s) were held back and %d queued disconnect(s) were dropped (they came with the backup)." % (held, dropped))
-            except Exception:
+            except Exception as _exc:
+                tracelog.swallowed("backuplib.after_restore", _exc)
                 conn.rollback()
             # E12: a registry table that the backup did not have (an older backup) is KEPT by the restore, with the claims of bookings the restore
             # removed. Such a claim would refuse the same real payment when it is entered again. Only claims whose booking row is gone are
@@ -645,7 +649,8 @@ def after_restore():
                     notes.append("%d TrxID claim(s) and %d POS slip claim(s) belonged to bookings this restore removed and were released%s. "
                                  "If the money really came in, enter it again: it will be booked once."
                                  % (freed, pos_freed, (" (TrxID: " + ", ".join(shown[:8]) + (" and more" if len(shown) > 8 else "") + ")") if shown else ""))
-            except Exception:
+            except Exception as _exc:
+                tracelog.swallowed("backuplib.after_restore", _exc)
                 conn.rollback()
             # E25: an unfinished bKash payment comes back as 'pending'. A payment that was booked after the backup is lost by the restore;
             # the panel's check asks bKash about each pending one and books it ONCE (a TrxID can be booked only once: S5), so the
@@ -664,7 +669,8 @@ def after_restore():
                                  "restore; this puts it back. If you enter one by hand first, the check sees the TrxID is taken and does not "
                                  "book it again."
                                  % (pend, "; ".join(shown), " and more" if pend > len(shown) else ""))
-            except Exception:
+            except Exception as _exc:
+                tracelog.swallowed("backuplib.after_restore", _exc)
                 conn.rollback()
         conn.commit()
     finally:

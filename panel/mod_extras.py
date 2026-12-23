@@ -9,6 +9,7 @@
   Subscriber Limitation  (usr.sublimit)    the most customers a reseller may have (panel_admins.max_subs)
   PGW Transactions       (log.pgw)         the payment gateway (bKash) call log, Logs > Payment gateway
 """
+import tracelog
 import csv
 import hashlib
 import io
@@ -275,7 +276,8 @@ def pgw_log():
     try:
         rows = q("SELECT created_at, flow, ref_id, payment_id, step, http_status, ms, ok, error FROM gateway_logs" + cond +
                  " ORDER BY id DESC LIMIT %s", params + [5000 if request.args.get("csv") == "1" else 300])
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("mod_extras.pgw_log", _exc)
         rows = []
     if request.args.get("csv") == "1":
         if not core.can_fn("log.pgw_x"):

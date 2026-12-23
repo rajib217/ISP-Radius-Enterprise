@@ -4,6 +4,7 @@ This file never imports app.py, so every module can import it without import cyc
 Feature modules register pages with the @route decorator; app.py attaches them all
 at the end with core.attach(app).
 """
+import tracelog
 import os
 import re
 import subprocess
@@ -1111,6 +1112,8 @@ def attention():
         if bad:
             rows.append({"label": "Secret settings unreadable: check PANEL_SETTINGS_KEY in panel.env", "c": len(bad),
                          "endpoint": "settings", "args": {}})
+        if db.secrets_unprotected():                      # N-14: no key or no python3-cryptography: secrets are readable text
+            rows.append({"label": "Secret settings are NOT encrypted (%s)" % db.secrets_unprotected(), "c": 1, "endpoint": "settings", "args": {}})
     return rows
 
 
@@ -1184,7 +1187,8 @@ def custom_roles():
     if "custom_roles" not in g:
         try:
             g.custom_roles = q("SELECT role_key, name, created_by, created_at FROM custom_roles ORDER BY name")
-        except Exception:
+        except Exception as _exc:
+            tracelog.swallowed("core.custom_roles", _exc)
             g.custom_roles = []
     return g.custom_roles
 
@@ -1232,13 +1236,9 @@ def bw_text(plan):
 
 
 def swallowed(where, exc):
-    """N-13: a failure that must not stop the caller (a log write, a counter, a cleanup) still leaves one line in the service log
-    (journal): where it happened and what it was. Never raises; the text is cut so no long value is copied into the log."""
-    try:
-        import sys
-        print("swallowed in %s: %s: %s" % (where, type(exc).__name__, str(exc)[:160]), file=sys.stderr, flush=True)
-    except Exception:                       # even printing failed: nothing more can be done
-        pass
+    """N-13: see tracelog.swallowed (kept here for the callers that already use core.swallowed)."""
+    import tracelog
+    tracelog.swallowed(where, exc)
 
 
 from contextlib import contextmanager
