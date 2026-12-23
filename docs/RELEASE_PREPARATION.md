@@ -2,7 +2,7 @@
 
 DRAFT for the person who deploys. Nothing here has been done: no push, no merge, no pull request, no deploy, no server touched.
 A push to `main` deploys to production by itself (`deploy.yml`), so the order below must be followed by a person.
-The facts and limits of each change are in `docs/REMEDIATION_MASTER_REPORT.md` (releases R1 to R21); this file only says how to ship them.
+The facts and limits of each change are in `docs/REMEDIATION_MASTER_REPORT.md` (releases R1 to R26); the short list of steps for the deployer is `docs/RELEASE_CHECKLIST.md`; this file only says how to ship them.
 
 ## 1. Pull request text (draft; open it only when you decide to)
 
@@ -17,12 +17,13 @@ The facts and limits of each change are in `docs/REMEDIATION_MASTER_REPORT.md` (
 * S7: daily report-only reconciliation (Accounting > Reconcile), guarded constraints, append-only void tables, audit log kept 5 years.
 * S8: held payments for deleted customers and stale bKash rows, stuck SMS release, maintenance pause during an update.
 * E9: MariaDB `innodb_flush_log_at_trx_commit = 1` (installer, and `deploy/apply-durability.sh` for a server already installed).
-* E25: the restore notice about pending bKash payments tells the truth.
+* E25: the restore notice about pending bKash payments tells the truth, and a restore writes a `lost-bookings-<time>.txt` list of the money rows it removed.
+* E12: audit lines written after a backup are put back after a restore; N-13: every silent `except` is traced; N-14: warning when secrets are not encrypted.
 * N-03: bKash SMS header mode, per-SMS and daily limits (0 = none until set), SMS age check, wrong-token lock.
 
-**Size:** 24 commits ahead of `main`; about 78 files.
+**Size:** 29 commits ahead of `main`; 94 files.
 
-**Tests** (isolated MariaDB databases only): money suite 151 tests passed; `tests/test_pages.py` 455 ok; OLT / PON / SNMPv3 tests and the three
+**Tests** (isolated MariaDB databases only): money suite 164 tests passed (at R26); `tests/test_pages.py` 455 ok; OLT / PON / SNMPv3 tests and the three
 shell tests of S5, S7, S8 passed at their release; `tests/test_apply_durability.sh` passed. Not run on production data.
 
 ## 2. Before it goes anywhere near production (these need YOUR environment)
@@ -76,5 +77,5 @@ shell tests of S5, S7, S8 passed at their release; `tests/test_apply_durability.
 
 ## 6. What stays open after this release (see the master report, section 6)
 
-E12 (rest of the per-table restore rule), E19, E20, E23, E24, E26, E25 (lost-bookings list, not built), N-03 (statement comparison, needs a real statement sample), N-07 (customer password minimum stays 4, by decision),
-N-13 (the ~90 other `except Exception` blocks not reviewed), N-14, N-15 (the one-day drop is unchanged); unverified: B3d, U-06, U-08, U-09; U-10 open by decision. Production was never accessed, so nothing is reported as verified there.
+E12 (rest of the per-table restore rule), E19, E20, E23, E24, E26, N-03 (statement comparison, needs a real statement sample), N-07 (customer password minimum stays 4, by decision),
+N-13 (the fallback value of each traced block not reviewed), N-14 (version pins), N-15 (the one-day drop is unchanged); unverified: B3d, U-06, U-08, U-09; U-10 open by decision. Production was never accessed, so nothing is reported as verified there.
