@@ -36,7 +36,7 @@ CHECKS = [
      "AND NOT EXISTS (SELECT 1 FROM payment_voids v WHERE v.source_table = 'payments' AND v.source_id = p.id) ORDER BY p.id"),
     ("void_record_without_mark", "error",
      "SELECT CONCAT('void #', v.id, ' of payment #', v.source_id) AS ref, 'payment marked void' AS expected, 'still live' AS found "
-     "FROM payment_voids v JOIN payments p ON p.id = v.source_id WHERE v.source_table = 'payments' AND p.voided_at IS NULL ORDER BY v.id"),
+     "FROM payment_voids v JOIN payments p ON p.id = v.source_id WHERE v.source_table = 'payments' AND p.voided_at IS NULL AND v.kind <> 'correction' ORDER BY v.id"),
     ("void_without_lines", "error",
      "SELECT CONCAT('void #', v.id) AS ref, 'at least one line' AS expected, 'none' AS found FROM payment_voids v "
      "WHERE NOT EXISTS (SELECT 1 FROM void_lines l WHERE l.void_id = v.id) ORDER BY v.id"),

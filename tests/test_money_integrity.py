@@ -2831,6 +2831,87 @@ def t_s6_refusals():
     f.done()
 
 
+@test("U10.ordinary_correction", "U-10: an old payment that cannot be voided exactly gets one ordinary correction by the Administrator (reason and amount cap; record only, or the amount goes to the customer's balance); nothing else moves; a payment that can be voided is refused; one correction per payment", kind="control", order=128)
+def t_u10():
+    f = Failures()
+    adm = client(admin_id())
+    seller_id, seller_name = mk_reseller(500)
+    def corr(client_, **kw):
+        data = {"_csrf": "ci"}
+        data.update({k: str(v) for k, v in kw.items()})
+        return client_.post("/payments/correct", data=data).status_code
+
+    def snap(sid, pid):
+        sb = one("SELECT balance b, expiry_date e, status st FROM subscribers WHERE id=%s", (sid,))
+        pr = one("SELECT voided_at v, amount a FROM payments WHERE id=%s", (pid,))
+        return (float(sb["b"]), str(sb["e"]), sb["st"], pr["v"], float(pr["a"]), float(balance_of("panel_admins", seller_id)),
+                one("SELECT COUNT(*) n FROM payment_voids")["n"])
+    # an old renewal: its undo data was not kept, so void_payment refuses it
+    s1 = cust("u10")
+    p1 = _renew(s1)
+    run("UPDATE payments SET prev_status=NULL WHERE id=%s", (p1,))
+    amt = float(one("SELECT amount a FROM payments WHERE id=%s", (p1,))["a"])
+    st0 = snap(s1, p1)
+    f.expect(_void(p1, "a good reason")[0] == "refused", "set-up: the old renewal can be voided")
+    # not an administrator
+    col = mk_real_collector()
+    corr(client(col), payment_id=p1, amount=100, effect="record", reason="should not work")
+    f.expect(snap(s1, p1) == st0, "a collector changed something")
+    corr(client(seller_id), payment_id=p1, amount=100, effect="record", reason="should not work")
+    f.expect(snap(s1, p1) == st0, "a seller changed something")
+    # refused: no reason, amount 0, above the payment, unknown effect
+    for label, kw in (("no reason", dict(amount=100, effect="record", reason="")), ("amount 0", dict(amount=0, effect="record", reason="why not")),
+                      ("above the payment", dict(amount=amt + 1, effect="record", reason="why not")), ("no effect", dict(amount=100, effect="", reason="why not")),
+                      ("a seller effect", dict(amount=100, effect="seller", reason="why not"))):
+        corr(adm, payment_id=p1, **kw)
+        f.expect(snap(s1, p1) == st0, "%s: something changed" % label)
+    # record only: nothing moves, the refund is recorded as owed outside the panel
+    corr(adm, payment_id=p1, amount=100, effect="record", reason="charged twice in the old system")
+    v = one("SELECT * FROM payment_voids WHERE source_table='payments' AND source_id=%s", (p1,))
+    f.expect(v is not None and v["kind"] == "correction" and float(v["refund_due"]) == 100 and v["reason"] == "charged twice in the old system", "record only: the record is wrong: %r" % (v,))
+    after = snap(s1, p1)
+    f.expect(after[:6] == st0[:6], "record only: the customer, the payment or the seller changed: %s vs %s" % (after, st0))
+    f.expect(one("SELECT COUNT(*) n FROM void_lines WHERE void_id=%s", (v["id"],))["n"] >= 2 if v else False, "record only: the correction has too few lines")
+    f.expect(one("SELECT COUNT(*) n FROM audit_log WHERE action='payment_corrected' AND detail LIKE %s", ("payment #%d:%%" % p1,))["n"] == 1, "no audit line")
+    # one correction per payment, and a correction is not a void
+    corr(adm, payment_id=p1, amount=50, effect="record", reason="a second try")
+    f.expect(one("SELECT COUNT(*) n FROM payment_voids WHERE source_table='payments' AND source_id=%s", (p1,))["n"] == 1, "a second correction was accepted")
+    f.expect(_void(p1, "after a correction")[0] == "refused", "a corrected payment could be voided")
+    # to the customer's balance
+    s2 = cust("u10")
+    p2 = _renew(s2)
+    run("UPDATE payments SET prev_status=NULL WHERE id=%s", (p2,))
+    b0 = float(one("SELECT balance b FROM subscribers WHERE id=%s", (s2,))["b"])
+    e0 = str(one("SELECT expiry_date e FROM subscribers WHERE id=%s", (s2,))["e"])
+    corr(adm, payment_id=p2, amount=120, effect="customer", reason="overcharged")
+    sb = one("SELECT balance b, expiry_date e FROM subscribers WHERE id=%s", (s2,))
+    f.expect(abs(float(sb["b"]) - (b0 + 120)) < 0.005 and str(sb["e"]) == e0, "to the balance: balance %s (wanted %s), expiry %s (wanted %s)" % (sb["b"], b0 + 120, sb["e"], e0))
+    ln = one("SELECT amount a, balance_after ba FROM sub_ledger WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (s2,))
+    f.expect(ln and float(ln["a"]) == 120 and abs(float(ln["ba"]) - (b0 + 120)) < 0.005, "to the balance: the ledger line is wrong: %r" % (ln,))
+    f.expect(one("SELECT refund_due r FROM payment_voids WHERE source_table='payments' AND source_id=%s", (p2,))["r"] == 0, "to the balance: a refund is still shown as owed")
+    # a payment that CAN be voided exactly is refused
+    s3 = cust("u10")
+    p3 = _renew(s3)
+    before = one("SELECT COUNT(*) n FROM payment_voids")["n"]
+    corr(adm, payment_id=p3, amount=100, effect="record", reason="should be a void")
+    f.expect(one("SELECT COUNT(*) n FROM payment_voids")["n"] == before, "a payment that can be voided was corrected")
+    # the reconcile report does not call a correction a void without a mark
+    import reconcile
+    conn = X["db"].connect()
+    try:
+        cur = conn.cursor()
+        res = reconcile.run(cur, "ci")
+        conn.commit()
+    finally:
+        conn.close()
+    bad = allq("SELECT ref FROM reconcile_findings WHERE run_id=(SELECT MAX(id) FROM reconcile_runs) AND check_name='void_record_without_mark'")
+    f.expect(not bad, "the reconcile report flags a correction as a void without a mark: %s" % (bad,))
+    page = adm.get("/payments/voids?kind=correction").get_data(as_text=True)
+    f.expect("correction" in page and "overcharged" in page, "the Voids page does not show the correction")
+    f.expect(adm.get("/payments/correct").status_code == 200 and client(seller_id).get("/payments/correct").status_code == 403, "the correction page is not Administrator-only")
+    f.done()
+
+
 @test("S6.void_plain_and_trxid", "S6 part 2 / C6 / D-S6-1 (a plain payment is marked void; a paid charge is reopened by id; the bKash TrxID of a voided hand entry is released and can be booked again, and not before)")
 def t_s6_plain():
     f = Failures()

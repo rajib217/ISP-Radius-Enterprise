@@ -236,6 +236,62 @@ def void_payment(pid, reason, max_age_hours=None, locked=False, refund_outside=F
     return vid
 
 
+def correct_payment(pid, reason, amount, effect):
+    """U-10 (decision D-S6-3, rules of 2026-12-23): the ordinary correction of an OLD payment that void_payment refuses because its undo data or
+    links were not kept ("Use an ordinary correction"). It does not delete or mark the payment, does not touch the customer's expiry, status,
+    package, the seller's balance or the TrxID: it writes ONE record (payment_voids, kind 'correction', one per payment) and ONE money effect
+    that the Administrator chose:
+      * 'record'   : nothing moves in the panel; the record says the customer is owed `amount` outside the panel (refund_due);
+      * 'customer' : `amount` is added to the customer's balance, with a ledger line.
+    `amount` must be above 0 and not above the payment. A payment that can be voided exactly is refused: void it instead. Returns the
+    payment_voids id. Raises VoidRefused (before any row is written). Runs in the caller's transaction and never commits."""
+    reason = _need_reason(reason)
+    if effect not in ("record", "customer"):
+        raise VoidRefused("Choose what the correction does: record only, or add the money to the customer's balance.")
+    try:
+        amount = round(float(amount), 2)
+    except (TypeError, ValueError):
+        raise VoidRefused("Write the amount to correct as a number.")
+    first = core.q("SELECT subscriber_id FROM payments WHERE id = %s", (pid,), one=True)
+    if not first:
+        raise VoidRefused("This payment does not exist.")
+    sid = first["subscriber_id"]
+    sub = core.lock_customer(sid) if sid else None
+    p = core.q("SELECT * FROM payments WHERE id = %s FOR UPDATE", (pid,), one=True)
+    if not p:
+        raise VoidRefused("This payment does not exist.")
+    if p.get("voided_at") or core.q("SELECT 1 AS x FROM payment_voids WHERE source_table = 'payments' AND source_id = %s", (pid,), one=True):
+        raise VoidRefused("This payment already has a void or a correction.")
+    if not 0 < amount <= round(float(p["amount"] or 0), 2):
+        raise VoidRefused("The amount must be above 0 and not above the payment (%.2f)." % float(p["amount"] or 0))
+    if effect == "customer" and not sub:
+        raise VoidRefused("The customer of this payment no longer exists: use 'record only'.")
+    try:
+        _prepare(p, sub)
+    except VoidRefused as e:
+        if "ordinary correction" not in str(e):
+            raise
+    else:
+        raise VoidRefused("This payment can be voided exactly: void it instead of correcting it.")
+    vid = _new_void("payments", pid, "correction", sid, reason)
+    by = _who()
+    if effect == "customer":
+        with core.get_db().cursor() as cur:
+            cur.execute("UPDATE subscribers SET balance = balance + %s WHERE id = %s", (amount, sid))
+            cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sid,))
+            now_bal = float(cur.fetchone()["balance"])
+        lid = core.insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
+                          (sid, amount, now_bal, ("Correction of payment #%d: %s" % (pid, reason))[:255], by))
+        _line(vid, "subscribers", sid, amount, "balance raised by the correction")
+        _line(vid, "sub_ledger", lid, amount, "ledger line of the correction")
+    else:
+        core.x("UPDATE payment_voids SET refund_due = %s WHERE id = %s", (amount, vid))
+        _line(vid, "payment_voids", vid, amount, "refund due: the customer is repaid outside the panel")
+    _line(vid, "payments", pid, amount, "payment corrected (it stays as it is: not marked void, expiry and package untouched)")
+    core.audit("payment_corrected", p["username"], "payment #%d: %.2f (%s): %s" % (pid, amount, effect, reason), who=by)
+    return vid
+
+
 def void_collection(cid, reason):
     """Void a posted collection receipt and undo what it did: the renewal, the charges it paid (reopened by id), the money it left in
     the balance, its bKash TrxID or POS slip (released). Returns the payment_voids id. Raises VoidRefused, possibly after some rows were

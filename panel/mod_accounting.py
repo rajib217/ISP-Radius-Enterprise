@@ -218,6 +218,33 @@ def payment_delete(pid):
     return redirect(url_for("payments"))
 
 
+@route("/payments/correct", module="accounting", methods=["GET", "POST"])
+@core.money_retry
+@core.idempotent("payment_correct", target=lambda k: int(request.form.get("payment_id") or 0))
+def payment_correct():
+    """Administrator only (U-10): the ordinary correction of an old payment that cannot be voided exactly. See voidlib.correct_payment."""
+    import voidlib
+    if g.me["role"] != "admin":
+        abort(403)
+    if request.method == "POST":
+        f = request.form
+        try:
+            pid = int(f.get("payment_id", ""))
+        except ValueError:
+            flash("Write the payment number. Nothing was changed.", "error")
+            return redirect(url_for("payment_correct"))
+        try:
+            voidlib.correct_payment(pid, f.get("reason", ""), f.get("amount", ""), f.get("effect", ""))
+        except voidlib.VoidRefused as e:
+            core.get_db().rollback()
+            flash("Not corrected: %s Nothing was changed." % e, "error")
+            return redirect(url_for("payment_correct"))
+        commit()
+        flash("Payment #%d corrected. It stays in the payments list as it was; the correction is on the Voids page." % pid, "success")
+        return redirect(url_for("payment_voids"))
+    return render_template("payment_correct.html")
+
+
 @route("/accounting/reconcile", module="accounting", methods=["GET", "POST"])
 @core.money_retry
 def reconcile_page():
@@ -255,7 +282,7 @@ def payment_voids():
     kind = request.args.get("kind", "")
     text = request.args.get("q", "").strip()[:64]
     where, params = [], []
-    if kind in ("renewal", "payment", "collection", "sms_balance", "topup"):
+    if kind in ("renewal", "payment", "collection", "sms_balance", "topup", "correction"):
         where.append("v.kind = %s")
         params.append(kind)
     if text:

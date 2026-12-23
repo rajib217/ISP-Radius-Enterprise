@@ -4,13 +4,13 @@
 {% block content %}
 <div class="page-head">
   <div><h1>Voids</h1><p class="sub">{{ rows|length }} void{{ '' if rows|length == 1 else 's' }} shown (newest first, at most 500). Nothing here was deleted: every voided payment, receipt or recharge is still in its table, marked void.</p></div>
-  <div class="actions"><a class="btn" href="{{ url_for('payments') }}">{{ icon('x') }}Back to Payments</a></div>
+  <div class="actions"><a class="btn" href="{{ url_for('payment_correct') }}">Correct an old payment</a> <a class="btn" href="{{ url_for('payments') }}">{{ icon('x') }}Back to Payments</a></div>
 </div>
 <section class="panel">
   <form class="filters panel-body" method="get" style="padding-bottom:0">
     <div class="search">{{ icon('search') }}<input type="search" name="q" value="{{ text }}" placeholder="Reason, who, customer or TrxID" aria-label="Search the voids"></div>
     <select name="kind" aria-label="Kind"><option value="">All kinds</option>
-      {% for k, l in (('renewal', 'Renewal'), ('payment', 'Payment'), ('collection', 'Receipt'), ('sms_balance', 'SMS balance'), ('topup', 'Recharge')) %}<option value="{{ k }}" {{ 'selected' if kind == k }}>{{ l }}</option>{% endfor %}</select>
+      {% for k, l in (('renewal', 'Renewal'), ('payment', 'Payment'), ('collection', 'Receipt'), ('sms_balance', 'SMS balance'), ('topup', 'Recharge'), ('correction', 'Correction')) %}<option value="{{ k }}" {{ 'selected' if kind == k }}>{{ l }}</option>{% endfor %}</select>
     <button class="btn" type="submit">{{ icon('filter') }}Filter</button>
   </form>
   {% if rows %}<div class="tbl-wrap"><table class="tbl">
