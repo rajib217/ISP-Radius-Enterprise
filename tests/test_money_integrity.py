@@ -1135,7 +1135,7 @@ def t_e11():
     assert radius.EXPIRED_GROUP not in groups, "a customer who had just paid was put into the expired group by the maintenance batch (groups: %s)" % groups
 
 
-@test("B3d.neighbour_deadlock", "B3d (collections of different customers with RADIUS rows: no deadlock reaches a user; NOT reproduced on the baseline in 6 pairs, kept as a guard)", kind="control")
+@test("B3d.neighbour_deadlock", "B3d (collections of different customers with RADIUS rows: no deadlock reaches a user; NOT reproduced on the baseline in 6 pairs, nor in 24 pairs now; kept as a guard)", kind="control")
 def t_b3d():
     import radius
     C, db = X["C"], X["db"]
@@ -1152,7 +1152,7 @@ def t_b3d():
         return sid
     cols = [mk_collector(), mk_collector()]
     f = Failures()
-    for k in range(6):
+    for k in range(24):
         s1, s2 = real("zz%da" % k), real("zz%db" % k)
         undo = gate(C, "post")
         try:
@@ -1197,10 +1197,11 @@ def t_u08():
 
     def admin_gives():
         return client(admin_id()).post("/admins/balance", data={"_csrf": "ci", "user_id": str(child), "amount": "50", "method": "cash", "from_parent": "1"}).status_code
-    res = together([give, give, admin_gives, admin_gives])
-    total = balance_of("panel_admins", sid) + balance_of("panel_admins", child)
-    assert not any(isinstance(r, str) for r in res), "a request failed with an error: %s" % res
-    assert abs(total - 1000) < 0.01, "money was created or lost: seller + child = %.2f (should stay 1000)" % total
+    for rnd in range(10):                                     # ten rounds: a lock-order mistake shows up as a deadlock sooner or later
+        res = together([give, give, admin_gives, admin_gives])
+        total = balance_of("panel_admins", sid) + balance_of("panel_admins", child)
+        assert not any(isinstance(r, str) for r in res), "round %d: a request failed with an error: %s" % (rnd, res)
+        assert abs(total - 1000) < 0.01, "round %d: money was created or lost: seller + child = %.2f (should stay 1000)" % (rnd, total)
 
 
 @test("U09.former_seller_collector", "U-09 (a person who was a seller and is a collector now: collecting while an old renewal is reverted; NOT reproduced on the baseline, kept as a guard)", kind="control")
@@ -4196,6 +4197,34 @@ def t_e12():
     f.expect(claim_of(kept) is not None, "the claim of a booking that survived was released")
     f.expect(lost in msg and "released" in msg, "the restore result does not name the released TrxID (%s)" % msg[:300])
     f.expect(attempt("collector", lost) is None and len(booked_rows(lost)) == 1, "the lost payment cannot be entered again after the restore")
+    f.done()
+
+
+@test("E25.lost_bookings_list", "E25 part 3 / E26: money rows made after the backup are listed by the restore (file and notice); a restore that loses nothing says so", kind="control", order=125)
+def t_e25_lost():
+    import backuplib
+    f = Failures()
+    name = _raw_dump_gz("manual")
+    made = new_trx()
+    attempt("collector", made)                                  # a booking made after the backup
+    rows = booked_rows(made)
+    f.expect(len(rows) == 1, "setup: the booking made after the backup was not found")
+    st = _job_restore(name)
+    msg = st.get("msg") or ""
+    m = re.search(r"(lost-bookings-[0-9-]+\.txt)", msg)
+    f.expect(bool(m), "the restore result names no list of lost money rows: %s" % msg[:300])
+    f.expect(len(booked_rows(made)) == 0, "setup: the restore did not remove the booking made after the backup")
+    if m:
+        text = open(os.path.join(backuplib.DIR, m.group(1)), encoding="utf-8").read()
+        f.expect(made in text, "the list does not name the lost booking (TrxID %s)" % made)
+        f.expect("collections" in text and "sub_ledger" in text or "user_ledger" in text or "payments" in text,
+                 "the list names no money table")
+    # control: a restore of a backup taken just now loses nothing and says so, with no new file
+    name2 = _raw_dump_gz("manual")
+    st2 = _job_restore(name2)
+    msg2 = st2.get("msg") or ""
+    f.expect("No money row that existed before the restore is missing" in msg2, "a lossless restore does not say so: %s" % msg2[:300])
+    f.expect("lost-bookings-" not in msg2, "a lossless restore names a list")
     f.done()
 
 

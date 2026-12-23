@@ -1,6 +1,6 @@
 # E25: a bKash payment pending in the backup can be booked twice after a restore (plan only)
 
-Status: **parts 1, 2 and 4 built (2026-12-23); part 3 not built (decision D-E25-1: later). Result: the booking cases already passed because of S5; only the restore notice was wrong. See master report R20.** Written 2026-12-23 at commit `fcf59cc`. Facts read from `panel/backuplib.py` (`after_restore`, `job_restore`), `panel/bkash.py` (`sweep`, `check`, `settle_*`, `_book_*`) and the S5 tests.
+Status: **parts 1, 2 and 4 built (2026-12-23); part 3 built 2026-12-23 in a simpler form: the newest money rows are remembered before the load and compared after it, no scratch schema (see master report R25). Result: the booking cases already passed because of S5; only the restore notice was wrong. See master report R20.** Written 2026-12-23 at commit `fcf59cc`. Facts read from `panel/backuplib.py` (`after_restore`, `job_restore`), `panel/bkash.py` (`sweep`, `check`, `settle_*`, `_book_*`) and the S5 tests.
 
 ## 1. What the finding says and what has changed since
 

@@ -385,7 +385,80 @@ def table_times(conn):
     return out
 
 
-PRE_RESTORE_KEEP_DAYS = 5 * 365      # evidence copies are kept 5 years (practical default, docs/REMEDIATION_POLICY.md)
+# E25 part 3 / E12 / E26: what a restore takes away. Taken from the live database just before the load (the data is still all there),
+# compared with the restored database afterwards. Nothing is re-created: it is a list for the office to check and enter again.
+LOST_TABLES = (
+    ("payments", "renewal payment", "CONCAT(username, ' ', amount, ' ', method, ' ', paid_at, ' by ', received_by)"),
+    ("collections", "collection", "CONCAT(receipt_no, ' ', username, ' ', amount, ' ', method, ' trx ', IFNULL(trx_id, ''), ' ', created_at)"),
+    ("collection_deposits", "collector hand-over", "CONCAT('collector ', collector_id, ' ', amount, ' ', status, ' ', created_at)"),
+    ("topups", "bKash top-up", "CONCAT('user ', user_id, ' ', amount, ' ', status, ' trx ', IFNULL(trx_id, ''), ' ', created_at)"),
+    ("portal_payments", "portal payment", "CONCAT('subscriber ', subscriber_id, ' ', amount, ' ', status, ' trx ', IFNULL(trx_id, ''), ' ', created_at)"),
+    ("sms_payments", "bKash SMS payment", "CONCAT(trx_id, ' ', amount, ' ', status, ' ', username, ' ', IFNULL(paid_at, created_at))"),
+    ("sub_ledger", "customer ledger line", "CONCAT('subscriber ', subscriber_id, ' ', amount, ' ', note, ' ', created_at)"),
+    ("user_ledger", "seller / staff ledger line", "CONCAT('user ', user_id, ' ', amount, ' ', method, ' ', note, ' ', created_at)"),
+)
+LOST_ROWS = 50000          # newest rows per table that are remembered (a restore loses the newest work, not the oldest)
+
+
+def snapshot_money(conn):
+    """{table: {id: one line}} of the newest money rows, before the restore. A table that cannot be read is left out (named in 'unread')."""
+    snap, unread = {}, []
+    cur = conn.cursor()
+    for table, _label, expr in LOST_TABLES:
+        try:
+            cur.execute("SELECT id, %s AS line FROM `%s` ORDER BY id DESC LIMIT %d" % (expr, table, LOST_ROWS))
+            snap[table] = {int(r["id"]): str(r["line"]) for r in cur.fetchall()}
+        except Exception as _exc:
+            tracelog.swallowed("backuplib.snapshot_money", _exc)
+            unread.append(table)
+        conn.rollback()
+    snap["__unread__"] = unread
+    return snap
+
+
+def lost_after_restore(conn, snap, stamp=None):
+    """Compare the snapshot with the restored database. Writes the list to DIR/lost-bookings-<time>.txt and returns a sentence for the
+    restore result ('' when nothing is gone). Never raises: a failure here must not hide the restore result."""
+    if not snap:
+        return ""
+    try:
+        cur = conn.cursor()
+        gone, counts, unread = [], {}, list(snap.get("__unread__", []))
+        for table, label, _expr in LOST_TABLES:
+            before = snap.get(table)
+            if not before:
+                continue
+            lo = min(before)
+            cur.execute("SELECT id FROM `%s` WHERE id >= %%s" % table, (lo,))
+            now = {int(r["id"]) for r in cur.fetchall()}
+            conn.rollback()
+            missing = sorted(i for i in before if i not in now)
+            if missing:
+                counts[label] = len(missing)
+                gone += ["%s | %s #%d | %s" % (table, label, i, before[i]) for i in missing]
+        if not gone:
+            return "No money row that existed before the restore is missing afterwards." + (
+                " (Could not read: %s.)" % ", ".join(unread) if unread else "")
+        stamp = stamp or time.strftime("%Y%m%d-%H%M%S")
+        name = "lost-bookings-%s.txt" % stamp
+        ensure_dir()
+        with open(os.path.join(DIR, name), "w", encoding="utf-8") as f:
+            f.write("Money rows that existed before the restore and are NOT in the restored database.\n"
+                    "Nothing was re-created. Check each line against the money really received and enter what is real again.\n"
+                    "The safety copy made before the restore still holds all of them.\n"
+                    "Only the newest %d rows of each table are compared.\n\n" % LOST_ROWS)
+            f.write("\n".join(gone) + "\n")
+        os.chmod(os.path.join(DIR, name), 0o640)
+        return ("%d money row(s) that existed before the restore are gone (%s). The list is the file %s in the backups folder; "
+                "the safety copy still holds them. Check them against the money really received and enter again what is real.%s"
+                % (len(gone), ", ".join("%d %s" % (n, l) for l, n in counts.items()), name,
+                   " (Could not read: %s.)" % ", ".join(unread) if unread else ""))
+    except Exception as _exc:
+        tracelog.swallowed("backuplib.lost_after_restore", _exc)
+        return "The list of money rows the restore took away could not be made; the safety copy still holds them."
+
+
+PRE_RESTORE_KEEP_DAYS = 5 * 365     # evidence copies are kept 5 years (practical default, docs/REMEDIATION_POLICY.md)
 
 
 def prune_local(keep):
@@ -926,6 +999,7 @@ def job_restore(name):
                 drain_requests(gate)
                 floors = capture_counters(gate)
                 before = table_times(gate)
+                money = snapshot_money(gate)
             finally:
                 gate.close()
             write_status(msg="Saving the current data and files first…")
@@ -964,8 +1038,11 @@ def job_restore(name):
             try:
                 moved = apply_counters(after, floors)
                 times = table_times(after)
+                lost = lost_after_restore(after, money)
             finally:
                 after.close()
+            if lost:
+                notes.append(lost)
             if moved:
                 notes.append("Row numbers (receipts, payments, ledgers, customers) continue after the highest number used before the restore, so no number is used twice.")
             kept = sorted(t for t, c in before.items() if c is not None and times.get(t) == c)
