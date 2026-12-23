@@ -3555,3 +3555,24 @@ img, video, iframe { max-width: 100%; }
 .subs-v .quickbar .seg-tabs { background: var(--surface-2); border-radius: 12px; padding: 4px; }
 .subs-v .quickbar .seg-tabs a { border-radius: 9px; }
 .subs-v .quickbar .seg-tabs a[aria-current="page"] { color: var(--accent); }
+
+/* ---- Side menu (design "M1" + "T4", 2026-12-23): white violet menu on every page, heavier and sharper type.
+   The variables sit on .side so the rest of each page keeps its own colours. ---- */
+@font-face { font-family: "IBM Plex Sans"; font-weight: 600 700; font-style: normal; font-display: swap; src: url("../fonts/ibmplexsans-latin.woff2") format("woff2"); }
+.side { --side-bg: #FFFFFF; --side-ink: #332B52; --side-ink-strong: #0F0826; --side-line: #D5CBF0; --side-hover: #F4EFFE; --side-active: #E9DDFF; --side-icon-on: #4C1D95; --side-on-ink: #4C1D95;
+  --accent: #6D28D9; --accent-soft: #EFE7FD; --accent-ring: rgb(109 40 217 / .35);
+  font-family: "IBM Plex Sans", var(--font); -webkit-font-smoothing: antialiased; }
+:root[data-theme="dark"] .side { --side-bg: #120C22; --side-ink: #D3CCEB; --side-ink-strong: #FFFFFF; --side-line: #3A2D5E; --side-hover: rgb(167 139 250 / .14); --side-active: rgb(167 139 250 / .28); --side-icon-on: #FFFFFF; --side-on-ink: #FFFFFF;
+  --accent: #B197FC; --accent-soft: rgb(167 139 250 / .20); --accent-ring: rgb(167 139 250 / .45); }
+.side .brand b, .side .who b { font-weight: 700; font-size: 15px; }
+.side .brand small, .side .who small { font-weight: 600; }
+.side .brand-mark .ring-outer, .side .brand-mark .ring-inner { stroke: var(--accent); }
+.side .brand-mark .ring-dot { fill: var(--accent); }
+.side .brand-logo, .side .av { border-radius: 6px; }
+.side .nav-link, .side .nav-group > summary, .side .nav-logout button { font-weight: 600; font-size: 14.5px; border-radius: 6px; }
+.side .nav-link .i, .side .nav-group > summary .i, .side .nav-logout .i { opacity: 1; stroke-width: 2.3; }
+.side .nav a.on, .side .nav .nav-group > summary.on { font-weight: 700; color: var(--side-on-ink); }
+.side .nav a.on::before, .side .nav .nav-group > summary.on::before { display: none; }
+.side .nav-sub a { font-weight: 600; font-size: 14px; border-radius: 5px; }
+.side .nav .nav-sub a.on { background: var(--accent-soft); color: var(--side-on-ink); font-weight: 700; }
+.side .side-foot .links a, .side .side-foot .links button { font-weight: 600; border-radius: 6px; }
