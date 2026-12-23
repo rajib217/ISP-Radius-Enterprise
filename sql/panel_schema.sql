@@ -1529,6 +1529,22 @@ CREATE TABLE IF NOT EXISTS reconcile_findings (
   KEY idx_run (run_id, check_name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- E12 (plan 11.3): one permanent line per restore, written by the restore job after it finishes. Never purged. A restore of an older backup
+-- puts the lines it removed back (backuplib.HISTORY_TABLES).
+CREATE TABLE IF NOT EXISTS restore_runs (
+  id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  backup_name VARCHAR(160) NOT NULL,
+  safety_copy VARCHAR(160) NOT NULL DEFAULT '',      -- the copy of the data made just before the restore (kept 5 years)
+  safety_sha  CHAR(64)     NOT NULL DEFAULT '',      -- its SHA-256, so a changed copy shows
+  lost_file   VARCHAR(160) NOT NULL DEFAULT '',      -- the list of money rows the restore removed (lost-bookings-*.txt), if any
+  lost_rows   INT UNSIGNED NOT NULL DEFAULT 0,
+  audit_back  INT UNSIGNED NOT NULL DEFAULT 0,       -- audit lines put back
+  state       VARCHAR(8)   NOT NULL DEFAULT 'ok',
+  started_at  DATETIME     NOT NULL,
+  finished_at DATETIME     NULL,
+  KEY idx_started (started_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- S7 (decision D-S7-2): the void tables are append-only in the database itself. payment_voids may only get its two late facts
 -- (refund_due, trx_released) written once the void exists; nothing else changes and nothing is deleted. void_lines never changes.
 DELIMITER //

@@ -395,6 +395,7 @@ LOST_TABLES = (
     ("portal_payments", "portal payment", "CONCAT('subscriber ', subscriber_id, ' ', amount, ' ', status, ' trx ', IFNULL(trx_id, ''), ' ', created_at)"),
     ("sms_payments", "bKash SMS payment", "CONCAT(trx_id, ' ', amount, ' ', status, ' ', username, ' ', IFNULL(paid_at, created_at))"),
     ("sub_ledger", "customer ledger line", "CONCAT('subscriber ', subscriber_id, ' ', amount, ' ', note, ' ', created_at)"),
+    ("payment_voids", "VOID no longer in force (the payment counts again: void it again if the void was right)", "CONCAT(source_table, ' #', source_id, ' ', refund_due, ' ', reason, ' by ', voided_by, ' ', voided_at)"),
     ("user_ledger", "seller / staff ledger line", "CONCAT('user ', user_id, ' ', amount, ' ', method, ' ', note, ' ', created_at)"),
 )
 LOST_ROWS = 50000          # newest rows per table that are remembered (a restore loses the newest work, not the oldest)
@@ -458,64 +459,118 @@ def lost_after_restore(conn, snap, stamp=None):
         return "The list of money rows the restore took away could not be made; the safety copy still holds them."
 
 
-def keep_audit(conn):
-    """E12 (plan 11.3, history tables are only added to): copy audit_log aside before the load, checked by row count. A restore of an older
-    backup would otherwise throw away every audit line written after it. Raises BackupError, with nothing changed, if the copy is not exact.
-    Returns the name of the copy."""
-    name = "audit_keep_" + time.strftime("%Y%m%d%H%M%S")
+# E12 (plan 11.3, history tables are only added to): these tables hold history that no booking depends on. A restore of an older backup would throw
+# away every line written after it, so each is copied aside before the load and the missing lines are put back afterwards, with their old numbers.
+# NOT in this list, on purpose: op_requests (every open form is refused after a restore because the session epoch changes, the keys are kept 30 days
+# only, and a key whose booking was removed would answer "already saved" with a receipt that is gone); payment_voids and void_lines (a void put back
+# next to a payment that the backup holds as not void would change the money: voids made after the backup are LISTED instead, see LOST_TABLES).
+HISTORY_TABLES = ("audit_log", "reconcile_runs", "reconcile_findings", "restore_runs")
+
+
+def keep_history(conn):
+    """Copy every history table that exists aside before the load, checked by row count. Raises BackupError, with nothing changed, if a copy is
+    not exact. Returns {table: name of the copy}."""
+    stamp = time.strftime("%Y%m%d%H%M%S")
     cur = conn.cursor()
+    out = {}
     try:
-        cur.execute("CREATE TABLE `%s` LIKE audit_log" % name)
-        cur.execute("INSERT INTO `%s` SELECT * FROM audit_log" % name)
-        conn.commit()
-        cur.execute("SELECT (SELECT COUNT(*) FROM audit_log) AS a, (SELECT COUNT(*) FROM `%s`) AS b" % name)
-        r = cur.fetchone()
-        conn.rollback()
-        if r["a"] != r["b"]:
-            raise BackupError("the audit log could not be copied exactly (%s rows, %s copied)." % (r["a"], r["b"]))
-    except Exception as e:
-        drop_audit_keep(conn, name)
-        raise BackupError("The audit log could not be saved aside first: %s" % (e if isinstance(e, BackupError) else type(e).__name__))
-    return name
-
-
-def drop_audit_keep(conn, name):
-    try:
-        conn.cursor().execute("DROP TABLE IF EXISTS `%s`" % name)
-        conn.commit()
-    except Exception as _exc:
-        tracelog.swallowed("backuplib.drop_audit_keep", _exc)
-
-
-def put_back_audit(conn, name):
-    """After the load: put every audit line that the restore removed back, with its old number. Rows that are already there are not touched.
-    The copy is dropped only when every one of its rows is in audit_log. Returns a sentence for the restore result."""
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT k.column_name AS c FROM information_schema.columns k JOIN information_schema.columns a "
-                    "ON a.column_name = k.column_name AND a.table_schema = k.table_schema AND a.table_name = 'audit_log' "
-                    "WHERE k.table_schema = DATABASE() AND k.table_name = %s ORDER BY k.ordinal_position", (name,))
-        cols = ", ".join("`%s`" % r["c"] for r in cur.fetchall())
-        if "`id`" not in cols:
-            raise BackupError("no shared columns")
-        cur.execute("INSERT IGNORE INTO audit_log (%s) SELECT %s FROM `%s`" % (cols, cols, name))
-        back = cur.rowcount
-        conn.commit()
-        cur.execute("SELECT COUNT(*) AS n FROM `%s` k LEFT JOIN audit_log a ON a.id = k.id WHERE a.id IS NULL" % name)
-        missing = cur.fetchone()["n"]
-        conn.rollback()
-        if missing:
-            return "Putting the audit log back failed for %d line(s); the copy is kept as the table %s." % (missing, name)
-        if back:
-            cur.execute("INSERT INTO audit_log (admin, action, target, detail) VALUES ('restore', 'restore_audit_back', '', %s)",
-                        ("%d audit line(s) written after the backup were put back by the restore" % back,))
+        for table in HISTORY_TABLES:
+            cur.execute("SELECT 1 AS x FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = %s", (table,))
+            exists = cur.fetchone()
+            conn.rollback()
+            if not exists:
+                continue
+            name = "hist_keep_%s_%s" % (table, stamp)
+            out[table] = name
+            cur.execute("CREATE TABLE `%s` LIKE `%s`" % (name, table))
+            cur.execute("INSERT INTO `%s` SELECT * FROM `%s`" % (name, table))
             conn.commit()
-        drop_audit_keep(conn, name)
-        return ("%d audit log line(s) written after the backup were put back with their old numbers." % back) if back else ""
+            cur.execute("SELECT (SELECT COUNT(*) FROM `%s`) AS a, (SELECT COUNT(*) FROM `%s`) AS b" % (table, name))
+            r = cur.fetchone()
+            conn.rollback()
+            if r["a"] != r["b"]:
+                raise BackupError("%s could not be copied exactly (%s rows, %s copied)." % (table, r["a"], r["b"]))
+    except Exception as e:
+        drop_history_keep(conn, out)
+        raise BackupError("The history tables could not be saved aside first: %s" % (e if isinstance(e, BackupError) else type(e).__name__))
+    return out
+
+
+def drop_history_keep(conn, copies):
+    for name in (copies or {}).values():
+        try:
+            conn.cursor().execute("DROP TABLE IF EXISTS `%s`" % name)
+            conn.commit()
+        except Exception as _exc:
+            tracelog.swallowed("backuplib.drop_history_keep", _exc)
+
+
+def put_back_history(conn, copies):
+    """After the load: put every history line that the restore removed back, with its old number. Lines that are already there are not touched.
+    A copy is dropped only when every one of its rows is back. Returns (sentence for the restore result, {table: lines put back})."""
+    notes, counts = [], {}
+    for table, name in (copies or {}).items():
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT k.column_name AS c FROM information_schema.columns k JOIN information_schema.columns a "
+                        "ON a.column_name = k.column_name AND a.table_schema = k.table_schema AND a.table_name = %s "
+                        "WHERE k.table_schema = DATABASE() AND k.table_name = %s ORDER BY k.ordinal_position", (table, name))
+            cols = ", ".join("`%s`" % r["c"] for r in cur.fetchall())
+            cur.execute("SELECT COLUMN_NAME AS c FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = %s "
+                        "AND column_key = 'PRI' ORDER BY ordinal_position", (table,))
+            pk = [r["c"] for r in cur.fetchall()]
+            if not cols or not pk:
+                raise BackupError("no shared columns")
+            cur.execute("INSERT IGNORE INTO `%s` (%s) SELECT %s FROM `%s`" % (table, cols, cols, name))
+            back = cur.rowcount
+            conn.commit()
+            on = " AND ".join("a.`%s` = k.`%s`" % (c, c) for c in pk)
+            cur.execute("SELECT COUNT(*) AS n FROM `%s` k LEFT JOIN `%s` a ON %s WHERE a.`%s` IS NULL" % (name, table, on, pk[0]))
+            missing = cur.fetchone()["n"]
+            conn.rollback()
+            if missing:
+                notes.append("Putting %s back failed for %d line(s); the copy is kept as the table %s." % (table, missing, name))
+                continue
+            counts[table] = back
+            drop_history_keep(conn, {table: name})
+        except Exception as _exc:
+            tracelog.swallowed("backuplib.put_back_history", _exc)
+            conn.rollback()
+            notes.append("Putting %s back failed; the copy is kept as the table %s." % (table, name))
+    if counts.get("audit_log"):
+        try:
+            conn.cursor().execute("INSERT INTO audit_log (admin, action, target, detail) VALUES ('restore', 'restore_audit_back', '', %s)",
+                                  ("%d audit line(s) written after the backup were put back by the restore" % counts["audit_log"],))
+            conn.commit()
+        except Exception as _exc:
+            tracelog.swallowed("backuplib.put_back_history", _exc)
+            conn.rollback()
+        notes.insert(0, "%d audit log line(s) written after the backup were put back with their old numbers." % counts["audit_log"])
+    others = {k: v for k, v in counts.items() if k != "audit_log" and v}
+    if others:
+        notes.append("History put back: %s." % ", ".join("%d %s line(s)" % (v, k) for k, v in others.items()))
+    return " ".join(notes), counts
+
+
+def record_restore_run(conn, backup, safety, lost_file, lost_rows, audit_back, state, started):
+    """One permanent line per restore (plan 11.3 restore_runs): which backup, which safety copy and its SHA-256, what was lost, how it ended."""
+    try:
+        sha = ""
+        try:
+            sha = open(checksum_path(os.path.join(DIR, safety))).read().split()[0]
+        except (OSError, IndexError):
+            try:
+                sha = _sha256_file(os.path.join(DIR, safety))      # no checksum file next to it: compute it now
+            except OSError:
+                pass
+        cur = conn.cursor()
+        cur.execute("INSERT INTO restore_runs (backup_name, safety_copy, safety_sha, lost_file, lost_rows, audit_back, state, started_at, finished_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, FROM_UNIXTIME(%s), NOW())",
+                    (backup[:160], (safety or "")[:160], sha, (lost_file or "")[:160], int(lost_rows), int(audit_back), state, int(started)))
+        conn.commit()
     except Exception as _exc:
-        tracelog.swallowed("backuplib.put_back_audit", _exc)
+        tracelog.swallowed("backuplib.record_restore_run", _exc)
         conn.rollback()
-        return "Putting the audit log back failed; the copy is kept as the table %s." % name
 
 
 PRE_RESTORE_KEEP_DAYS = 5 * 365     # evidence copies are kept 5 years (practical default, docs/REMEDIATION_POLICY.md)
@@ -1064,9 +1119,10 @@ def job_restore(name):
                 gate.close()
             write_status(msg="Saving the current data and files first…")
             safety = make_backup("pre-restore")
+            started_at = time.time()
             gate = db.connect()
             try:
-                audit_copy = keep_audit(gate)
+                hist_copy = keep_history(gate)
             finally:
                 gate.close()
             write_status(msg="Restoring %s… the panel may show errors for a short while." % name)
@@ -1084,7 +1140,7 @@ def job_restore(name):
                     load_dump(back)
                     drop = db.connect()
                     try:
-                        drop_audit_keep(drop, audit_copy)
+                        drop_history_keep(drop, hist_copy)
                     finally:
                         drop.close()
                     raise BackupError("The restore failed and the previous data was put back. Reason: %s" % e)
@@ -1109,7 +1165,7 @@ def job_restore(name):
                 moved = apply_counters(after, floors)
                 times = table_times(after)
                 lost = lost_after_restore(after, money)
-                audit_note = put_back_audit(after, audit_copy)
+                audit_note, back_counts = put_back_history(after, hist_copy)
             finally:
                 after.close()
             if lost:
@@ -1122,6 +1178,14 @@ def job_restore(name):
             if kept:
                 notes.append("Tables newer than this backup were kept as they are: %s." % ", ".join(kept[:20]))
             bad = any("failed" in n or "cannot be read" in n or "were not" in n for n in notes)
+            rec = db.connect()
+            try:
+                mf = re.search(r"lost-bookings-[0-9-]+\.txt", lost or "")
+                mn = re.match(r"(\d+) money row", lost or "")
+                record_restore_run(rec, name, safety, mf.group(0) if mf else "", int(mn.group(1)) if mn else 0,
+                                   back_counts.get("audit_log", 0), "error" if bad else "ok", started_at)
+            finally:
+                rec.close()
             write_status(state="error" if bad else "ok",
                          msg="Restored from %s. %s Everyone signs in again. The data before the restore is kept as %s."
                              % (name, " ".join(notes), safety), finished=int(time.time()))

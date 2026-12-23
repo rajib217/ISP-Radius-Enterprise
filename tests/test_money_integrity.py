@@ -4228,16 +4228,31 @@ def t_e25_lost():
     f.done()
 
 
-@test("E12.audit_log_back", "E12 (plan 11.3): audit lines written after the backup are put back by a restore, with their old numbers; nothing doubled; the copy table is gone", kind="control", order=126)
+@test("E12.audit_log_back", "E12 (plan 11.3): audit and reconcile history written after the backup is put back by a restore with its old numbers; a void made after it is listed, not put back; one restore_runs line per restore; no copy table is left", kind="control", order=126)
 def t_e12_audit():
     f = Failures()
     name = _raw_dump_gz("manual")
+    runs0 = one("SELECT COUNT(*) n FROM restore_runs")["n"]
     ids = []
     for k in range(3):
         ids.append(run("INSERT INTO audit_log (admin, action, target, detail) VALUES ('tester', 'e12_audit_after', %s, 'written after the backup')", ("t%d" % k,)))
+    rid = run("INSERT INTO reconcile_runs (run_by, errors, notes) VALUES ('tester', 0, 0)")      # a history line of another table
+    vid = run("INSERT INTO payment_voids (source_table, source_id, kind, reason, voided_by) VALUES ('payments', 987654, 'payment', 'e12 test void', 'tester')")
     before = one("SELECT COUNT(*) n FROM audit_log")["n"]
     st = _job_restore(name)
     msg = st.get("msg") or ""
+    f.expect(one("SELECT id FROM reconcile_runs WHERE id = %s AND run_by = 'tester'", (rid,)) is not None, "the reconcile run made after the backup was not put back")
+    f.expect(one("SELECT id FROM payment_voids WHERE id = %s", (vid,)) is None, "a void made after the backup was put back next to a payment the backup holds as not void")
+    import backuplib
+    m = re.search(r"(lost-bookings-[0-9-]+\.txt)", msg)
+    f.expect(bool(m), "the restore result names no list: %s" % msg[:300])
+    if m:
+        text = open(os.path.join(backuplib.DIR, m.group(1)), encoding="utf-8").read()
+        f.expect("payment_voids" in text and "987654" in text, "the list does not name the void that is no longer in force")
+    run1 = one("SELECT * FROM restore_runs ORDER BY id DESC LIMIT 1")
+    f.expect(run1 is not None and run1["backup_name"] == name and run1["audit_back"] == 3 and run1["lost_rows"] >= 1 and run1["state"] == "ok"
+             and len(run1["safety_sha"]) == 64 and run1["safety_copy"].startswith("pre-restore"),
+             "the restore_runs line is missing or wrong: %r" % (run1,))
     got = allq("SELECT id, target FROM audit_log WHERE action = 'e12_audit_after' ORDER BY id")
     f.expect([r["id"] for r in got] == ids, "the audit lines written after the backup are not back with their old numbers: %s (wanted %s)" % ([r["id"] for r in got], ids))
     f.expect("3 audit log line(s)" in msg, "the restore result does not say how many audit lines were put back: %s" % msg[:300])
@@ -4245,12 +4260,13 @@ def t_e12_audit():
     after = one("SELECT COUNT(*) n FROM audit_log")["n"]
     f.expect(after == before + 1, "audit lines before %s, after %s: expected exactly one new line (the put-back note)" % (before, after))
     f.expect(one("SELECT COUNT(*) n FROM audit_log WHERE action = 'restore_audit_back'")["n"] >= 1, "the put-back left no audit line of its own")
-    f.expect(not allq("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE 'audit\\_keep\\_%%'"),
-             "the temporary copy of the audit log is still there")
+    f.expect(not allq("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE 'hist\\_keep\\_%%'"),
+             "a temporary copy of a history table is still there")
     # control: restoring a backup taken now loses no audit line and says nothing about it
     name2 = _raw_dump_gz("manual")
     st2 = _job_restore(name2)
     f.expect("audit log line(s)" not in (st2.get("msg") or ""), "a lossless restore claims it put audit lines back")
+    f.expect(one("SELECT COUNT(*) n FROM restore_runs")["n"] == runs0 + 2, "restore_runs should hold one line per restore (%d), has %s" % (runs0 + 2, one("SELECT COUNT(*) n FROM restore_runs")["n"]))
     f.done()
 
 
