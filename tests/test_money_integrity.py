@@ -4489,7 +4489,7 @@ def t_u06():
 
 
 # ----------------------------------------------------------------------------------------------- N-14: secrets stored as readable text
-@test("N14.secrets_warning", "N-14: an administrator is told on the Settings pages and the dashboard when secret settings are not encrypted (no key or no cryptography)", kind="control")
+@test("N14.secrets_warning", "N-14: an administrator is told on the Settings pages when secret settings are not encrypted (no key or no cryptography)", kind="control")
 def t_n14():
     db = X["db"]
     f = Failures()
@@ -4507,8 +4507,6 @@ def t_n14():
         f.expect("python3-cryptography" in db.secrets_unprotected(), "an invalid key is not named")
         page = client(admin_id()).get("/settings/bkash-sms").get_data(as_text=True)
         f.expect("Secrets not encrypted" in page, "the Settings page shows no warning to the administrator")
-        dash = client(admin_id()).get("/").get_data(as_text=True)
-        f.expect("NOT encrypted" in dash, "the dashboard shows no warning to the administrator")
         reseller = client(X["reseller"]).get("/").get_data(as_text=True)
         f.expect("NOT encrypted" not in reseller and "Secrets not encrypted" not in reseller, "a reseller sees the warning")
         # with a working key: nothing to say

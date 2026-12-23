@@ -328,6 +328,12 @@ Replaces the earlier plan and its decision and BLOCKED tables (they were owner-d
 * **Transfer:** the profile page's Account group has a **Transfer** button (only for someone with Transfer Subscribers, `usr.transfer`) that moves this one customer to another reseller or the office (`POST /subscribers/<id>/transfer`, the same rules as the list's bulk "Transfer to...": only the signed-in person's own customers, only to people they may give customers to, the new owner's customer limit, open tickets follow, audit line; the customer row is locked first). Balance, payments and ledger are not changed. Test `SUB.profile_transfer`.
 * **bKash SMS Payments list:** the per-row "Why? / repaid outside / Void" controls (added in S6 part 4) were removed at the owner's request. The void route stays; an SMS renewal can still be voided from the Payments list, but an SMS booking that only went into the customer's balance has no button anywhere now.
 
+### Release R33: dashboard design "E violet" (UI, uncommitted)
+
+* **What (owner's choice from the design canvas):** the dashboard has its own violet accent (only this page), rounded cards, number tiles with a coloured left edge, and the first quick action solid. Removed: the "Needs attention" box, the Bandwidth usage and Revenue & collection charts, the subscriber pie chart and the plan ring (plans are now bars).
+* **Note:** with "Needs attention" gone, the dashboard no longer warns about open tickets, low stock, devices or OLTs down, nearly full IP pools, failed messages, or secrets that are unreadable or not encrypted. Each page still shows its own; the secrets warning stays on the Settings pages (`N14.secrets_warning` updated).
+* **Tests:** `tests/test_pages.py` updated (no attention box, no removed charts, collapse toggle count 6/7); all rules hold. Not looked at in a browser.
+
 ## 6. Findings register: current status
 
 Statuses use the audit's words. A finding not listed in a release stays as it was in the audit: OPEN or UNVERIFIED. *Corrected 2026-12-23:* E13 and the phase rows S4, S5 and S6 above had not been brought up to date after their releases; they now say what the releases say. Original severities are in

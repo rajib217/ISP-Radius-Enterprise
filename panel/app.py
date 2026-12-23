@@ -695,7 +695,7 @@ def dashboard():
                         "COALESCE(p.label, p.name) AS plan_label FROM subscribers s LEFT JOIN plans p ON p.id = s.plan_id "
                         + where + "ORDER BY s.expiry_date, s.username LIMIT %s OFFSET %s",
                         names + [per, exp_pg["offset"]]) if names else []
-        return render_template("dashboard.html", seller=True, tabs=tabs, tab=tab, td=tabdata, attention=core.attention(),
+        return render_template("dashboard.html", seller=True, tabs=tabs, tab=tab, td=tabdata,
                                notices=_notices(), my_expiring=my_expiring, exp_pg=exp_pg,
                                exp_keep={"tab": tab} if request.args.get("tab") else {}, today=date.today())
     st = q("SELECT COUNT(*) AS total, "
@@ -736,15 +736,13 @@ def dashboard():
         "money": money,
         "bw": core.can("online"),
         "now": dash.throughput_now() if core.can("online") else None,
-        "traffic": dash.traffic_series("24h") if core.can("online") else None,
-        "revenue6": dash.revenue_6m() if money else None,
         "mix": dash.status_mix(),
     }
     return render_template("dashboard.html", stats=stats, online=online, peak=peak, series=series,
                            plan_mix=plan_mix, v3=v3,
                            auth_ok=n(auth.get("Access-Accept")), auth_bad=n(auth.get("Access-Reject")),
                            plans=plans, by_nas=by_nas, rejects=rejects, expiring=expiring,
-                           revenue=revenue, server=server_info(), attention=core.attention(),
+                           revenue=revenue, server=server_info(),
                            notices=_notices(), maint=maint_health() if g.me["role"] == "admin" else None,
                            seller=False, tabs=tabs, tab=tab, td=tabdata)
 

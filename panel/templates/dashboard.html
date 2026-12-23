@@ -2,6 +2,7 @@
 {% from "_macros.html" import icon, money, pager with context %}
 {% block title %}Dashboard{% endblock %}
 {% block content %}
+<div class="dash-v">
 <div class="page-head">
   <div><h1>Dashboard</h1><p class="sub">{{ today.strftime('%A, %d %B %Y') }}</p></div>
 </div>
@@ -20,13 +21,6 @@
 {% if me.role in ('reseller', 'subreseller', 'retailer') %}<a class="btn primary" href="{{ url_for('add_balance') }}">{{ icon('wallet') }}Add Balance</a>{% endif %}
 </div>
 
-{% set todo = attention|selectattr('c')|list %}
-{% if todo %}
-<section class="panel" style="margin-bottom:16px"><div class="attn" role="list" aria-label="Needs attention">
-  <span class="muted" style="align-self:center">Needs attention</span>
-  {% for a in todo %}<a role="listitem" href="{{ url_for(a.endpoint, **a.args) }}">{{ icon('alert') }}{{ a.label }}: {{ a.c }}</a>{% endfor %}
-</div></section>
-{% endif %}
 
 {% if not seller %}
 {# ---- v3: key numbers ---- #}
@@ -60,7 +54,7 @@
   <div class="panel-body">
     <div class="tabs">{% for k, label in tabs %}<a class="{{ 'on' if k == tab }}" href="{{ url_for('dashboard', tab=k) }}">{{ label }}</a>{% endfor %}</div>
     {% if td.cards %}
-    <div class="split-stats {{ 'with-pie' if td.pie }}">
+    <div class="split-stats">
       <div class="statgrid">
         {% for c in td.cards %}
         {% set money = td.money or 'Expected' in c[0] %}
@@ -71,7 +65,6 @@
           <span class="st-s">{{ c[2] }}</span>
         </a>{% endfor %}
       </div>
-      {% if td.pie %}<div><h3 class="mini">Subscriber pie chart</h3><div class="chart" data-kind="donut" data-src="pie"></div><script type="application/json" id="pie">{{ td.pie|tojson }}</script></div>{% endif %}
     </div>
     {% endif %}
     {% for title, cid, ch in td.charts or [] %}
@@ -135,8 +128,11 @@
   <section class="panel c-5" id="dash-plan-mix">
     <div class="panel-head"><h2>Customers by plan</h2><a class="aside" href="{{ url_for('plans') }}">Manage plans</a><button type="button" class="panel-toggle" data-panel-toggle="dash-plan-mix" data-label="Customers by plan" aria-expanded="true" aria-controls="dash-plan-mix" aria-label="Collapse Customers by plan">{{ icon('chevron-down') }}</button></div>
     <div class="panel-body">
-      <div class="chart" data-kind="donut" data-src="plan-mix"></div>
-      <script type="application/json" id="plan-mix">{{ plan_mix|tojson }}</script>
+      {% set plan_top = plan_mix["items"]|map(attribute='value')|max if plan_mix["items"] else 0 %}
+      <ul class="list bars">
+        {% for p in plan_mix["items"] %}<li><span class="grow"><b>{{ p.name }}</b></span><span class="meter" role="presentation"><i style="width: {{ (100 * p.value / plan_top)|round|int if plan_top else 0 }}%"></i></span><span class="nowrap"><b>{{ '{:,}'.format(p.value) }}</b></span></li>
+        {% else %}<li><span class="muted">No subscribers yet.</span></li>{% endfor %}
+      </ul>
     </div>
   </section>
 
@@ -183,27 +179,6 @@
     {% else %}<div class="empty"><h3>No refused logins</h3><p>Wrong passwords and blocked accounts will show here.</p></div>{% endif %}
   </section>
 
-  {# usage and money charts sit just above the server panel (owner's layout) #}
-  {% if v3.bw %}
-  <section class="panel c-12" id="dash-bandwidth">
-    <div class="panel-head"><h2>Bandwidth usage</h2>
-      <div class="seg-tabs" role="tablist" aria-label="Time range" data-traffic-tabs data-target="traffic-chart" data-url="{{ url_for('api_traffic') }}">
-        {% for k, l in (('1h', '1H'), ('24h', '24H'), ('7d', '7D'), ('30d', '30D')) %}<button type="button" role="tab" data-range="{{ k }}" aria-selected="{{ 'true' if k == '24h' else 'false' }}">{{ l }}</button>{% endfor %}
-      </div>
-      <button type="button" class="panel-toggle" data-panel-toggle="dash-bandwidth" data-label="Bandwidth usage" aria-expanded="true" aria-controls="dash-bandwidth" aria-label="Collapse Bandwidth usage">{{ icon('chevron-down') }}</button>
-    </div>
-    <div class="panel-body"><div class="chart" id="traffic-chart" data-kind="area" data-src="traffic-data" aria-label="Download and upload throughput"></div>
-      <script type="application/json" id="traffic-data">{{ v3.traffic|tojson }}</script></div>
-  </section>
-  {% endif %}
-  {% if v3.money %}
-  <section class="panel c-12" id="dash-revenue">
-    <div class="panel-head"><h2>Revenue &amp; collection</h2><span class="aside" title="Older months are estimated from the customers who are active now">Last 6 months · not collected is estimated</span><button type="button" class="panel-toggle" data-panel-toggle="dash-revenue" data-label="Revenue &amp; collection" aria-expanded="true" aria-controls="dash-revenue" aria-label="Collapse Revenue &amp; collection">{{ icon('chevron-down') }}</button></div>
-    <div class="panel-body"><div class="chart" data-kind="bars" data-src="revenue-6m" aria-label="Collected and not collected per month"></div>
-      <script type="application/json" id="revenue-6m">{{ v3.revenue6|tojson }}</script></div>
-  </section>
-  {% endif %}
-
   {% if server and me.role == 'admin' %}
   {# Live: app.js polls /api/server every 5 seconds while this tab is visible and the panel is open; the last 5 minutes
      stay in the browser only. The first numbers come from the page, CPU % from the second answer (about 1 s later). #}
@@ -241,4 +216,5 @@
 </div>
 {% endif %}
 {% include "_export_dialog.html" %}
+</div>
 {% endblock %}

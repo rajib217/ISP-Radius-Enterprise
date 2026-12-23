@@ -3527,3 +3527,22 @@ img, video, iframe { max-width: 100%; }
   .sv2-hero-acts { width: 100%; } .sv2-hero-acts > .btn, .sv2-hero-acts .sv-more { flex: 1 1 120px; } .sv2-hero-acts .sv-more summary { justify-content: center; }
   .sv2-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+
+/* ---- Dashboard (design "E violet", 2026-12-23): its own violet accent, rounded cards, coloured number tiles. Only this page. ---- */
+.dash-v { --accent: #6D28D9; --accent-hover: #5B21B6; --accent-soft: #EFE7FD; --accent-ring: rgb(109 40 217 / .35);
+  --fiber: var(--accent); --fiber-deep: var(--accent-hover); --fiber-soft: var(--accent-soft); }
+:root:has(.dash-v) { --bg: #F6F3FF; }
+:root[data-theme="dark"] .dash-v { --accent: #B197FC; --accent-hover: #C4B5FD; --accent-soft: rgb(167 139 250 / .18); --accent-ring: rgb(167 139 250 / .45); }
+:root[data-theme="dark"]:has(.dash-v) { --bg: #0E0A1B; --surface: #171127; --surface-2: #221A38; --border: #31264F; }
+.dash-v .panel, .dash-v .kcard { border-radius: 16px; box-shadow: 0 1px 2px rgb(30 20 70 / .05), 0 6px 18px -12px rgb(30 20 70 / .25); }
+.dash-v .quick .btn.primary, .dash-v .quick a.btn.primary { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px; }
+.dash-v .quick .btn.primary .i { color: var(--accent); }
+.dash-v .quick > .btn.primary:first-child { background: var(--accent); border-color: var(--accent); color: #fff; }
+.dash-v .quick > .btn.primary:first-child .i { color: inherit; }
+:root[data-theme="dark"] .dash-v .quick > .btn.primary:first-child { color: #150A33; }
+.dash-v .stat { border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 12px; background: var(--surface); }
+.dash-v .stat.green { border-left-color: var(--online); }
+.dash-v .stat.red, .dash-v .stat.rose { border-left-color: var(--offline); }
+.dash-v .stat.amber { border-left-color: var(--expiring); }
+.dash-v .list.bars .meter i { background: var(--accent); }

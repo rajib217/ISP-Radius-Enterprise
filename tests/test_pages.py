@@ -2560,8 +2560,11 @@ def check_rules(flask_app, ids):
             "VALUES (%s, %s, %s, '10.9.66.9', %s, NOW(), NOW())", ("ci-pf%d" % _k, "ci-pf%d-u" % _k, "ci.pf%d" % _k, "10.66.1.%d" % _k))
     _pp = adm.get("/ip-pools").get_data(as_text=True)
     _pd = adm.get("/").get_data(as_text=True)
-    check("Nearly full" in _pp and "ci-pool-full" in _pp and "90% full or more" in _pp and "IP pools 90%+ full: 1" in _pd,
-          "an IP pool 90% full or more is flagged on IP Pools and in the dashboard's Needs attention")
+    check("Nearly full" in _pp and "ci-pool-full" in _pp and "90% full or more" in _pp,
+          "an IP pool 90% full or more is flagged on IP Pools")
+    check('class="dash-v"' in _pd and "Needs attention" not in _pd and "Bandwidth usage" not in _pd and "Revenue &amp; collection" not in _pd
+          and 'data-kind="donut"' not in _pd and "Customers by plan" in _pd and "Reports &amp; Statistics" in _pd,
+          "dashboard: the violet layout, with no Needs attention, bandwidth, revenue or ring charts")
     run("DELETE FROM radacct WHERE acctuniqueid LIKE 'ci-pf%%-u'")
     run("DELETE FROM ip_pools WHERE name = 'ci-pool-full'")
     # ---- Bulk jobs: a bulk action is logged with what worked and the sessions it could not disconnect (queue again)
@@ -6293,9 +6296,9 @@ def check_rules(flask_app, ids):
           and 'data-confirm="Close the ticked tickets?"' in _tick and "data-bulk-apply" in _subs,
           "bulk ticket Resolve/Close ask first (only Resolve tells the customer), and the subscriber bulk Apply names its action")
     _dash_src = open(os.path.join(ROOT, "panel", "templates", "dashboard.html"), encoding="utf-8").read()
-    check(_dash.count("data-panel-toggle") == 8 and _dash_src.count("data-panel-toggle") == 9
+    check(_dash.count("data-panel-toggle") == 6 and _dash_src.count("data-panel-toggle") == 7
           and 'aria-current="page"' in _sett and 'class="set-nav-d"' in _sett,
-          "the dashboard has a collapse toggle on every section (8 for the office, 9 in the template incl. the sellers' own list), "
+          "the dashboard has a collapse toggle on every section (6 for the office, 7 in the template incl. the sellers' own list; the bandwidth and revenue panels were removed), "
           "and Settings marks the open page and collapses its long nav on phones")
     _css = open(os.path.join(ROOT, "panel", "static", "css", "app.css"), encoding="utf-8").read()
     _cjs = open(os.path.join(ROOT, "panel", "static", "js", "charts.js"), encoding="utf-8").read()
