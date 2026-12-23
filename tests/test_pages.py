@@ -2565,6 +2565,8 @@ def check_rules(flask_app, ids):
     check('class="dash-v"' in _pd and "Needs attention" not in _pd and "Bandwidth usage" not in _pd and "Revenue &amp; collection" not in _pd
           and 'data-kind="donut"' not in _pd and "Customers by plan" in _pd and "Reports &amp; Statistics" in _pd,
           "dashboard: the violet layout, with no Needs attention, bandwidth, revenue or ring charts")
+    check('data-color="violet"' in _pd and all('data-color-set="%s"' % _c in _pd for _c in ("violet", "blue", "teal", "orange", "crimson"))
+          and "isp-color" in _pd, "dashboard: the panel colour picker offers five colours, violet first")
     run("DELETE FROM radacct WHERE acctuniqueid LIKE 'ci-pf%%-u'")
     run("DELETE FROM ip_pools WHERE name = 'ci-pool-full'")
     # ---- Bulk jobs: a bulk action is logged with what worked and the sessions it could not disconnect (queue again)

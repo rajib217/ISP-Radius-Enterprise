@@ -15,6 +15,20 @@
     });
   });
 
+  /* panel colour: the buttons at the bottom of the dashboard */
+  function markColor() {
+    $$("[data-color-set]").forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.colorSet === document.documentElement.dataset.color)); });
+  }
+  $$("[data-color-set]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      document.documentElement.dataset.color = b.dataset.colorSet;
+      store("isp-color", b.dataset.colorSet);
+      markColor();
+      document.dispatchEvent(new Event("themechange"));
+    });
+  });
+  markColor();
+
   /* desktop: hide the menu for a full-width page (remembered) */
   $$("[data-side-toggle]").forEach(function (b) {
     b.addEventListener("click", function () {

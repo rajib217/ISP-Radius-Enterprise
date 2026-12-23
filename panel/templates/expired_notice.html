@@ -10,6 +10,7 @@
   {# Everything is inline: an expired customer can open nothing but this server (and bKash). #}
   {% from "_macros.html" import money with context %}
   <style>
+    @font-face { font-family: "IBM Plex Sans"; font-weight: 100 700; font-style: normal; font-display: swap; src: url("{{ url_for('static', filename='fonts/ibmplexsans-latin.woff2') }}") format("woff2"); }
     :root { --bg: #eef2f7; --card: #ffffff; --ink: #0f172a; --muted: #5b6b82; --line: #e4e9f1; --soft: #f6f8fb;
       --accent: #2563eb; --accent2: #7c3aed; --bad: #e11d48; --badbg: #fff1f3; --warn: #b45309; --warnbg: #fff7e8;
       --ok: #059669; --bk: #e2136e; --shadow: 0 30px 60px -30px rgb(15 23 42 / .45), 0 8px 20px -12px rgb(15 23 42 / .18); }
@@ -22,7 +23,7 @@
     html { -webkit-text-size-adjust: 100%; }
     body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; align-items: center;
       padding: 0 0 28px; background: var(--bg); color: var(--ink);
-      font: 16px/1.6 "Noto Sans Bengali", "Hind Siliguri", "Nirmala UI", "Vrinda", system-ui, -apple-system, "Segoe UI", sans-serif; }
+      font: 16px/1.6 "IBM Plex Sans", "Noto Sans Bengali", "Hind Siliguri", "Nirmala UI", "Vrinda", system-ui, -apple-system, "Segoe UI", sans-serif; }
     .sky { position: fixed; inset: 0 0 auto; height: 300px; z-index: 0; pointer-events: none;
       background: radial-gradient(120% 90% at 10% 0%, #f43f5e 0%, transparent 55%),
                   radial-gradient(100% 90% at 95% 10%, #7c3aed 0%, transparent 60%),
@@ -69,7 +70,7 @@
     .facts dt { color: var(--muted); font-size: 12.5px; }
     .facts dd { margin: 0; font-weight: 700; font-size: 14.5px; word-break: break-word; }
     .facts .wide { grid-column: 1 / -1; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .mono { font-family: inherit; font-variant-numeric: tabular-nums; }
     .mono.sid { font-family: inherit; font-weight: 600; font-variant-numeric: tabular-nums lining-nums; letter-spacing: .02em; }  /* subscriber ID: the mono 0 read as 8 */
 
     .acts { display: grid; gap: 10px; padding: 20px 20px 4px; }

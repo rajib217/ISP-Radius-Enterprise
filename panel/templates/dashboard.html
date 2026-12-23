@@ -215,6 +215,10 @@
   {% endif %}
 </div>
 {% endif %}
+<div class="color-pick" role="group" aria-label="Panel colour">
+  <b>Panel colour</b>
+  {% for key, label in [('violet', 'Violet'), ('blue', 'Blue'), ('teal', 'Teal'), ('orange', 'Orange'), ('crimson', 'Crimson')] %}<button type="button" data-color-set="{{ key }}" aria-pressed="false"><i aria-hidden="true"></i>{{ label }}</button>{% endfor %}
+</div>
 {% include "_export_dialog.html" %}
 </div>
 {% endblock %}

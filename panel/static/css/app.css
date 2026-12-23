@@ -6,9 +6,9 @@
   color-scheme: light;
 
   /* type */
-  --font-display: "Plus Jakarta Sans", "Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-  --font-ui: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+  --font-display: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  --font-ui: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  --font-mono: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
   --font-taka: "Noto Sans Bengali", "Nirmala UI", "Vrinda", "Shonar Bangla", "Bangla Sangam MN", sans-serif;
   --text-xs: 11px; --text-sm: 13px; --text-base: 14px; --text-lg: 16px; --text-xl: 20px; --text-2xl: 28px;
 
@@ -1772,7 +1772,7 @@ dialog.modal.confirm-dlg { width: min(420px, calc(100vw - 24px)); }
 .pwa-sheet-card { position: relative; width: min(480px, 100%); margin: 0 10px calc(10px + env(safe-area-inset-bottom)); padding: 22px 20px 18px;
   border-radius: 22px; background: var(--surface); color: var(--text); border: 1px solid var(--border);
   box-shadow: 0 -10px 40px -10px rgb(2 6 23 / .45); transform: translateY(110%); transition: transform .32s cubic-bezier(.2, .9, .3, 1.05);
-  font-family: "Noto Sans Bengali", "Hind Siliguri", "Nirmala UI", var(--font-ui, system-ui), sans-serif; }
+  font-family: "IBM Plex Sans", "Noto Sans Bengali", "Hind Siliguri", "Nirmala UI", system-ui, sans-serif; }
 .pwa-sheet.in .pwa-sheet-back { opacity: 1; }
 .pwa-sheet.in .pwa-sheet-card { transform: none; }
 .pwa-sheet-card::before { content: ""; position: absolute; top: 8px; left: 50%; width: 40px; height: 4px; margin-left: -20px; border-radius: 4px; background: var(--border-strong, var(--border)); }
@@ -1821,7 +1821,7 @@ dialog.modal.confirm-dlg { width: min(420px, calc(100vw - 24px)); }
 .notif-list li.expiring .notif-ic { background: var(--warn-soft); color: var(--warn); }
 .notif-list li.expired .notif-ic { background: var(--offline-soft); color: var(--offline-text); }
 .notif-list li.custom .notif-ic { background: var(--accent-soft); color: var(--accent); }
-.notif-main { min-width: 0; flex: 1; font-family: "Noto Sans Bengali", "Hind Siliguri", "Nirmala UI", var(--font-ui, system-ui), sans-serif; }
+.notif-main { min-width: 0; flex: 1; font-family: "IBM Plex Sans", "Noto Sans Bengali", "Hind Siliguri", "Nirmala UI", system-ui, sans-serif; }
 .notif-title { display: flex; align-items: center; gap: 8px; }
 .notif-title b { font-size: 15px; }
 .notif-new { font-size: 11px; font-weight: 700; color: #fff; background: #ef4444; border-radius: 99px; padding: 1px 8px; }
@@ -1831,7 +1831,7 @@ dialog.modal.confirm-dlg { width: min(420px, calc(100vw - 24px)); }
 .notif-toast { position: fixed; left: 50%; top: calc(10px + env(safe-area-inset-top)); z-index: 2500; display: flex; gap: 12px; align-items: center;
   width: min(440px, calc(100% - 20px)); padding: 12px 14px; border-radius: 16px; background: var(--surface); color: var(--text); text-decoration: none;
   border: 1px solid var(--border); box-shadow: 0 16px 40px -12px rgb(2 6 23 / .5); transform: translate(-50%, -140%); transition: transform .35s cubic-bezier(.2, .9, .3, 1.1);
-  font-family: "Noto Sans Bengali", "Hind Siliguri", "Nirmala UI", var(--font-ui, system-ui), sans-serif; }
+  font-family: "IBM Plex Sans", "Noto Sans Bengali", "Hind Siliguri", "Nirmala UI", system-ui, sans-serif; }
 .notif-toast.in { transform: translate(-50%, 0); }
 .notif-toast:hover { text-decoration: none; }
 .notif-toast-ic { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; flex: none; background: var(--accent-soft); color: var(--accent); }
@@ -1843,7 +1843,7 @@ dialog.modal.confirm-dlg { width: min(420px, calc(100vw - 24px)); }
 /* ---- customer portal: "turn on notifications" card ---- */
 .push-card { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 16px; border-radius: 16px; margin-bottom: 14px;
   background: linear-gradient(135deg, var(--accent-soft), var(--surface)); border: 1px solid var(--border);
-  font-family: "Noto Sans Bengali", "Hind Siliguri", "Nirmala UI", var(--font-ui, system-ui), sans-serif; }
+  font-family: "IBM Plex Sans", "Noto Sans Bengali", "Hind Siliguri", "Nirmala UI", system-ui, sans-serif; }
 .push-card[hidden] { display: none; }
 .push-card.on { background: var(--online-soft); }
 .push-ic { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; flex: none; background: var(--accent); color: #fff;
@@ -3530,17 +3530,11 @@ img, video, iframe { max-width: 100%; }
 
 
 /* ---- Dashboard (design "E violet", 2026-12-23): its own violet accent, rounded cards, coloured number tiles. Only this page. ---- */
-.dash-v { --accent: #6D28D9; --accent-hover: #5B21B6; --accent-soft: #EFE7FD; --accent-ring: rgb(109 40 217 / .35);
-  --fiber: var(--accent); --fiber-deep: var(--accent-hover); --fiber-soft: var(--accent-soft); }
-:root:has(.dash-v) { --bg: #F6F3FF; }
-:root[data-theme="dark"] .dash-v { --accent: #B197FC; --accent-hover: #C4B5FD; --accent-soft: rgb(167 139 250 / .18); --accent-ring: rgb(167 139 250 / .45); }
-:root[data-theme="dark"]:has(.dash-v) { --bg: #0E0A1B; --surface: #171127; --surface-2: #221A38; --border: #31264F; }
 .dash-v .panel, .dash-v .kcard { border-radius: 16px; box-shadow: 0 1px 2px rgb(30 20 70 / .05), 0 6px 18px -12px rgb(30 20 70 / .25); }
 .dash-v .quick .btn.primary, .dash-v .quick a.btn.primary { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px; }
 .dash-v .quick .btn.primary .i { color: var(--accent); }
-.dash-v .quick > .btn.primary:first-child { background: var(--accent); border-color: var(--accent); color: #fff; }
+.dash-v .quick > .btn.primary:first-child { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .dash-v .quick > .btn.primary:first-child .i { color: inherit; }
-:root[data-theme="dark"] .dash-v .quick > .btn.primary:first-child { color: #150A33; }
 .dash-v .stat { border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 12px; background: var(--surface); }
 .dash-v .stat.green { border-left-color: var(--online); }
 .dash-v .stat.red, .dash-v .stat.rose { border-left-color: var(--offline); }
@@ -3549,21 +3543,14 @@ img, video, iframe { max-width: 100%; }
 
 
 /* ---- Subscribers list (design "S1", 2026-12-23): the dashboard's violet look (.dash-v) on the list page. ---- */
-.subs-v .subs-tools [data-open="add-drawer"] { box-shadow: 0 1px 2px rgb(109 40 217 / .25), 0 6px 14px -6px rgb(109 40 217 / .45); }
-:root[data-theme="dark"] .subs-v .subs-tools .btn.primary[data-open="add-drawer"] { color: #150A33; }
 .subs-v .subs-panel { overflow: hidden; }
 .subs-v .quickbar .seg-tabs { background: var(--surface-2); border-radius: 12px; padding: 4px; }
 .subs-v .quickbar .seg-tabs a { border-radius: 9px; }
 .subs-v .quickbar .seg-tabs a[aria-current="page"] { color: var(--accent); }
 
 /* ---- Side menu (design "M1" + "T4", 2026-12-23): white violet menu on every page, heavier and sharper type.
-   The variables sit on .side so the rest of each page keeps its own colours. ---- */
-@font-face { font-family: "IBM Plex Sans"; font-weight: 600 700; font-style: normal; font-display: swap; src: url("../fonts/ibmplexsans-latin.woff2") format("woff2"); }
-.side { --side-bg: #FFFFFF; --side-ink: #332B52; --side-ink-strong: #0F0826; --side-line: #D5CBF0; --side-hover: #F4EFFE; --side-active: #E9DDFF; --side-icon-on: #4C1D95; --side-on-ink: #4C1D95;
-  --accent: #6D28D9; --accent-soft: #EFE7FD; --accent-ring: rgb(109 40 217 / .35);
-  font-family: "IBM Plex Sans", var(--font); -webkit-font-smoothing: antialiased; }
-:root[data-theme="dark"] .side { --side-bg: #120C22; --side-ink: #D3CCEB; --side-ink-strong: #FFFFFF; --side-line: #3A2D5E; --side-hover: rgb(167 139 250 / .14); --side-active: rgb(167 139 250 / .28); --side-icon-on: #FFFFFF; --side-on-ink: #FFFFFF;
-  --accent: #B197FC; --accent-soft: rgb(167 139 250 / .20); --accent-ring: rgb(167 139 250 / .45); }
+   Its colours come from the panel colour below. ---- */
+.side { font-family: var(--font); }
 .side .brand b, .side .who b { font-weight: 700; font-size: 15px; }
 .side .brand small, .side .who small { font-weight: 600; }
 .side .brand-mark .ring-outer, .side .brand-mark .ring-inner { stroke: var(--accent); }
@@ -3576,3 +3563,50 @@ img, video, iframe { max-width: 100%; }
 .side .nav-sub a { font-weight: 600; font-size: 14px; border-radius: 5px; }
 .side .nav .nav-sub a.on { background: var(--accent-soft); color: var(--side-on-ink); font-weight: 700; }
 .side .side-foot .links a, .side .side-foot .links button { font-weight: 600; border-radius: 6px; }
+
+/* ---- Panel colours and type (2026-12-23). <html data-color="..."> on the signed-in panel only (not login or portal);
+   the picker at the bottom of the dashboard stores the choice in this browser. ---- */
+@font-face { font-family: "IBM Plex Sans"; font-weight: 100 700; font-style: normal; font-display: swap; src: url("../fonts/ibmplexsans-latin.woff2") format("woff2"); }
+body { -webkit-font-smoothing: antialiased; }
+:root[data-color="violet"] { --accent: #6D28D9; --accent-hover: #5B21B6; --accent-soft: #EFE7FD; --accent-ring: rgb(109 40 217 / .35); --info-text: #5B21B6;
+  --bg: #F6F3FF; --border: #E4DCF7; --border-strong: #D5CBF0; --text: #0F0826; --surface-2: #EFE7FD;
+  --side-bg: #FFFFFF; --side-ink: #332B52; --side-ink-strong: #0F0826; --side-line: #D5CBF0; --side-hover: #EFE7FD; --side-active: #E9DDFF; --side-icon-on: #4C1D95; --side-on-ink: #4C1D95; }
+:root[data-color="violet"][data-theme="dark"] { --accent: #B197FC; --accent-hover: #C4B5FD; --accent-soft: rgb(167 139 250 / .18); --accent-ring: rgb(167 139 250 / .45); --info-text: #B197FC; --on-accent: #150A33;
+  --bg: #0E0A1B; --surface: #171127; --surface-2: #221A38; --border: #31264F; --border-strong: #453870; --text: #F3F4F8;
+  --side-bg: #120C22; --side-ink: #C9CEDC; --side-ink-strong: #FFFFFF; --side-line: #31264F; --side-hover: rgb(167 139 250 / .18); --side-active: rgb(167 139 250 / .18); --side-icon-on: #FFFFFF; --side-on-ink: #FFFFFF; }
+:root[data-color="blue"] { --accent: #1D4ED8; --accent-hover: #1E40AF; --accent-soft: #E3EBFD; --accent-ring: rgb(29 78 216 / .35); --info-text: #1E40AF;
+  --bg: #F4F7FE; --border: #D3DDF5; --border-strong: #BCCBEF; --text: #0B1433; --surface-2: #E3EBFD;
+  --side-bg: #FFFFFF; --side-ink: #26304F; --side-ink-strong: #0B1433; --side-line: #BCCBEF; --side-hover: #E3EBFD; --side-active: #D9E4FD; --side-icon-on: #1E40AF; --side-on-ink: #1E40AF; }
+:root[data-color="blue"][data-theme="dark"] { --accent: #8FB0FF; --accent-hover: #AFC6FF; --accent-soft: rgb(143 176 255 / .18); --accent-ring: rgb(143 176 255 / .45); --info-text: #8FB0FF; --on-accent: #081233;
+  --bg: #080D1C; --surface: #101830; --surface-2: #17213F; --border: #263455; --border-strong: #384A75; --text: #F3F4F8;
+  --side-bg: #0C1226; --side-ink: #C9CEDC; --side-ink-strong: #FFFFFF; --side-line: #263455; --side-hover: rgb(143 176 255 / .18); --side-active: rgb(143 176 255 / .18); --side-icon-on: #FFFFFF; --side-on-ink: #FFFFFF; }
+:root[data-color="teal"] { --accent: #0F766E; --accent-hover: #115E59; --accent-soft: #D9F2EE; --accent-ring: rgb(15 118 110 / .35); --info-text: #115E59;
+  --bg: #F1F9F8; --border: #C9E4E0; --border-strong: #AFD6D0; --text: #08211F; --surface-2: #D9F2EE;
+  --side-bg: #FFFFFF; --side-ink: #1F3D3A; --side-ink-strong: #08211F; --side-line: #AFD6D0; --side-hover: #D9F2EE; --side-active: #CCEDE7; --side-icon-on: #115E59; --side-on-ink: #115E59; }
+:root[data-color="teal"][data-theme="dark"] { --accent: #5EEAD4; --accent-hover: #99F6E4; --accent-soft: rgb(94 234 212 / .16); --accent-ring: rgb(94 234 212 / .45); --info-text: #5EEAD4; --on-accent: #042420;
+  --bg: #061312; --surface: #0D201E; --surface-2: #142C29; --border: #1F3D3A; --border-strong: #2F5753; --text: #F3F4F8;
+  --side-bg: #091A18; --side-ink: #C9CEDC; --side-ink-strong: #FFFFFF; --side-line: #1F3D3A; --side-hover: rgb(94 234 212 / .16); --side-active: rgb(94 234 212 / .16); --side-icon-on: #FFFFFF; --side-on-ink: #FFFFFF; }
+:root[data-color="orange"] { --accent: #C2410C; --accent-hover: #9A3412; --accent-soft: #FDE7DA; --accent-ring: rgb(194 65 12 / .35); --info-text: #9A3412;
+  --bg: #FFF7F2; --border: #F2D8C8; --border-strong: #E8C3AB; --text: #2A1206; --surface-2: #FDE7DA;
+  --side-bg: #FFFFFF; --side-ink: #4A2A1A; --side-ink-strong: #2A1206; --side-line: #E8C3AB; --side-hover: #FDE7DA; --side-active: #FCDDCB; --side-icon-on: #9A3412; --side-on-ink: #9A3412; }
+:root[data-color="orange"][data-theme="dark"] { --accent: #FDBA8C; --accent-hover: #FED7AA; --accent-soft: rgb(253 186 140 / .16); --accent-ring: rgb(253 186 140 / .45); --info-text: #FDBA8C; --on-accent: #2A0F03;
+  --bg: #140B07; --surface: #21130C; --surface-2: #2E1B11; --border: #45291A; --border-strong: #613C28; --text: #F3F4F8;
+  --side-bg: #1A0F09; --side-ink: #C9CEDC; --side-ink-strong: #FFFFFF; --side-line: #45291A; --side-hover: rgb(253 186 140 / .16); --side-active: rgb(253 186 140 / .16); --side-icon-on: #FFFFFF; --side-on-ink: #FFFFFF; }
+:root[data-color="crimson"] { --accent: #BE123C; --accent-hover: #9F1239; --accent-soft: #FCE1E8; --accent-ring: rgb(190 18 60 / .35); --info-text: #9F1239;
+  --bg: #FEF5F7; --border: #F1CFD8; --border-strong: #E6B5C2; --text: #2A0712; --surface-2: #FCE1E8;
+  --side-bg: #FFFFFF; --side-ink: #4A1E2B; --side-ink-strong: #2A0712; --side-line: #E6B5C2; --side-hover: #FCE1E8; --side-active: #FBD5DF; --side-icon-on: #9F1239; --side-on-ink: #9F1239; }
+:root[data-color="crimson"][data-theme="dark"] { --accent: #FDA4AF; --accent-hover: #FECDD3; --accent-soft: rgb(253 164 175 / .16); --accent-ring: rgb(253 164 175 / .45); --info-text: #FDA4AF; --on-accent: #3A0512;
+  --bg: #14070B; --surface: #220D14; --surface-2: #30121C; --border: #4A1E2B; --border-strong: #6B2E3F; --text: #F3F4F8;
+  --side-bg: #1A090E; --side-ink: #C9CEDC; --side-ink-strong: #FFFFFF; --side-line: #4A1E2B; --side-hover: rgb(253 164 175 / .16); --side-active: rgb(253 164 175 / .16); --side-icon-on: #FFFFFF; --side-on-ink: #FFFFFF; }
+:root[data-color][data-theme="dark"] .btn.primary:not(.green):not(.red):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+:root[data-color] .subs-tools [data-open="add-drawer"], :root[data-color] .ptab.on { box-shadow: 0 4px 12px -4px var(--accent-ring); }
+.color-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); }
+.color-pick > b { margin-right: 6px; }
+.color-pick button { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-md); font: inherit; font-weight: 600; cursor: pointer; }
+.color-pick button i { width: 18px; height: 18px; border-radius: 50%; background: var(--sw); }
+.color-pick button[aria-pressed="true"] { border-color: var(--sw); box-shadow: 0 0 0 2px var(--sw); }
+.color-pick [data-color-set="violet"] { --sw: #6D28D9; }
+.color-pick [data-color-set="blue"] { --sw: #1D4ED8; }
+.color-pick [data-color-set="teal"] { --sw: #0F766E; }
+.color-pick [data-color-set="orange"] { --sw: #C2410C; }
+.color-pick [data-color-set="crimson"] { --sw: #BE123C; }
