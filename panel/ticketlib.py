@@ -8,6 +8,7 @@
 
 Everything takes an open cursor, so callers decide when to commit.
 """
+import tracelog
 import hashlib
 import math
 from datetime import datetime, timedelta
@@ -129,7 +130,8 @@ def active_outages(cur, area=None):
         else:
             cur.execute("SELECT * FROM outages WHERE active = 1 AND (area = '' OR area = %s) ORDER BY id DESC", (area or "",))
         return cur.fetchall()
-    except Exception:             # table missing until update.sh has applied the schema
+    except Exception as _exc:             # table missing until update.sh has applied the schema
+        tracelog.swallowed("ticketlib.active_outages", _exc)
         return []
 
 
@@ -209,7 +211,8 @@ def save_work(cur, where, params=()):
                     "first_reply_at = VALUES(first_reply_at), source = VALUES(source), to_office = VALUES(to_office), "
                     "raw_due_at = VALUES(raw_due_at), saved_at = NOW()", tuple(params))
         return cur.rowcount
-    except Exception:                  # the table appears after update.sh: never block a delete for it
+    except Exception as _exc:                  # the table appears after update.sh: never block a delete for it
+        tracelog.swallowed("ticketlib.save_work", _exc)
         return 0
 
 
@@ -280,7 +283,8 @@ def month_stats(cur, limit=12):
         cur.execute("SELECT * FROM ticket_month_stats WHERE month IN (SELECT month FROM (SELECT DISTINCT month FROM ticket_month_stats "
                     "ORDER BY month DESC LIMIT %s) m) ORDER BY month DESC, kind, n DESC", (limit,))
         rows = cur.fetchall()
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("ticketlib.month_stats", _exc)
         return []
     out, by = [], {}
     for r in rows:

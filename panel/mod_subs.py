@@ -500,6 +500,7 @@ def activate_one(sub, plan, days, from_balance, method, received, custom=False, 
     free: the administrator's custom expiry with Payment off - only the date moves; the customer pays nothing and their
     balance is not touched (the seller who owns the customer still pays their own cost, as for any activation)."""
     plan_id = plan["id"]
+    q("SELECT id FROM subscribers WHERE id = %s FOR UPDATE", (sub["id"],), one=True)   # customer before any seller (audit B6)
     price = 0.0 if free else customer_price(sub, plan, days)
     if free:
         from_balance, received = False, 0.0
@@ -589,6 +590,7 @@ def _names(rows, limit=8):
 
 
 @route("/subscribers/mass-activate", module="subscribers", methods=["POST"])
+@core.admin_enters_payments
 def subscribers_mass_activate():
     """Mass Activation: renew every ticked customer on their current package or a chosen one.
       balance: only customers whose balance covers the price are activated (paid from the balance), others skipped
@@ -621,10 +623,19 @@ def subscribers_mass_activate():
     notify = f.get("notify") == "on"
     done, low, no_plan, not_allowed, bad_date, other = [], [], [], [], [], []
     stopped = ""
+    core.op_check()                    # the form's request key must be valid before anything is booked
+    already = []
     for sub in subs:
+        try:                           # one key row per customer: a re-sent form skips the customers already done (audit E13)
+            core.set_op("mass_activate", sub["id"], sub["id"])
+            core.lock_customer(sub["id"])
+        except core.OpReplay:
+            already.append(sub["username"])
+            continue
         plan = chosen or _plan(sub["plan_id"])
         if not plan:
             no_plan.append(sub["username"])
+            get_db().rollback()
             continue
         if not core.plan_allowed(plan["id"], sub["plan_id"]):
             not_allowed.append(sub["username"])
@@ -653,6 +664,7 @@ def subscribers_mass_activate():
                 stopped = res["error"]
                 break
             other.append(sub["username"])
+    get_db().rollback()                # a customer that was skipped has no booking: his key row must not be saved
     audit("mass_activation", "%d subscribers" % len(done), "%s, %s" % (dict(MASS_METHODS)[mode],
                                                                          (chosen["label"] or chosen["name"]) if chosen else "current package"))
     import mod_bulkjobs
@@ -669,17 +681,20 @@ def subscribers_mass_activate():
                       (other, "balance changed meanwhile, try again")):
         if rows:
             flash("Skipped %d (%s): %s." % (len(rows), why, _names(rows)), "warn")
+    if already:
+        flash("Skipped %d (already saved by this form): %s." % (len(already), _names(already)), "warn")
     if stopped:
         flash("Stopped after %d: %s" % (len(done), stopped), "error")
-    if not done and not stopped and not any((low, no_plan, not_allowed, bad_date, other)):
+    if not done and not stopped and not already and not any((low, no_plan, not_allowed, bad_date, other)):
         flash("Nobody was activated.", "warn")
     return redirect(back)
 
 
-MASS_PAY_METHODS = ("cash", "bKash", "Nagad", "bank", "other")
+MASS_PAY_METHODS = ("cash", "Nagad", "bank", "other")        # bKash is not here: one TrxID cannot pay many customers (S5b, policy D14)
 
 
 @route("/subscribers/mass-payment", module="subscribers", methods=["POST"])
+@core.admin_enters_payments
 def subscribers_mass_payment():
     """Mass Payment: add the same amount to the balance of every ticked customer (Ledger: Balance Topup). A seller pays
     it from their own balance, as with Add Balance on one customer. Activation can then take it from the balance."""
@@ -698,8 +713,15 @@ def subscribers_mass_payment():
         flash("Choose a method and enter an amount above zero.", "error")
         return redirect(back)
     seller = g.me["role"] in core.SELLER_ROLES
-    done, stopped = [], ""
+    done, stopped, already = [], "", []
+    core.op_check()
     for sub in subs:
+        try:                           # one key row per customer (audit E13)
+            core.set_op("mass_payment", sub["id"], sub["id"])
+            core.lock_customer(sub["id"])
+        except core.OpReplay:
+            already.append(sub["username"])
+            continue
         if seller:
             ok, have = core.seller_pays(amount, "Mass payment to %s" % sub["username"])
             if not ok:
@@ -723,20 +745,34 @@ def subscribers_mass_payment():
         done.append(sub["username"])
     if done:
         flash("%.2f added to the balance of %d subscriber(s)." % (amount, len(done)), "success")
+    if already:
+        flash("Skipped %d (already saved by this form): %s." % (len(already), _names(already)), "warn")
     if stopped:
         flash("Stopped after %d: %s. Add balance to yourself first." % (len(done), stopped), "error")
     return redirect(back)
 
 
 @route("/subscribers/activate", module="subscribers", methods=["POST"])
+@core.admin_enters_payments
+@core.money_retry
+@core.idempotent("activate")
 def subscriber_activate():
     f = request.form
     back = core.safe_next(f.get("next")) or url_for("subscriber_activation")
-    sub = q("SELECT * FROM subscribers WHERE username = %s", (f.get("username", "").strip(),), one=True)
+    found = q("SELECT id FROM subscribers WHERE username = %s", (f.get("username", "").strip(),), one=True)
+    sub = core.lock_customer(found["id"]) if found else None      # lock first, then read him as he is now (audit B6, E4)
     if not sub:
         flash("Choose a subscriber from the list.", "error")
         return redirect(back)
     _own(sub)
+    seen = f.get("seen_expiry")
+    now_exp = sub["expiry_date"].isoformat() if sub.get("expiry_date") else ""
+    if seen is not None and seen != now_exp:
+        # the page showed another expiry: a collection, another activation or a renewal changed it while the page was open (audit D2)
+        get_db().rollback()
+        flash("%s was renewed or changed while this page was open (expiry now %s, the page showed %s). Nothing was saved: open the customer again, check, then activate if it is still needed."
+              % (sub["username"], now_exp or "none", seen or "none"), "error")
+        return redirect(back)
     try:
         plan_id = int(f.get("plan_id") or sub["plan_id"] or 0)
     except ValueError:
@@ -777,10 +813,27 @@ def subscriber_activate():
         return redirect(back)
     # the administrator's custom expiry with Payment off: only the date moves, nothing is taken from the customer
     free = custom and not paying and g.me["role"] == "admin"
+    note = f.get("note", "").strip()
+    trx = None
+    if not from_balance and not free:
+        try:                           # S5b: bKash money needs its TrxID, claimed after the customer lock and before the seller is charged
+            trx = core.bkash_pre_claim(method, "payment")
+        except core.TrxRefused as e:
+            get_db().rollback()
+            flash("%s Nothing was changed." % e, "error")
+            return redirect(back)
+        if trx:
+            note = ("bKash TrxID %s. %s" % (trx, note)).strip()
     res = activate_one(sub, plan, days, from_balance, method, received, custom,
-                       custom_time if custom else "", f.get("note", "").strip(), free=free)
+                       custom_time if custom else "", note, free=free)
     if not res["ok"]:
         flash(res["error"], "error")
+        return redirect(back)
+    try:
+        core.bkash_bind(trx, "payment", g.get("last_payment") or 0, received)
+    except core.TrxRefused as e:
+        get_db().rollback()
+        flash("%s Nothing was changed." % e, "error")
         return redirect(back)
     commit()
     new_expiry, new_time = res["expiry"], res["time"]
@@ -890,7 +943,11 @@ def _charge(cid):
 
 
 @route("/subscribers/charges/<int:cid>/paid", module="subscribers", methods=["POST"])
+@core.admin_enters_payments
+@core.money_retry
+@core.idempotent("charge_paid", target=lambda k: k["cid"])
 def charge_paid(cid):
+    core.lock_customer(_charge(cid)["subscriber_id"])      # the customer first (audit U-07)
     row = _charge(cid)
     with get_db().cursor() as cur:
         # only the request that turns it from unpaid to paid records the payment (a double click / second tab adds none)
@@ -907,8 +964,14 @@ def charge_paid(cid):
 
 
 @route("/subscribers/charges/<int:cid>/delete", module="subscribers", methods=["POST"])
+@core.money_retry
 def charge_delete(cid):
-    _charge(cid)
+    core.lock_customer(_charge(cid)["subscriber_id"])      # the customer first (audit U-07)
+    row = _charge(cid)
+    if row["paid"]:
+        # a paid charge has a payment and perhaps a receipt: deleting it leaves them without their charge (audit U-04)
+        flash("This charge is already paid, so it cannot be deleted. Void the receipt or revert the payment instead.", "error")
+        return redirect(url_for("charges"))
     x("DELETE FROM sub_charges WHERE id = %s", (cid,))
     audit("charge_deleted", "#%d" % cid)
     commit()

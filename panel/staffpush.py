@@ -3,6 +3,7 @@
 Same machinery as the customer app (webpush.py, the one service worker /sw.js): the panel queues a row in
 staff_notifications, the isp-panel-sender service pushes it to every phone the person switched on (sender.staff_push_round).
 No Flask here: the web panel and the sender both use it."""
+import tracelog
 
 
 def queue(cur, admin_id, title, body="", link="", key=None, urgent=False):
@@ -17,7 +18,8 @@ def queue(cur, admin_id, title, body="", link="", key=None, urgent=False):
                     (admin_id, (title or "")[:120], (body or "")[:600], (link or "")[:255],
                      str(key)[:120] if key is not None else None, 1 if urgent else 0))
         return cur.rowcount
-    except Exception:              # the table appears after update.sh: never break an assignment for it
+    except Exception as _exc:              # the table appears after update.sh: never break an assignment for it
+        tracelog.swallowed("staffpush.queue", _exc)
         return 0
 
 
@@ -25,5 +27,6 @@ def subscribed(cur, admin_id):
     try:
         cur.execute("SELECT COUNT(*) AS c FROM staff_push_subs WHERE admin_id = %s", (admin_id,))
         return int(cur.fetchone()["c"])
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("staffpush.subscribed", _exc)
         return 0

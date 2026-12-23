@@ -83,6 +83,9 @@ class Service:
             items.append((idx, d, self.seen.setdefault(key, now)))
         self.seen = {k: v for k, v in self.seen.items() if k in keep}
         whole, _waiting = gsmlib.join_parts(items, now)
+        import backuplib
+        if whole and backuplib.restore_hold():      # leave them on the modem until the restore is over (audit E19)
+            return 0
         for idxs, sender, when, text in whole:
             self.handle(sender, text, when)
             for i in idxs:

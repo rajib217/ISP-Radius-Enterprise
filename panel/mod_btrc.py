@@ -81,7 +81,7 @@ def rows_for(start, end):
     """The report rows (dicts keyed by COLUMNS) for customers activated / renewed in [start, end)."""
     subs = q("SELECT s.id, s.username, s.phone, s.email, s.address, s.area, s.static_ip, s.created_by, s.plan_id, "
              "p.download_mbps, p.price, p.bandwidth_value, p.bandwidth_type, p.name AS plan_name, p.label AS plan_label, "
-             "a.last_act FROM (SELECT subscriber_id, MAX(paid_at) AS last_act FROM payments "
+             "a.last_act FROM (SELECT subscriber_id, MAX(paid_at) AS last_act FROM payments_live "
              "WHERE paid_at >= %s AND paid_at < %s AND days_added > 0 AND subscriber_id IS NOT NULL GROUP BY subscriber_id) a "
              "JOIN subscribers s ON s.id = a.subscriber_id LEFT JOIN plans p ON p.id = s.plan_id ORDER BY s.username",
              (start, end))

@@ -79,7 +79,8 @@ def profile():
                 # a new session version signs this account out everywhere else; this device keeps the new one
                 x("UPDATE panel_admins SET password_hash = %s, session_ver = session_ver + 1 WHERE id = %s",
                   (generate_password_hash(new), g.me["id"]))
-                session["sv"] = int(q("SELECT session_ver FROM panel_admins WHERE id = %s", (g.me["id"],), one=True)["session_ver"])
+                if not session.get("real_uid"):         # a switched session keeps the REAL person's version (N-08)
+                    session["sv"] = int(q("SELECT session_ver FROM panel_admins WHERE id = %s", (g.me["id"],), one=True)["session_ver"])
                 audit("password_changed", g.me["username"], "other devices signed out")
                 commit()
                 flash("Password changed. Every other device signed in to this account has been signed out.", "success")
@@ -106,7 +107,7 @@ def profile():
     today = date.today()
     mine = q("SELECT COUNT(*) AS subs FROM subscribers WHERE created_by = %s", (me["username"],), one=True)
     pay = q("SELECT COALESCE(SUM(CASE WHEN paid_at >= %s THEN amount ELSE 0 END), 0) AS today_total, "
-            "COALESCE(SUM(amount), 0) AS month_total, COUNT(*) AS payments FROM payments "
+            "COALESCE(SUM(amount), 0) AS month_total, COUNT(*) AS payments FROM payments_live "
             "WHERE received_by = %s AND paid_at >= %s",
             (today, me["username"], today.replace(day=1)), one=True)
     activity = q("SELECT action, target, detail, created_at FROM audit_log WHERE admin = %s "
@@ -140,7 +141,7 @@ def my_packages():
         rows = [r for r in rows if r["id"] in allowed]
     month = {r["plan_id"]: r for r in q(
         "SELECT s.plan_id, COUNT(*) AS payments, COALESCE(SUM(pay.amount), 0) AS amount "
-        "FROM payments pay JOIN subscribers s ON s.id = pay.subscriber_id "
+        "FROM payments_live pay JOIN subscribers s ON s.id = pay.subscriber_id "
         "WHERE pay.received_by = %s AND pay.paid_at >= %s GROUP BY s.plan_id",
         (me, date.today().replace(day=1)))}
     seller = g.me["role"] in core.SELLER_ROLES
@@ -205,6 +206,7 @@ def my_users():
 
 
 @route("/my-users/balance", methods=["POST"])
+@core.money_retry
 def user_transfer():
     """A seller gives balance to one of the people directly below them: it is taken from the seller's own balance."""
     if g.me["role"] not in core.SELLER_ROLES:
@@ -223,6 +225,7 @@ def user_transfer():
     except (ValueError, AssertionError):
         flash("Enter an amount (use a minus sign to take balance back).", "error")
         return redirect(url_for("my_users"))
+    core.lock_people([g.me["id"], row["id"]])      # both people at once, in id order (audit U-08)
     new = round(float(row["balance"] or 0) + amount, 2)
     if new < 0:
         flash("%s only has %.2f, so you cannot take back %.2f." % (row["username"], float(row["balance"] or 0), -amount), "error")
@@ -742,7 +745,7 @@ def admin_view(aid):
     first = date.today().replace(day=1)
     rep = q("SELECT COALESCE(SUM(CASE WHEN paid_at >= CURDATE() THEN amount ELSE 0 END), 0) AS today_total, "
             "COALESCE(SUM(CASE WHEN paid_at >= %s THEN amount ELSE 0 END), 0) AS month_total, "
-            "COALESCE(SUM(amount), 0) AS all_total, COUNT(*) AS payments FROM payments WHERE received_by = %s",
+            "COALESCE(SUM(amount), 0) AS all_total, COUNT(*) AS payments FROM payments_live WHERE received_by = %s",
             (first, u["username"]), one=True)
     # Ledgers tab: optional ?from= / ?to= dates for both tables; without them, the latest 50 of each
     try:
@@ -761,14 +764,14 @@ def admin_view(aid):
         return cond, args
     limit = 2000 if (dfrom or dto) else 50
     pc, pa = _span("paid_at")
-    ledger = q("SELECT username, amount, days_added, method, note, paid_at FROM payments WHERE received_by = %s" + pc +
+    ledger = q("SELECT username, amount, days_added, method, note, paid_at FROM payments_live WHERE received_by = %s" + pc +
                " ORDER BY id DESC LIMIT %s", [u["username"]] + pa + [limit])
     wc, wa = _span("created_at")
     wallet = q("SELECT amount, balance_after, method, note, created_by, created_at FROM user_ledger WHERE user_id = %s" + wc +
                " ORDER BY id DESC LIMIT %s", [aid] + wa + [limit])
     sums = None
     if dfrom or dto:
-        sums = {"pay": q("SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total FROM payments WHERE received_by = %s" + pc,
+        sums = {"pay": q("SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total FROM payments_live WHERE received_by = %s" + pc,
                          [u["username"]] + pa, one=True),
                 "wallet": q("SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), 0) AS added, "
                             "COALESCE(SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END), 0) AS taken FROM user_ledger "
@@ -971,6 +974,8 @@ def admin_packages(aid):
 
 @route("/admins/balance", methods=["POST"])
 @_users_gate("usr.balance")
+@core.money_retry
+@core.idempotent("admin_balance", immediate=True)
 def admin_balance():
     uid = request.form.get("user_id", "")
     row = q("SELECT * FROM panel_admins WHERE id = %s", (int(uid),), one=True) if uid.isdigit() else None
@@ -989,6 +994,8 @@ def admin_balance():
     except (ValueError, AssertionError):
         flash("Enter an amount (use a minus sign to take balance away).", "error")
         return redirect(back)
+    if amount > 0:
+        core.require_admin_payment_entry()          # a recharge of a reseller's account records money received
     new = round(float(row.get("balance") or 0) + amount, 2)
     if new < 0:
         flash("The balance cannot go below zero (it is %.2f)." % float(row.get("balance") or 0), "error")
@@ -1001,6 +1008,17 @@ def admin_balance():
         if not parent or parent["role"] not in core.SELLER_ROLES:
             parent = None
     note = request.form.get("note", "").strip()
+    trx = None
+    if amount > 0 and not parent:      # S5b: bKash money into the company needs its TrxID; a seller giving from their own balance is a transfer
+        try:
+            trx = core.bkash_pre_claim(method, "userledger")
+        except core.TrxRefused as e:
+            get_db().rollback()
+            flash("%s Nothing was changed." % e, "error")
+            return redirect(back)
+        if trx:
+            note = ("bKash TrxID %s. %s" % (trx, note)).strip()
+    core.lock_people([aid] + ([parent["id"]] if parent else []))    # both people at once, in id order (audit U-08)
     with get_db().cursor() as cur:
         if parent:
             cur.execute("UPDATE panel_admins SET balance = balance - %s WHERE id = %s AND balance - %s >= 0",
@@ -1034,8 +1052,14 @@ def admin_balance():
                (aid, amount, new, ("From %s (by %s, %s). %s" % (parent["username"], g.me["username"], method, note)).strip()[:255],
                 g.me["username"]))
     else:
-        insert("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) VALUES (%s, %s, %s, %s, %s, %s)",
-               (aid, amount, new, method, note[:255], g.me["username"]))
+        ulid = insert("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) VALUES (%s, %s, %s, %s, %s, %s)",
+                      (aid, amount, new, method, note[:255], g.me["username"]))
+        try:
+            core.bkash_bind(trx, "userledger", ulid, amount)
+        except core.TrxRefused as e:
+            get_db().rollback()
+            flash("%s Nothing was changed." % e, "error")
+            return redirect(back)
     audit("user_balance", row["username"], "%+.2f -> %.2f (%s)%s" % (amount, new, method,
                                                                      ", from %s" % parent["username"] if parent else ""))
     commit()
@@ -1396,6 +1420,9 @@ def admin_delete(aid):
                       "'retailer')", (aid,), one=True)["n"]
     if aid == g.me["id"]:
         flash("You cannot delete your own account.", "error")
+    elif float(row.get("balance") or 0) != 0:
+        # a person with a balance cannot be deleted: their renewals could no longer be reverted (audit E15), as for my_user_delete
+        flash("%s still has a balance of %.2f. Take it back first, then delete, or disable the account instead." % (row["username"], float(row["balance"])), "error")
     elif sellers_below:
         flash("%s cannot be deleted: %d user%s below them would be left without a parent. Move them first, or disable "
               "the account instead." % (row["username"], sellers_below, "" if sellers_below == 1 else "s"), "error")
@@ -1763,7 +1790,7 @@ def area_report():
         "SELECT s.area, COUNT(DISTINCT ra.username) AS c FROM radacct ra JOIN subscribers s "
         "ON s.username = ra.username WHERE ra.acctstoptime IS NULL GROUP BY s.area")}
     paid = {r["area"]: r for r in q(
-        "SELECT s.area, COUNT(*) AS payments, COALESCE(SUM(p.amount), 0) AS amount FROM payments p "
+        "SELECT s.area, COUNT(*) AS payments, COALESCE(SUM(p.amount), 0) AS amount FROM payments_live p "
         "JOIN subscribers s ON s.id = p.subscriber_id WHERE p.paid_at >= %s AND p.paid_at < %s + INTERVAL 1 DAY "
         "GROUP BY s.area", span)}
     for r in rows:

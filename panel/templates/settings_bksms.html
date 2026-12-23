@@ -19,8 +19,21 @@
       <div class="field" style="max-width:420px"><label class="lbl" for="bs-senders">Accept SMS only from</label>
         <input id="bs-senders" name="bksms_senders" value="{{ senders }}" maxlength="200" spellcheck="false">
         <div class="help">The sender name the phone shows for bKash's SMS; several separated by commas. Leave empty only if your app cannot send the sender.</div></div>
+      <div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px">
+        <div class="field"><label class="lbl" for="bs-each">Largest SMS booked by itself</label>
+          <input id="bs-each" name="bksms_max_each" value="{{ lim.bksms_max_each }}" inputmode="decimal" maxlength="12">
+          <div class="help">0 = no limit. A bigger payment waits under Needs a match for one click.</div></div>
+        <div class="field"><label class="lbl" for="bs-day">Most booked by itself per day</label>
+          <input id="bs-day" name="bksms_max_day" value="{{ lim.bksms_max_day }}" inputmode="decimal" maxlength="12">
+          <div class="help">0 = no limit. Counts what the phone and the modem booked today; the rest waits.</div></div>
+        <div class="field"><label class="lbl" for="bs-age">Oldest SMS time accepted (hours)</label>
+          <input id="bs-age" name="bksms_max_age_hours" value="{{ lim.bksms_max_age_hours }}" inputmode="decimal" maxlength="6">
+          <div class="help">48 normally; 0 = no check. An SMS with an older (or future) time inside it waits for one click.</div></div>
+      </div>
       <div class="row-gap"><button class="btn primary" type="submit">Save</button>
-        {% if hook %}<button class="btn" type="submit" name="new_token" value="1" onclick="return confirm('Make a new address? The old one stops working at once.')">{{ icon('refresh') }}Make a new address</button>{% endif %}</div>
+        {% if hook %}<button class="btn" type="submit" name="new_token" value="1" onclick="return confirm('Make a new token? The old one stops working at once.')">{{ icon('refresh') }}Make a new token</button>
+        {% if header_mode %}<button class="btn" type="submit" name="path_mode" value="path" onclick="return confirm('Allow the token in the address again? A new token is made and the phone must be set up again.')">Allow the token in the address</button>
+        {% else %}<button class="btn" type="submit" name="path_mode" value="header" onclick="return confirm('Switch to header mode? A new token is made, the address stops accepting a token, and the phone app must send the token in the X-Token header or it will stop booking.')">Switch to header mode</button>{% endif %}{% endif %}</div>
     </div>
   </section>
 </form>
@@ -32,7 +45,14 @@
     <div class="field"><label class="lbl">Forward to (POST)</label>
       <pre class="pre mono" id="bs-hook" style="margin:0;white-space:pre-wrap;word-break:break-all">{{ hook }}</pre>
       <div class="row-gap" style="margin-top:6px"><button class="btn" type="button" onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('bs-hook').textContent)">{{ icon('copy') }}Copy</button></div>
-      <div class="help">Keep this address secret, like a password: whoever has it can send payments in. If it leaks, make a new address.</div></div>
+      {% if header_mode %}
+      <label class="lbl" style="margin-top:10px">Token (send it in the header <code>X-Token</code>, or <code>Authorization: Bearer ...</code>)</label>
+      <pre class="pre mono" id="bs-token" style="margin:0;white-space:pre-wrap;word-break:break-all">{{ token }}</pre>
+      <div class="row-gap" style="margin-top:6px"><button class="btn" type="button" onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('bs-token').textContent)">{{ icon('copy') }}Copy token</button></div>
+      <div class="help">Header mode: the token is not in the address, so the web server and gunicorn logs never hold it. Keep it secret, like a password; if it leaks, make a new token.</div></div>
+      {% else %}
+      <div class="help">Keep this address secret, like a password: whoever has it can send payments in. The address is written in the server's logs; <b>Switch to header mode</b> keeps the token out of them (the phone app must be able to send a header).</div></div>
+      {% endif %}
     <ol class="muted" style="margin:0;padding-left:18px;display:grid;gap:4px;font-size:13px">
       <li>Install an SMS-forwarder app on the phone that holds the bKash number, and let it run in the background (turn off battery saving for it).</li>
       <li>Add a rule: sender <code>bKash</code>, forward to the address above, method POST.</li>

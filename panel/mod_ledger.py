@@ -86,7 +86,7 @@ def _parts(f, scope):
         sql = ("SELECT 'P' AS src, p.id AS sid, p.paid_at AS created, 'Invoice' AS kind, p.username AS p_user, 'subscriber' AS p_role, "
                "p.received_by AS part_user, -p.amount AS amount, p.id AS ref_id, 'Invoice' AS ref_kind, NULL AS pbal, NULL AS nbal, "
                "p.received_by AS action_by, TRIM(CONCAT(p.method, ' ', p.note)) AS note "
-               "FROM payments p LEFT JOIN subscribers s ON s.id = p.subscriber_id WHERE p.paid_at >= %s AND p.paid_at < %s" + w)
+               "FROM payments_live p LEFT JOIN subscribers s ON s.id = p.subscriber_id WHERE p.paid_at >= %s AND p.paid_at < %s" + w)
         args = [lo, hi] + p
         if like:
             sql += " AND (p.username LIKE %s OR p.received_by LIKE %s OR p.note LIKE %s)"
@@ -100,7 +100,7 @@ def _parts(f, scope):
         w, p = inlist("a.username")
         sql = ("SELECT 'R' AS src, p.id AS sid, p.paid_at AS created, 'Profit' AS kind, a.username AS p_user, a.role AS p_role, "
                "p.username AS part_user, p.amount - p.cost AS amount, p.id AS ref_id, 'Invoice' AS ref_kind, NULL AS pbal, NULL AS nbal, "
-               "p.received_by AS action_by, '' AS note FROM payments p JOIN panel_admins a ON a.id = p.payer_id "
+               "p.received_by AS action_by, '' AS note FROM payments_live p JOIN panel_admins a ON a.id = p.payer_id "
                "WHERE p.cost IS NOT NULL AND p.paid_at >= %s AND p.paid_at < %s" + w)
         args = [lo, hi] + p
         if like:

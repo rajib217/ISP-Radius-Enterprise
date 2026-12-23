@@ -17,6 +17,7 @@
         <div class="field"><label class="lbl" for="bal-method">Payment Method <b class="req">*</b></label><select id="bal-method" name="method" required><option value="">Select a method</option>{% for v, l in methods %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select></div>
         <div class="field"><label class="lbl" for="bal-amt">Amount ({{ currency }}) <b class="req">*</b></label><input id="bal-amt" name="amount" type="number" inputmode="decimal" step="0.01" placeholder="0.00" required></div>
       </div>
+      <div class="field" data-trx-box hidden><label class="lbl" for="bal-trx">bKash TrxID <b class="req">*</b></label><input id="bal-trx" name="trx_id" class="mono" maxlength="32" autocomplete="off" spellcheck="false" placeholder="e.g. 9JK4XYZ12A" disabled><div class="help">From the bKash message. One TrxID can be booked only once.</div></div>
       <p class="help bal-tip">Use a minus sign (for example -200) to take balance away. The balance is used when they activate customers.</p>
       <label class="bal-from{{ '' if bal_parent else ' hide' }}" data-bal-parent>
         <input type="checkbox" name="from_parent" value="1" checked>

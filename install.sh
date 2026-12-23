@@ -376,7 +376,8 @@ skip-name-resolve
 max_connections          = 500
 innodb_buffer_pool_size  = ${BUF_MB}M
 innodb_log_file_size     = 256M
-innodb_flush_log_at_trx_commit = 2
+# 1 = every commit reaches the disk before it is reported saved (audit E9); 2 could lose the last second after a power cut
+innodb_flush_log_at_trx_commit = 1
 innodb_flush_method      = O_DIRECT
 innodb_io_capacity       = 1000
 tmp_table_size           = 64M
@@ -417,6 +418,7 @@ if [[ "$HAS_RADACCT" == "0" ]]; then
 fi
 c_ok "Importing the panel schema and indexes"
 mariadb "$DB_NAME" < "$SRC_DIR/sql/panel_schema.sql"
+[[ -f "$SRC_DIR/deploy/guarded-constraints.sh" ]] && DB_NAME="$DB_NAME" bash "$SRC_DIR/deploy/guarded-constraints.sh" || true    # S7: constraints where the data is clean
 # Versioned migrations (sql/migrations/NNNN_name.sql), applied once, in order.
 # panel_schema.sql stays the idempotent baseline; migrations record one-time changes.
 mariadb "$DB_NAME" -e "CREATE TABLE IF NOT EXISTS schema_migrations (version INT UNSIGNED NOT NULL PRIMARY KEY, name VARCHAR(128) NOT NULL DEFAULT '', applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"

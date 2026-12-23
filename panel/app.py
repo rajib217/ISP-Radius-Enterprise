@@ -1,9 +1,11 @@
 """ISP RADIUS Panel - web admin for FreeRADIUS + MariaDB (PPPoE subscribers)."""
+import tracelog
 import csv
 import io
 import json
 import ipaddress
 import os
+import sys
 import re
 import secrets
 import shutil
@@ -45,15 +47,36 @@ core.ENDPOINT_MODULE.update({
 })
 core.ENDPOINT_NEED["tools"] = "view"   # testing a login changes nothing
 
+from flask import Request as _FlaskRequest
+
+
+class PanelRequest(_FlaskRequest):
+    """N-10: the body limit is per page. Only the backup upload may be large (4 GB); every other page stops reading at 20 MB, also when
+    the request has no Content-Length (chunked), which the check in gate() cannot see."""
+    @property
+    def max_content_length(self):
+        return 4 * 1024 ** 3 if self.endpoint == "backup_upload" else 20 * 1024 * 1024
+
+    @max_content_length.setter
+    def max_content_length(self, value):          # newer Flask may assign it; the rule above stays
+        pass
+
+
 app = Flask(__name__)
+app.request_class = PanelRequest
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
-app.secret_key = os.environ.get("PANEL_SECRET_KEY") or secrets.token_hex(32)
+app.secret_key = os.environ.get("PANEL_SECRET_KEY") or ""
+if not app.secret_key:
+    if "gunicorn" in os.path.basename(sys.argv[0] if sys.argv else ""):
+        # Four workers with four different random keys would sign cookies differently and sign people out at random (audit N-09)
+        raise RuntimeError("PANEL_SECRET_KEY is not set in /etc/isp-panel/panel.env: refusing to start the panel without it.")
+    app.secret_key = secrets.token_hex(32)       # tests, the demo server, tools: one process, a fresh key is fine
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get("PANEL_COOKIE_SECURE", "0") == "1",
     PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
-    MAX_CONTENT_LENGTH=4 * 1024 ** 3,   # only the backup upload may be large; gate() holds every other page to 20 MB
+    MAX_CONTENT_LENGTH=4 * 1024 ** 3,   # the default; PanelRequest holds every page but the backup upload to 20 MB, also without a Content-Length
 )
 
 CUSTOMER_SESSION = timedelta(days=400)     # browsers keep a cookie 400 days at most; every visit starts it again
@@ -253,14 +276,16 @@ def _portal_unread():
     try:
         return q("SELECT COUNT(*) AS c FROM sub_notifications WHERE subscriber_id = %s AND read_at IS NULL",
                  (session["cid"],), one=True)["c"]
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("app._portal_unread", _exc)
         return 0
 
 
 def _pwa_name():
     try:
         return cfg().get("isp_name") or "ISP Panel"
-    except Exception:            # no database yet (first start): the page still renders
+    except Exception as _exc:            # no database yet (first start): the page still renders
+        tracelog.swallowed("app._pwa_name", _exc)
         return "ISP Panel"
 
 
@@ -268,7 +293,8 @@ def _pwa_icon_key():
     try:
         import mod_pwa
         return mod_pwa.icon_key()
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("app._pwa_icon_key", _exc)
         return "mark"
 
 
@@ -284,6 +310,7 @@ def inject():
         "full_width": nav.full_width() if getattr(g, "me", None) else False,
         "me": getattr(g, "me", None),
         "switched_from": session.get("real_uid"),
+        "secrets_warning": db.secrets_unprotected() if getattr(g, "me", None) and g.me["role"] == "admin" else "",
         "isp_name": cfg()["isp_name"] if "uid" in session else "ISP Panel",
         "brand": mod_settings.brand_urls(),
         "gateways": mod_settings.GATEWAYS,
@@ -292,7 +319,7 @@ def inject():
         "show_credit": cfg()["show_credit"] == "1" if "uid" in session else False,
         "copyright_text": cfg()["copyright_text"] if "uid" in session else "",
         "currency": cfg()["currency"] if "uid" in session else "",
-        "csrf_input": lambda: Markup('<input type="hidden" name="_csrf" value="%s">' % session["csrf"]),
+        "csrf_input": lambda: Markup('<input type="hidden" name="_csrf" value="%s">' % session["csrf"]) + core.op_key_input(),
         "csrf_value": session["csrf"],
         "endpoint": request.endpoint or "",
         "today": date.today(),
@@ -317,6 +344,21 @@ def inject():
 # ====================================================================
 #  security: CSRF + login gate
 # ====================================================================
+# While a restore runs the database is being replaced: anything saved now is lost or lands half way (audit E19). Every request that
+# writes is refused, and the three pages that book a bKash payment on a GET too. Sign-in and the backup pages stay open.
+_HOLD_OPEN = ("login", "login_2fa", "logout", "healthz", "settings_backup", "backup_", "drive_")
+_HOLD_GET_MONEY = ("portal_bkash", "portal_receipt", "bkash_callback")
+
+
+def _restore_blocks_request():
+    ep = request.endpoint or ""
+    writes = request.method not in ("GET", "HEAD", "OPTIONS")
+    if not ((writes and not ep.startswith(_HOLD_OPEN)) or ep in _HOLD_GET_MONEY):
+        return False
+    import backuplib
+    return backuplib.restore_hold()
+
+
 @app.before_request
 def gate():
     if request.endpoint == "static":
@@ -325,6 +367,8 @@ def gate():
         abort(404)
     if (request.content_length or 0) > 20 * 1024 * 1024 and request.endpoint != "backup_upload":
         abort(413)
+    if _restore_blocks_request():
+        abort(503)
     if request.method == "POST" and request.endpoint != "sms_in":     # the bKash SMS phone signs with its own token
         sent = request.form.get("_csrf") or request.headers.get("X-CSRF-Token", "")
         if not session.get("csrf") or not secrets.compare_digest(sent, session["csrf"]):
@@ -342,7 +386,12 @@ def gate():
         session.clear()
         return redirect(url_for("login"))
     # the account's password was changed on another device after this one signed in: sign this one out
-    if int(session.get("sv", 0)) != int(me.get("session_ver") or 0) and not session.get("real_uid"):
+    # N-08: a session switched into another account carries the version of the REAL person's password (set at their sign-in)
+    real_ver = me.get("session_ver")
+    if session.get("real_uid"):
+        real = q("SELECT session_ver, is_active FROM panel_admins WHERE id = %s", (session["real_uid"],), one=True)
+        real_ver = real["session_ver"] if real and real["is_active"] else -1
+    if int(session.get("sv", 0)) != int(real_ver or 0):
         session.clear()
         flash("Your password was changed, so you were signed out. Sign in with the new password.", "warn")
         return redirect(url_for("login"))
@@ -391,6 +440,13 @@ def http_error(err):
     return render_template("error.html", code=err.code, title=title, text=text), err.code
 
 
+@app.errorhandler(503)
+def restoring(err):
+    return render_template("error.html", code=503, title="Restore in progress",
+                           text="The panel is being restored from a backup, so nothing can be saved right now. "
+                                "Try again in a few minutes."), 503
+
+
 @app.errorhandler(500)
 def server_error(err):
     return render_template("error.html", code=500, title="Something went wrong",
@@ -406,6 +462,15 @@ LOGIN_PER_ACCOUNT = 20                   # failed sign-ins for one username in 1
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    if request.method != "POST":
+        return _login()
+    # N-08: the failure count is read, judged and written under one lock per address and per account, so ten parallel guesses cannot
+    # all be counted before any of them is recorded
+    with core.attempt_locks("ip:" + (request.remote_addr or ""), "user:" + request.form.get("username", "").strip()[:64]):
+        return _login()
+
+
+def _login():
     error = None
     if request.method == "POST":
         ip = request.remote_addr or ""
@@ -456,6 +521,13 @@ def login():
 @app.route("/login/2fa", methods=["GET", "POST"])
 def login_2fa():
     """Second step of sign-in for admins with TOTP two-factor enabled."""
+    if request.method != "POST":
+        return _login_2fa()
+    with core.attempt_locks("ip:" + (request.remote_addr or ""), "2fa:%s" % session.get("pending_uid")):      # N-08, as for the password
+        return _login_2fa()
+
+
+def _login_2fa():
     uid = session.get("pending_uid")
     if not uid or int(datetime.now().timestamp()) - session.get("pending_since", 0) > 300:
         session.pop("pending_uid", None)
@@ -488,10 +560,11 @@ def login_2fa():
                 hashes = []
             h = totp.hash_backup_code(code)
             if h in hashes:
-                hashes.remove(h)
-                x("UPDATE panel_admins SET totp_backup_codes = %s WHERE id = %s",
-                  (json.dumps(hashes), user["id"]))
-                ok = True
+                # N-08: the code is used up only by the request that changes the stored list; a second request with the same
+                # code finds the list changed and gets 0 rows
+                rest = [c for c in hashes if c != h]
+                ok = x("UPDATE panel_admins SET totp_backup_codes = %s WHERE id = %s AND totp_backup_codes = %s",
+                       (json.dumps(rest), user["id"], user.get("totp_backup_codes"))) == 1
         if ok:
             nxt = session.get("pending_next") or ""
             session.clear()
@@ -566,7 +639,8 @@ def maint_health():
                  one=True)
         day = q("SELECT COUNT(*) AS n, SUM(failed IS NOT NULL OR fatal <> '' OR finished_at IS NULL) AS bad "
                 "FROM maintenance_runs WHERE started_at >= NOW() - INTERVAL 1 DAY", one=True)
-    except Exception:          # the table appears after update.sh has applied the schema
+    except Exception as _exc:          # the table appears after update.sh has applied the schema
+        tracelog.swallowed("app.maint_health", _exc)
         return {"state": "never", "steps": [], "n": 0, "bad": 0}
     if not last:
         return {"state": "never", "steps": [], "n": 0, "bad": 0}
@@ -652,7 +726,7 @@ def dashboard():
     expiring = q("SELECT s.id, s.username, s.full_name, s.expiry_date FROM subscribers s WHERE " + db.expiring_sql(7) +
                  " ORDER BY s.expiry_date, s.username LIMIT 6")
     month_start = date.today().replace(day=1)
-    revenue = q("SELECT COALESCE(SUM(amount), 0) AS s, COUNT(*) AS c FROM payments WHERE paid_at >= %s",
+    revenue = q("SELECT COALESCE(SUM(amount), 0) AS s, COUNT(*) AS c FROM payments_live WHERE paid_at >= %s",
                 (month_start,), one=True)
     plan_mix = {"items": [{"name": p["name"], "value": p["c"]} for p in plans]}
     money = core.can("accounting")
@@ -835,6 +909,10 @@ def read_sub_form(form, creating, sub_id=0):
             errors["password"] = "4-64 characters, no spaces."
     elif data["password"] and not PASSWORD_RE.match(data["password"]):
         errors["password"] = "4-64 characters, no spaces. Leave empty to keep the current one."
+    if data["password"] and "password" not in errors:
+        why = radius.password_hazard(data["password"])        # FreeRADIUS would evaluate or reshape such a value (N-01)
+        if why:
+            errors["password"] = "This password cannot be used: %s." % why
     if len(data["full_name"]) > 128:
         errors["full_name"] = "Too long (128 max)."
     if not PHONE_RE.match(data["phone"]):
@@ -1116,7 +1194,7 @@ def subscriber_view(sid):
              "series": [{"name": "Download", "values": [n(daily.get(d, {}).get("down")) for d in days]},
                         {"name": "Upload", "values": [n(daily.get(d, {}).get("up")) for d in days]}]}
     auth = q("SELECT reply, authdate FROM radpostauth WHERE username = %s ORDER BY id DESC LIMIT 6", (user,))
-    pays = q("SELECT * FROM payments WHERE subscriber_id = %s ORDER BY id DESC LIMIT 10", (sid,))
+    pays = q("SELECT * FROM payments_live WHERE subscriber_id = %s ORDER BY id DESC LIMIT 10", (sid,))
     plans = core.filter_plans(q("SELECT id, label, price, validity_days FROM plans ORDER BY download_mbps"))
     tickets = q("SELECT id, subject, status, priority, updated_at FROM tickets WHERE subscriber_id = %s "
                 "ORDER BY id DESC LIMIT 5", (sid,))
@@ -1140,8 +1218,19 @@ def subscriber_view(sid):
 
 
 @app.route("/subscribers/<int:sid>/renew", methods=["POST"])
+@core.admin_enters_payments
+@core.money_retry
+@core.idempotent("renew", target=lambda k: k["sid"])
 def subscriber_renew(sid):
-    sub = q("SELECT * FROM subscribers WHERE id = %s", (sid,), one=True) or abort(404)
+    sub = core.lock_customer(sid) or abort(404)        # lock first, read the customer as he is now (audit B6, E4)
+    seen = request.form.get("seen_expiry")
+    now_exp = sub["expiry_date"].isoformat() if sub.get("expiry_date") else ""
+    if seen is not None and seen != now_exp:
+        # the form showed another expiry: a collection, an activation or another renewal changed it meanwhile (audit D2)
+        get_db().rollback()
+        flash("%s was renewed or changed while this page was open (expiry now %s, the page showed %s). Nothing was saved: check the customer, then renew again if it is still needed."
+              % (sub["username"], now_exp or "none", seen or "none"), "error")
+        return redirect(url_for("subscriber_view", sid=sid))
     back = safe_next(request.form.get("next")) or url_for("subscriber_view", sid=sid)   # the list's Renew drawer returns to the list
     try:
         days = int(request.form.get("days", "0"))
@@ -1151,21 +1240,42 @@ def subscriber_renew(sid):
         flash("Enter the number of days (1-3650) and a valid amount.", "error")
         return redirect(back)
     method = request.form.get("method", "cash")
+    note, trx = request.form.get("note", ""), None
+    if not request.form.get("from_balance"):
+        try:                           # S5b: bKash money needs its TrxID, claimed before the seller is charged
+            trx = core.bkash_pre_claim(method, "payment")
+        except core.TrxRefused as e:
+            get_db().rollback()
+            flash("%s Nothing was changed." % e, "error")
+            return redirect(back)
+        if trx:
+            note = ("bKash TrxID %s. %s" % (trx, note)).strip()
     why = mod_subs.charge_me(sub, "Renewal %s +%d days" % (sub["username"], days), days)
     if why:
         flash("Not renewed: %s. Add balance first. Nothing was changed." % why, "error")
         return redirect(back)
     if request.form.get("from_balance"):
         have = float(sub["balance"] or 0)
-        if amount > have + 0.001:
-            flash("The balance (%.2f) is lower than the amount (%.2f). Nothing was changed." % (have, amount), "error")
-            return redirect(back)
-        x("UPDATE subscribers SET balance = %s WHERE id = %s", (round(have - amount, 2), sid))
+        # taken from the balance in the database (guarded, relative), never "the balance I read earlier minus the amount" (audit E4)
+        with get_db().cursor() as cur:
+            cur.execute("UPDATE subscribers SET balance = balance - %s WHERE id = %s AND balance >= %s", (amount, sid, amount))
+            if cur.rowcount != 1:
+                get_db().rollback()
+                flash("The balance (%.2f) is lower than the amount (%.2f). Nothing was changed." % (have, amount), "error")
+                return redirect(back)
+            cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sid,))
+            left = round(float(cur.fetchone()["balance"]), 2)
         insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
-               (sid, -amount, round(have - amount, 2), "Renewal +%d days" % days, g.me["username"]))
+               (sid, -amount, left, "Renewal +%d days" % days, g.me["username"]))
         method = "balance"
-    new_expiry = mod_subs.do_renew(sub, days, amount, method, request.form.get("note", ""),
+    new_expiry = mod_subs.do_renew(sub, days, amount, method, note,
                                    from_balance=amount if method == "balance" else 0)
+    try:
+        core.bkash_bind(trx, "payment", g.get("last_payment") or 0, amount)
+    except core.TrxRefused as e:
+        get_db().rollback()
+        flash("%s Nothing was changed." % e, "error")
+        return redirect(back)
     audit("renewed", sub["username"], "+%d days, %s" % (days, amount))
     commit()
     flash("Renewed until %s." % new_expiry.strftime("%d %b %Y"), "success")
@@ -1328,6 +1438,8 @@ def subscribers_bulk():
         return redirect(back)
     if action == "delete" and g.me["role"] != "admin":
         abort(403)
+    if action == "renew":
+        core.require_admin_payment_entry()        # a bulk renewal records a payment for every customer
     if action == "settings" and not core.can_fn("sub.mass_settings"):
         abort(403)                       # Mass Settings needs its own tick
     marks = ",".join(["%s"] * len(ids))
@@ -1396,25 +1508,51 @@ def subscribers_bulk():
         # Mass payment: each customer pays their own plan price and gets the plan's validity
         done = skipped = 0
         stopped = ""
+        busy = 0
+        core.op_check()
+        already = 0
         for s in subs:
+            # one customer per transaction (audit E8): lock him first, book, commit; a deadlock or a lock timeout skips only him
+            try:                       # one request-key row per customer: a re-sent form renews only the customers not done yet (E13)
+                core.set_op("bulk_renew", s["id"], s["id"])
+                s = core.lock_customer(s["id"])
+            except core.OpReplay:
+                already += 1
+                continue
+            if not s:
+                skipped += 1
+                continue
             p = plans_by_id.get(s["plan_id"])
             if not p:
                 skipped += 1
                 continue
-            why = mod_subs.charge_me(s, "Mass activation %s +%d days" % (s["username"], int(p["validity_days"] or 30)))
-            if why:
-                stopped = why
-                break
-            # the customer's own price (a reseller's price, taxes / fees), as with Activation
-            mod_subs.do_renew(s, int(p["validity_days"] or 30), mod_subs.customer_price(s, p, int(p["validity_days"] or 30)),
-                              "cash", "Mass payment")
-            done += 1
+            try:
+                why = mod_subs.charge_me(s, "Mass activation %s +%d days" % (s["username"], int(p["validity_days"] or 30)))
+                if why:
+                    get_db().rollback()
+                    stopped = why
+                    break
+                # the customer's own price (a reseller's price, taxes / fees), as with Activation
+                mod_subs.do_renew(s, int(p["validity_days"] or 30), mod_subs.customer_price(s, p, int(p["validity_days"] or 30)),
+                                  "cash", "Mass payment")
+                commit()
+                done += 1
+            except Exception as exc:  # noqa: BLE001
+                if not db.is_lock_error(exc):
+                    raise
+                get_db().rollback()
+                busy += 1
+        get_db().rollback()            # a customer that was skipped has no booking: his key row must not be saved
         audit("bulk_renew", "%d subscribers" % done)
         mod_bulkjobs.record("renew", len(subs), done, len(subs) - done,
                             note=("Stopped: %s" % stopped) if stopped else ("%d skipped (no plan)" % skipped if skipped else ""))
         commit()
         flash("%d payment(s) recorded and renewed%s." % (done, ", %d skipped (no plan)" % skipped if skipped else ""),
               "success")
+        if already:
+            flash("Skipped %d customer(s): this form had already renewed them." % already, "warn")
+        if busy:
+            flash("%d customer(s) were busy (another booking was running) and were not renewed. Nothing was saved for them: renew them again." % busy, "warn")
         if stopped:
             flash("Stopped: %s. Add balance first, then renew the rest." % stopped, "error")
         return redirect(back)
@@ -1482,7 +1620,8 @@ def subscribers_bulk():
                     cur.executemany("INSERT INTO coa_queue (username, reason, created_by) VALUES (%s, %s, %s)",
                                     [(n, "bulk " + action, g.me["username"]) for n in dict.fromkeys(retry)])
                 commit()
-            except Exception:      # table missing until install.sh is re-run
+            except Exception as _exc:      # table missing until install.sh is re-run
+                tracelog.swallowed("app.subscribers_bulk", _exc)
                 get_db().rollback()
         msg += " %d live session(s) disconnected%s." % (done, ", %d queued to retry" % len(set(retry)) if retry else "")
     mod_bulkjobs.record(action, len(subs), len(subs), 0, kicked=done, kick_failed=retry)
@@ -1696,6 +1835,8 @@ def import_csv():
                     pw = row.get("password", "")
                     if pw and not PASSWORD_RE.match(pw):
                         raise ValueError("password must be 4-64 characters without spaces")
+                    if pw and radius.password_hazard(pw):
+                        raise ValueError("password cannot be used: %s" % radius.password_hazard(pw))
                     plan = None
                     if row.get("plan"):
                         plan = plans.get(row["plan"].lower())

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Correct an old payment{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Correct an old payment</h1><p class="sub">For an old payment that cannot be voided exactly (made before the undo data or the links were kept). The payment is not deleted and not marked void; the customer's expiry, package and the seller's balance are not touched. One correction per payment.</p></div>
+  <div class="actions"><a class="btn" href="{{ url_for('payment_voids') }}">{{ icon('x') }}Back to Voids</a></div>
+</div>
+<section class="panel">
+  <form class="panel-body" method="post" action="{{ url_for('payment_correct') }}">
+    <div class="field"><label class="lbl" for="pc-id">Payment number</label><input id="pc-id" name="payment_id" type="number" min="1" required><div class="help">The number on the receipt (Payments list).</div></div>
+    <div class="field"><label class="lbl" for="pc-amt">Amount to correct</label><input id="pc-amt" name="amount" type="number" step="0.01" min="0.01" required><div class="help">Above 0 and not above the payment's amount.</div></div>
+    <div class="field"><span class="lbl">What the correction does</span>
+      <label><input type="radio" name="effect" value="record" checked> Record only: nothing moves in the panel; the customer is owed this amount outside the panel (shown as "refund still owed").</label><br>
+      <label><input type="radio" name="effect" value="customer"> Add the money to the customer's balance (with a ledger line).</label>
+      <div class="help">A seller's balance is not changed here; if it must change, use the seller's balance page.</div></div>
+    <div class="field"><label class="lbl" for="pc-why">Why</label><input id="pc-why" name="reason" maxlength="255" required><div class="help">A few words. It is kept with the correction.</div></div>
+    <div class="set-foot"><button class="btn primary" type="submit" data-confirm="Correct this payment? It cannot be undone; a payment can have only one correction.">Correct</button></div>
+  </form>
+</section>
+{% endblock %}

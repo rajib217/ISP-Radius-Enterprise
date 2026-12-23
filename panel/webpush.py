@@ -8,6 +8,7 @@ Standards, done with python3-cryptography only (no extra package):
 The VAPID key pair is made once and kept in the settings table (the private half encrypted like the other secrets).
 The isp-panel-sender service sends the pushes (sender.push_round); the browser shows them from the service worker.
 Browsers do not let a website choose a custom notification sound: the phone plays its normal notification tone."""
+import tracelog
 import base64
 import json
 import os
@@ -27,7 +28,8 @@ def available():
     try:
         import cryptography.hazmat.primitives.asymmetric.ec  # noqa: F401
         return True
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("webpush.available", _exc)
         return False
 
 
@@ -124,7 +126,8 @@ def send(sub, data, priv_b64, pub_b64, subject, ttl=86400):
     except urllib.error.HTTPError as e:
         try:
             detail = e.read()[:200].decode("utf-8", "replace")
-        except Exception:
+        except Exception as _exc:
+            tracelog.swallowed("webpush.send", _exc)
             detail = ""
         return e.code, detail
     except (urllib.error.URLError, OSError) as e:

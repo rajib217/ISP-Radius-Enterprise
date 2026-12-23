@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Voids{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Voids</h1><p class="sub">{{ rows|length }} void{{ '' if rows|length == 1 else 's' }} shown (newest first, at most 500). Nothing here was deleted: every voided payment, receipt or recharge is still in its table, marked void.</p></div>
+  <div class="actions"><a class="btn" href="{{ url_for('payment_correct') }}">Correct an old payment</a> <a class="btn" href="{{ url_for('payments') }}">{{ icon('x') }}Back to Payments</a></div>
+</div>
+<section class="panel">
+  <form class="filters panel-body" method="get" style="padding-bottom:0">
+    <div class="search">{{ icon('search') }}<input type="search" name="q" value="{{ text }}" placeholder="Reason, who, customer or TrxID" aria-label="Search the voids"></div>
+    <select name="kind" aria-label="Kind"><option value="">All kinds</option>
+      {% for k, l in (('renewal', 'Renewal'), ('payment', 'Payment'), ('collection', 'Receipt'), ('sms_balance', 'SMS balance'), ('topup', 'Recharge'), ('correction', 'Correction')) %}<option value="{{ k }}" {{ 'selected' if kind == k }}>{{ l }}</option>{% endfor %}</select>
+    <button class="btn" type="submit">{{ icon('filter') }}Filter</button>
+  </form>
+  {% if rows %}<div class="tbl-wrap"><table class="tbl">
+    <thead><tr><th>When</th><th>Kind</th><th>Source</th><th>Customer</th><th>Why</th><th>By</th><th>What it did</th><th class="num">Refund still owed</th><th>TrxID released</th></tr></thead>
+    <tbody>{% for r in rows %}<tr>
+      <td class="nowrap" data-label="When">{{ r.voided_at|dt }}</td>
+      <td data-label="Kind"><span class="badge warn">{{ r.kind }}</span></td>
+      <td class="mono" data-label="Source">{{ r.source_table }} #{{ r.source_id }}</td>
+      <td data-label="Customer">{{ r.customer or '—' }}</td>
+      <td data-label="Why">{{ r.reason }}</td>
+      <td data-label="By">{{ r.voided_by }}</td>
+      <td class="muted" data-label="What it did"><small>{{ effects.get(r.id, '—') }}</small></td>
+      <td class="num" data-label="Refund still owed">{% if r.refund_due and r.refund_due|float > 0 %}<b>{{ r.refund_due|money }}</b>{% else %}—{% endif %}</td>
+      <td class="mono" data-label="TrxID released">{{ r.trx_released or '—' }}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<div class="empty"><h3>No voids</h3><p>Nothing has been voided{% if text or kind %} under these filters{% endif %}.</p></div>{% endif %}
+</section>
+{% endblock %}

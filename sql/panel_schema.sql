@@ -766,6 +766,37 @@ ALTER TABLE user_plans ADD COLUMN IF NOT EXISTS subreseller_profit DECIMAL(10,2)
 
 -- Profit report: who paid the package price for a payment, and how much (NULL = not a seller sale)
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS payer_id INT UNSIGNED NULL;
+-- dashboards, profiles and the profit report filter by who received / paid (audit N-12); additive, drop the keys to roll back
+ALTER TABLE payments ADD KEY IF NOT EXISTS idx_received (received_by, paid_at);
+ALTER TABLE payments ADD KEY IF NOT EXISTS idx_payer (payer_id, paid_at);
+-- links by id (plan step 3, audit C5/E22): which charge and which collection receipt a payment belongs to. NULL for payments made
+-- before this column existed (they keep the note-text search); additive, drop the columns and keys to roll back
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS charge_id INT UNSIGNED NULL;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS collection_id INT UNSIGNED NULL;
+ALTER TABLE payments ADD KEY IF NOT EXISTS idx_charge (charge_id);
+ALTER TABLE payments ADD KEY IF NOT EXISTS idx_collection (collection_id);
+
+-- S4: one row per submitted money form (per customer in a mass action). A form carries a signed key; the key row is written in the
+-- SAME transaction as the money, so a saved key always means the money was saved. A second submit finds the row and books nothing.
+-- Rows older than 30 days are deleted by maintenance (a form is valid for 12 hours). Additive; old code ignores the table.
+CREATE TABLE IF NOT EXISTS op_requests (
+  op_key       CHAR(32)      NOT NULL,
+  item         INT UNSIGNED  NOT NULL DEFAULT 0,
+  action       VARCHAR(32)   NOT NULL,
+  actor_id     INT UNSIGNED  NOT NULL,
+  target_id    INT UNSIGNED  NOT NULL DEFAULT 0,
+  amount       DECIMAL(12,2) NULL,
+  payload_ver  SMALLINT UNSIGNED NOT NULL DEFAULT 1,
+  payload_hash CHAR(64)      NOT NULL,
+  nonce        CHAR(16)      NOT NULL,
+  state        VARCHAR(12)   NOT NULL DEFAULT 'done',
+  result_kind  VARCHAR(16)   NOT NULL DEFAULT '',
+  result_id    INT UNSIGNED  NULL,
+  created_at   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  completed_at DATETIME      NULL,
+  PRIMARY KEY (op_key, item),
+  KEY idx_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS cost DECIMAL(10,2) NULL;
 
 -- Online balance top-ups (bKash)
@@ -779,7 +810,7 @@ CREATE TABLE IF NOT EXISTS topups (
   token       VARCHAR(40)  NOT NULL,
   payment_id  VARCHAR(64)  NOT NULL DEFAULT '',
   trx_id      VARCHAR(64)  NULL,
-  status      ENUM('pending','completed','failed','cancelled') NOT NULL DEFAULT 'pending',
+  status      ENUM('pending','completed','failed','cancelled','pending_reconciliation','voided') NOT NULL DEFAULT 'pending',
   message     VARCHAR(255) NOT NULL DEFAULT '',
   created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -798,7 +829,7 @@ CREATE TABLE IF NOT EXISTS portal_payments (
   token         VARCHAR(40)  NOT NULL,
   payment_id    VARCHAR(64)  NOT NULL DEFAULT '',
   trx_id        VARCHAR(64)  NULL,
-  status        ENUM('pending','completed','failed','cancelled') NOT NULL DEFAULT 'pending',
+  status        ENUM('pending','completed','failed','cancelled','pending_reconciliation','voided') NOT NULL DEFAULT 'pending',
   message       VARCHAR(255) NOT NULL DEFAULT '',
   created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_sub (subscriber_id, id),
@@ -866,6 +897,12 @@ CREATE TABLE IF NOT EXISTS coa_queue (
   created_by VARCHAR(64) NOT NULL DEFAULT '',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_user (username)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- N-15: sessions whose disconnect failed lately (the back-off of isp-panel-noc, kept so a restart does not forget it)
+CREATE TABLE IF NOT EXISTS coa_failed (
+  radacctid BIGINT NOT NULL PRIMARY KEY,
+  failed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Data quotas: a session's byte counter on the first maintenance run of each day it is open (started before that day).
@@ -1317,3 +1354,218 @@ UPDATE user_plans up JOIN panel_admins pa ON pa.id = up.user_id
 -- Auto renew takes only the customer's balance: the reseller's package price is not charged then (cost_paid = 0), so
 -- Revert Last Invoice does not refund it; their profit and the margins above are in payment_credits
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS cost_paid TINYINT(1) NOT NULL DEFAULT 1;
+
+
+-- ============================================================================================================================
+-- S5: one registry for every bKash TrxID (docs/S5_TRXID_REGISTRY_PLAN.md). A claim exists only for money that was actually
+-- booked. The primary key is the one database-wide uniqueness rule; the code (core.claim_trx) writes a claim in the money
+-- transaction, and the backfill below gives the same claims to what old code booked before this table existed.
+-- Additive: no existing table or column changes. Rollback: revert the code; this table and its rows are harmless.
+CREATE TABLE IF NOT EXISTS trx_claims (
+  trx_norm   VARCHAR(64)  CHARACTER SET ascii COLLATE ascii_bin NOT NULL,   -- canonical: stripped, upper case, 6-32 letters and digits
+  source     VARCHAR(16)  NOT NULL,                                          -- collection / topup / portal / sms
+  source_id  INT UNSIGNED NOT NULL,                                          -- id in that source table
+  amount     DECIMAL(12,2) NULL,
+  state      VARCHAR(12)  NOT NULL DEFAULT 'booked',                         -- 'booked'; 'released' arrives with the void model
+  actor      VARCHAR(64)  NOT NULL DEFAULT '',
+  created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (trx_norm),
+  KEY idx_source (source, source_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- S5: a gateway payment whose TrxID is missing or unusable is kept (status pending_reconciliation) with bKash's own answer, until an
+-- Administrator reconciles it. Additive: the new status is appended to the ENUM (existing rows and values are unchanged).
+ALTER TABLE topups MODIFY COLUMN status ENUM('pending','completed','failed','cancelled','pending_reconciliation','voided') NOT NULL DEFAULT 'pending';
+ALTER TABLE portal_payments MODIFY COLUMN status ENUM('pending','completed','failed','cancelled','pending_reconciliation','voided') NOT NULL DEFAULT 'pending';
+ALTER TABLE topups ADD COLUMN IF NOT EXISTS gateway_response TEXT NULL;
+ALTER TABLE topups ADD COLUMN IF NOT EXISTS reconciled_by VARCHAR(64) NULL;
+ALTER TABLE topups ADD COLUMN IF NOT EXISTS reconciled_at DATETIME NULL;
+ALTER TABLE portal_payments ADD COLUMN IF NOT EXISTS gateway_response TEXT NULL;
+ALTER TABLE portal_payments ADD COLUMN IF NOT EXISTS reconciled_by VARCHAR(64) NULL;
+ALTER TABLE portal_payments ADD COLUMN IF NOT EXISTS reconciled_at DATETIME NULL;
+
+-- Backfill: incremental and idempotent. Per source table the highest id already looked at is kept in settings
+-- (trx_backfill_<table>); a run looks only at rows above it (up to the highest id read at the start of the run, so no row can fall
+-- between two runs). The oldest booking of a TrxID owns the claim (INSERT IGNORE in date order); a later booking of the same TrxID
+-- is NOT changed or dropped: deploy/scan-trx-backfill.sql lists every collision. Rows that are not booked money (pending, failed,
+-- ignored, unmatched, voided) and TrxIDs that are not in canonical form get no claim (the same file lists the malformed ones).
+-- An empty registry with marks above zero (a lost or recreated table) is rebuilt from scratch. No financial row is ever touched.
+SET @mk_c := IF((SELECT COUNT(*) FROM trx_claims) = 0, 0, COALESCE((SELECT CAST(svalue AS UNSIGNED) FROM settings WHERE skey = 'trx_backfill_collections'), 0));
+SET @mk_t := IF((SELECT COUNT(*) FROM trx_claims) = 0, 0, COALESCE((SELECT CAST(svalue AS UNSIGNED) FROM settings WHERE skey = 'trx_backfill_topups'), 0));
+SET @mk_p := IF((SELECT COUNT(*) FROM trx_claims) = 0, 0, COALESCE((SELECT CAST(svalue AS UNSIGNED) FROM settings WHERE skey = 'trx_backfill_portal_payments'), 0));
+SET @mk_s := IF((SELECT COUNT(*) FROM trx_claims) = 0, 0, COALESCE((SELECT CAST(svalue AS UNSIGNED) FROM settings WHERE skey = 'trx_backfill_sms_payments'), 0));
+SET @mx_c := (SELECT COALESCE(MAX(id), 0) FROM collections);
+SET @mx_t := (SELECT COALESCE(MAX(id), 0) FROM topups);
+SET @mx_p := (SELECT COALESCE(MAX(id), 0) FROM portal_payments);
+SET @mx_s := (SELECT COALESCE(MAX(id), 0) FROM sms_payments);
+
+INSERT IGNORE INTO trx_claims (trx_norm, source, source_id, amount, state, actor, created_at)
+SELECT u.trx_norm, u.source, u.source_id, u.amount, 'booked', 'backfill', u.created_at FROM (
+  SELECT CONVERT(UPPER(REGEXP_REPLACE(trx_id, '^[[:space:]]+|[[:space:]]+$', '')) USING utf8mb4) COLLATE utf8mb4_bin AS trx_norm,
+         'collection' AS source, id AS source_id, amount, created_at
+    FROM collections WHERE id > @mk_c AND id <= @mx_c AND status = 'posted' AND trx_id IS NOT NULL
+  UNION ALL
+  SELECT CONVERT(UPPER(REGEXP_REPLACE(trx_id, '^[[:space:]]+|[[:space:]]+$', '')) USING utf8mb4) COLLATE utf8mb4_bin,
+         'topup', id, amount, created_at
+    FROM topups WHERE id > @mk_t AND id <= @mx_t AND status = 'completed' AND trx_id IS NOT NULL
+  UNION ALL
+  SELECT CONVERT(UPPER(REGEXP_REPLACE(trx_id, '^[[:space:]]+|[[:space:]]+$', '')) USING utf8mb4) COLLATE utf8mb4_bin,
+         'portal', id, amount, created_at
+    FROM portal_payments WHERE id > @mk_p AND id <= @mx_p AND status = 'completed' AND trx_id IS NOT NULL
+  UNION ALL
+  SELECT CONVERT(UPPER(REGEXP_REPLACE(trx_id, '^[[:space:]]+|[[:space:]]+$', '')) USING utf8mb4) COLLATE utf8mb4_bin,
+         'sms', id, amount, created_at
+    FROM sms_payments WHERE id > @mk_s AND id <= @mx_s AND status IN ('renewed', 'balance') AND trx_id IS NOT NULL
+) u WHERE u.trx_norm REGEXP '^[A-Z0-9]{6,32}$'
+ORDER BY u.created_at, u.source, u.source_id;
+
+INSERT INTO settings (skey, svalue) VALUES ('trx_backfill_collections', @mx_c) ON DUPLICATE KEY UPDATE svalue = GREATEST(CAST(svalue AS UNSIGNED), VALUES(svalue));
+INSERT INTO settings (skey, svalue) VALUES ('trx_backfill_topups', @mx_t) ON DUPLICATE KEY UPDATE svalue = GREATEST(CAST(svalue AS UNSIGNED), VALUES(svalue));
+INSERT INTO settings (skey, svalue) VALUES ('trx_backfill_portal_payments', @mx_p) ON DUPLICATE KEY UPDATE svalue = GREATEST(CAST(svalue AS UNSIGNED), VALUES(svalue));
+INSERT INTO settings (skey, svalue) VALUES ('trx_backfill_sms_payments', @mx_s) ON DUPLICATE KEY UPDATE svalue = GREATEST(CAST(svalue AS UNSIGNED), VALUES(svalue));
+
+
+-- ============================================================================================================================
+-- E5 (owner rule A): one POS slip, one booking. A claim key is the approval code with the card's last 4 digits (as stored in
+-- collections.pos_ref, upper case), the amount and the calendar day. core.claim_pos writes it in the collection's transaction.
+-- Backfill: incremental like trx_claims (settings key pos_backfill_collections = highest collection id looked at); the oldest booking of
+-- a key owns the claim; nothing is changed or deleted. Additive and idempotent.
+CREATE TABLE IF NOT EXISTS pos_claims (
+  pos_key    VARCHAR(96)  CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  source_id  INT UNSIGNED NOT NULL,                                          -- collections.id
+  created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (pos_key),
+  KEY idx_source (source_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+SET @mk_pos := IF((SELECT COUNT(*) FROM pos_claims) = 0, 0, COALESCE((SELECT CAST(svalue AS UNSIGNED) FROM settings WHERE skey = 'pos_backfill_collections'), 0));
+SET @mx_pos := (SELECT COALESCE(MAX(id), 0) FROM collections);
+
+INSERT IGNORE INTO pos_claims (pos_key, source_id, created_at)
+SELECT CONVERT(CONCAT(UPPER(TRIM(pos_ref)), '|', CAST(amount AS CHAR), '|', DATE(created_at)) USING ascii), id, created_at
+  FROM collections
+ WHERE id > @mk_pos AND id <= @mx_pos AND status = 'posted' AND method = 'pos' AND pos_ref IS NOT NULL AND TRIM(pos_ref) <> ''
+ ORDER BY created_at, id;
+
+INSERT INTO settings (skey, svalue) VALUES ('pos_backfill_collections', @mx_pos) ON DUPLICATE KEY UPDATE svalue = GREATEST(CAST(svalue AS UNSIGNED), VALUES(svalue));
+
+
+-- ============================================================================================================================
+-- S6 parts 1-2 (docs/S6_VOID_MODEL_PLAN.md): the void record. Append-only: a void is written once and never changed or deleted; the
+-- money row it voided is MARKED (payments.voided_at / void_id), not removed. The unique key allows one void per source row, whatever the
+-- code does. void_lines name every row the void wrote or changed (a ledger line, a refund, a reopened charge), by id.
+-- Additive and idempotent; the old code ignores all of it. The view payments_live and the readers come in part 5.
+CREATE TABLE IF NOT EXISTS payment_voids (
+  id            INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  source_table  VARCHAR(32)  NOT NULL,                        -- 'payments' (later: collections, topups, portal_payments, ...)
+  source_id     INT UNSIGNED NOT NULL,
+  kind          VARCHAR(16)  NOT NULL DEFAULT 'payment',      -- 'renewal' or 'payment'
+  customer_id   INT UNSIGNED NULL,
+  reason        VARCHAR(255) NOT NULL,
+  voided_by     VARCHAR(64)  NOT NULL,
+  refund_due    DECIMAL(12,2) NOT NULL DEFAULT 0,             -- money the office still owes outside the panel (D-S6-2)
+  trx_released  VARCHAR(64)  NULL,                            -- the bKash TrxID this void released (D-S6-1)
+  voided_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_source (source_table, source_id),
+  KEY idx_customer (customer_id, voided_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS void_lines (
+  id         INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  void_id    INT UNSIGNED NOT NULL,
+  table_name VARCHAR(32)  NOT NULL,
+  row_id     INT UNSIGNED NOT NULL DEFAULT 0,
+  amount     DECIMAL(12,2) NOT NULL DEFAULT 0,
+  effect     VARCHAR(64)  NOT NULL,
+  KEY idx_void (void_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS voided_at DATETIME NULL;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS void_id INT UNSIGNED NULL;
+ALTER TABLE payment_credits ADD COLUMN IF NOT EXISTS voided_at DATETIME NULL;
+
+-- S6 part 3: exact links written from now on. A collection receipt names its balance lines (sub_ledger.collection_id) and its renewal
+-- (payments.collection_id, already used for charge payments); collections.links_exact = 1 marks a receipt made with these links, so its
+-- void uses ids only. A receipt made before has links_exact = 0 and is voided by its unique receipt number (owner decision 2026-12-23).
+-- A seller's credit for a customer's bKash renewal names that renewal (user_ledger.payment_id), so a revert can take exactly it back.
+ALTER TABLE sub_ledger ADD COLUMN IF NOT EXISTS collection_id INT UNSIGNED NULL;
+ALTER TABLE sub_ledger ADD KEY IF NOT EXISTS idx_collection (collection_id);
+ALTER TABLE collections ADD COLUMN IF NOT EXISTS links_exact TINYINT(1) NOT NULL DEFAULT 0;
+ALTER TABLE user_ledger ADD COLUMN IF NOT EXISTS payment_id INT UNSIGNED NULL;
+ALTER TABLE user_ledger ADD KEY IF NOT EXISTS idx_payment (payment_id);
+
+-- S6: the live rows. Totals, lists and reports read these views, so a voided payment (marked, never deleted) is not counted. INVOKER: no
+-- definer account is needed after a restore on another server. Re-created on every apply, so they always match the table's columns.
+CREATE OR REPLACE SQL SECURITY INVOKER VIEW payments_live AS SELECT * FROM payments WHERE voided_at IS NULL;
+CREATE OR REPLACE SQL SECURITY INVOKER VIEW payment_credits_live AS SELECT * FROM payment_credits WHERE voided_at IS NULL;
+
+-- S6 part 4: a voided gateway or top-up row says so (status 'voided', appended to the ENUM; every reader that sums status 'completed' skips it
+-- without a change). Exact links for the new voids: the top-up row names its ledger line, an SMS balance booking names its lines.
+ALTER TABLE topups ADD COLUMN IF NOT EXISTS ledger_id INT UNSIGNED NULL;
+ALTER TABLE sub_ledger ADD COLUMN IF NOT EXISTS sms_id INT UNSIGNED NULL;
+ALTER TABLE user_ledger ADD COLUMN IF NOT EXISTS sms_id INT UNSIGNED NULL;
+
+-- ============================================================================================================================
+-- S7 (docs/S7_RECONCILIATION_PLAN.md): the reconciliation job's records. Append-only: a run and its findings are written once.
+CREATE TABLE IF NOT EXISTS reconcile_runs (
+  id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  started_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  finished_at DATETIME     NULL,
+  run_by      VARCHAR(64)  NOT NULL DEFAULT 'job',
+  errors      INT UNSIGNED NOT NULL DEFAULT 0,       -- findings of severity 'error'
+  notes       INT UNSIGNED NOT NULL DEFAULT 0,       -- findings of severity 'info' (open items, not mismatches)
+  totals      TEXT         NULL,                     -- JSON: this and last month's sums, to compare two runs
+  KEY idx_started (started_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS reconcile_findings (
+  id        INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  run_id    INT UNSIGNED NOT NULL,
+  check_name VARCHAR(40) NOT NULL,
+  severity  VARCHAR(8)   NOT NULL DEFAULT 'error',
+  ref       VARCHAR(120) NOT NULL DEFAULT '',
+  expected  VARCHAR(80)  NOT NULL DEFAULT '',
+  found     VARCHAR(80)  NOT NULL DEFAULT '',
+  KEY idx_run (run_id, check_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- E12 (plan 11.3): one permanent line per restore, written by the restore job after it finishes. Never purged. A restore of an older backup
+-- puts the lines it removed back (backuplib.HISTORY_TABLES).
+CREATE TABLE IF NOT EXISTS restore_runs (
+  id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  backup_name VARCHAR(160) NOT NULL,
+  safety_copy VARCHAR(160) NOT NULL DEFAULT '',      -- the copy of the data made just before the restore (kept 5 years)
+  safety_sha  CHAR(64)     NOT NULL DEFAULT '',      -- its SHA-256, so a changed copy shows
+  lost_file   VARCHAR(160) NOT NULL DEFAULT '',      -- the list of money rows the restore removed (lost-bookings-*.txt), if any
+  lost_rows   INT UNSIGNED NOT NULL DEFAULT 0,
+  audit_back  INT UNSIGNED NOT NULL DEFAULT 0,       -- audit lines put back
+  state       VARCHAR(8)   NOT NULL DEFAULT 'ok',
+  started_at  DATETIME     NOT NULL,
+  finished_at DATETIME     NULL,
+  KEY idx_started (started_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- S7 (decision D-S7-2): the void tables are append-only in the database itself. payment_voids may only get its two late facts
+-- (refund_due, trx_released) written once the void exists; nothing else changes and nothing is deleted. void_lines never changes.
+DELIMITER //
+CREATE TRIGGER IF NOT EXISTS trg_payment_voids_no_delete BEFORE DELETE ON payment_voids FOR EACH ROW
+BEGIN
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'payment_voids is append-only: a void is never deleted';
+END//
+CREATE TRIGGER IF NOT EXISTS trg_payment_voids_no_change BEFORE UPDATE ON payment_voids FOR EACH ROW
+BEGIN
+  IF NOT (NEW.id <=> OLD.id AND NEW.source_table <=> OLD.source_table AND NEW.source_id <=> OLD.source_id AND NEW.kind <=> OLD.kind
+          AND NEW.customer_id <=> OLD.customer_id AND NEW.reason <=> OLD.reason AND NEW.voided_by <=> OLD.voided_by
+          AND NEW.voided_at <=> OLD.voided_at) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'payment_voids is append-only: a void is never changed (only refund_due and trx_released may be added)';
+  END IF;
+END//
+CREATE TRIGGER IF NOT EXISTS trg_void_lines_no_delete BEFORE DELETE ON void_lines FOR EACH ROW
+BEGIN
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'void_lines is append-only: a void line is never deleted';
+END//
+CREATE TRIGGER IF NOT EXISTS trg_void_lines_no_change BEFORE UPDATE ON void_lines FOR EACH ROW
+BEGIN
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'void_lines is append-only: a void line is never changed';
+END//
+DELIMITER ;

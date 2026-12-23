@@ -4,6 +4,7 @@ This file never imports app.py, so every module can import it without import cyc
 Feature modules register pages with the @route decorator; app.py attaches them all
 at the end with core.attach(app).
 """
+import tracelog
 import os
 import re
 import subprocess
@@ -119,6 +120,339 @@ def commit():
     get_db().commit()
 
 
+def require_admin_payment_entry():
+    """Policy: only the Administrator role may create / enter / record a payment. Checked on the server for every interactive
+    payment-entry route (a hidden button is not enough). Gateway and SMS callbacks, the customer portal and background jobs are
+    not people typing a payment: they are protected by their own verified token or customer session and do not call this."""
+    me = getattr(g, "me", None)
+    if not me or me.get("role") != "admin":
+        abort(403)
+
+
+def admin_enters_payments(fn):
+    """Route decorator: refuse everyone but the Administrator before anything else runs."""
+    @wraps(fn)
+    def wrapper(*a, **k):
+        require_admin_payment_entry()
+        return fn(*a, **k)
+    return wrapper
+
+
+def lock_customer(sid):
+    """Step 1 of every money transaction (plan 4.1/5.1): end the snapshot this request has been reading from, lock the
+    customer's row, and return it as it is NOW. Reads after this see everything that was committed before the lock, so a
+    second booking that waited here finds the first one's result (audit B1, B2, E4). Call it before any seller or collector
+    row is touched: the same order everywhere, customer first, then the people (audit B6)."""
+    get_db().rollback()
+    row = q("SELECT * FROM subscribers WHERE id = %s FOR UPDATE", (sid,), one=True)
+    claim_op()                       # the form's request key (if any) is written now, in this transaction
+    return row
+
+
+def lock_customers(sids):
+    """Lock several customers, always in id order (plan 4.1: one order everywhere, so two mass actions cannot deadlock each
+    other). Ends the old snapshot first, so what is read afterwards is current. Call before the first write of the request."""
+    ids = sorted({int(i) for i in sids if i})
+    get_db().rollback()
+    if ids:
+        q("SELECT id FROM subscribers WHERE id IN (%s) ORDER BY id FOR UPDATE" % ",".join(["%s"] * len(ids)), ids)
+    claim_op()
+
+
+def lock_people(ids):
+    """Lock several panel_admins rows (sellers, collectors) together, in id order, in ONE statement (plan 4.1 step 5), so
+    two transfers in opposite directions, or a person who was a seller and is a collector now, cannot deadlock (U-08, U-09)."""
+    ids = sorted({int(i) for i in ids if i})
+    if ids:
+        q("SELECT id FROM panel_admins WHERE id IN (%s) ORDER BY id FOR UPDATE" % ",".join(["%s"] * len(ids)), ids)
+
+
+# ===================================================================== TrxID registry (S5): one bKash TrxID, one booking
+TRX_NORM_RE = re.compile(r"[A-Z0-9]{6,32}")
+
+
+CLAIM_TABLE = {"collection": "collections", "topup": "topups", "portal": "portal_payments", "sms": "sms_payments"}
+
+
+class TrxRefused(Exception):
+    """The TrxID is unusable, or it was already booked by another booking. Nothing was written; the caller answers 'already booked'
+    (or 'unusable') in the way its entry point always does, and rolls back."""
+
+
+def norm_trx(raw):
+    """The one canonical form of a TrxID: stripped, upper case, 6 to 32 ASCII letters and digits. Anything else (empty, punctuation,
+    spaces inside, non-ASCII, too short or too long) is not a TrxID: returns None. The same rule is written in SQL in
+    sql/panel_schema.sql and deploy/scan-trx-backfill.sql."""
+    if raw is None or not isinstance(raw, str):
+        return None
+    t = raw.strip()
+    if not t or not t.isascii():                  # isascii first: str.upper() would turn a German sharp s into SS
+        return None
+    t = t.upper()
+    return t if TRX_NORM_RE.fullmatch(t) else None
+
+
+def claim_trx(raw, source, source_id, amount=None):
+    """Claim a TrxID for one booking, inside the booking's own transaction (commit and rollback decide together). Call it after the
+    customer row is locked and before the people (seller, collector) are touched: customer, then claim, then people (S5 plan 2.4).
+    The PRIMARY KEY of trx_claims is the uniqueness rule. INSERT ... ON DUPLICATE KEY UPDATE takes the write lock at once, so a second
+    request with the same TrxID WAITS for the first one's commit (then it is refused) or rollback (then it wins); a plain INSERT would
+    take a shared lock and three requests could deadlock. The same booking may repeat its claim. Returns the canonical TrxID.
+    Raises TrxRefused (nothing written) for an unusable TrxID or one that another booking holds."""
+    trx = norm_trx(raw)
+    if trx is None:
+        raise TrxRefused("The bKash TrxID is missing or not usable (it must be 6 to 32 letters and digits).")
+    with get_db().cursor() as cur:
+        cur.execute("INSERT INTO trx_claims (trx_norm, source, source_id, amount, actor) VALUES (%s, %s, %s, %s, %s) "
+                    "ON DUPLICATE KEY UPDATE trx_norm = trx_norm",
+                    (trx, str(source)[:16], int(source_id), amount, ((getattr(g, "me", None) or {}).get("username") or "")[:64]))
+        cur.execute("SELECT source, source_id, state FROM trx_claims WHERE trx_norm = %s FOR UPDATE", (trx,))
+        row = cur.fetchone()
+    if row.get("state") == "released":
+        # a void released this TrxID (S6, decision D-S6-1): the first booking after it takes the claim over, under the same lock
+        with get_db().cursor() as cur:
+            cur.execute("UPDATE trx_claims SET source = %s, source_id = %s, amount = %s, state = 'booked', actor = %s WHERE trx_norm = %s",
+                        (str(source)[:16], int(source_id), amount, ((getattr(g, "me", None) or {}).get("username") or "")[:64], trx))
+        row = {"source": str(source)[:16], "source_id": int(source_id), "state": "booked"}
+    if row["source"] == str(source)[:16] and int(row["source_id"]) == 0 and int(source_id) > 0:
+        # this transaction claimed the TrxID early (source_id 0, before the booking row existed, so the claim comes before the people
+        # locks); a claim that is not committed is invisible to others, and no commit ever leaves a 0 behind
+        with get_db().cursor() as cur:
+            cur.execute("UPDATE trx_claims SET source_id = %s, amount = %s WHERE trx_norm = %s", (int(source_id), amount, trx))
+    elif row["source"] != str(source)[:16] or int(row["source_id"]) != int(source_id):
+        raise TrxRefused("The bKash TrxID %s is already booked (%s #%d). The same payment cannot be taken twice." % (trx, row["source"], row["source_id"]))
+    if int(source_id) > 0:
+        # Second line (S5 plan 2.3): a booking that old code left, or made after the backfill had passed it, has a TrxID in a source
+        # table and NO claim. The claim above is already held, so this look cannot race another new booking. The caller's own table is
+        # skipped: its booking row exists already (it has its own UNIQUE KEY). Any error other than a missing table refuses (fail closed).
+        import mod_bkash_report
+        used = mod_bkash_report.trx_used(trx, skip=(CLAIM_TABLE.get(str(source), ""),))
+        if used:
+            raise TrxRefused("The bKash TrxID %s is already booked as %s. The same payment cannot be taken twice." % (trx, used))
+    return trx
+
+
+def bkash_pre_claim(method, source):
+    """S5b (policy D6/D14): when a hand entry's method is bKash, its TrxID is required and is claimed at once, right after the customer
+    lock and before any seller row is touched (customer, claim, people). The booking row does not exist yet, so the claim is made with
+    source_id 0 and completed by bkash_bind() when the row has its id. Returns the canonical TrxID, or None when the method is not
+    bKash. Raises TrxRefused (nothing written) when the TrxID is missing, unusable or already booked."""
+    if str(method or "").strip().lower() != "bkash":
+        return None
+    return claim_trx(request.form.get("trx_id", ""), source, 0)
+
+
+def bkash_bind(trx, source, row_id, amount):
+    """Completes the claim of bkash_pre_claim with the booking row's id (and runs the legacy look). No-op when there is no TrxID."""
+    if trx:
+        if not row_id:
+            raise TrxRefused("The booking made no record to attach the TrxID %s to." % trx)
+        claim_trx(trx, source, row_id, amount)
+
+
+def claim_pos(pos_ref, amount, source_id):
+    """E5 (owner rule A): one POS slip, one booking. The key is the approval code with the card's last 4 digits (the pos_ref text, upper
+    case), the amount and today's date. Written in the collection's own transaction after the collection row exists; a second request
+    with the same slip waits for the first one's commit (then it is refused) or rollback (then it wins). The same booking may repeat it.
+    Raises TrxRefused (nothing written) when another collection holds the slip today."""
+    with get_db().cursor() as cur:
+        cur.execute("SELECT CURDATE() AS d")
+        day = cur.fetchone()["d"]
+        key = ("%s|%.2f|%s" % ((pos_ref or "").strip().upper(), float(amount), day))[:96]
+        cur.execute("INSERT INTO pos_claims (pos_key, source_id) VALUES (%s, %s) ON DUPLICATE KEY UPDATE pos_key = pos_key", (key, int(source_id)))
+        cur.execute("SELECT source_id FROM pos_claims WHERE pos_key = %s FOR UPDATE", (key,))
+        row = cur.fetchone()
+    if int(row["source_id"]) != int(source_id):
+        raise TrxRefused("This POS slip (%s, %.2f) was already booked today as receipt CR-%06d. The same slip cannot be taken twice." % (
+            (pos_ref or "").strip().upper(), float(amount), int(row["source_id"])))
+
+
+# ===================================================================== request keys (S4): one submitted form, one result
+OP_MAX_AGE = 12 * 3600          # a money form is valid 12 hours (as long as a sign-in)
+OP_SALT = "op-key"
+OP_PAYLOAD_VER = 1
+
+
+class OpReplay(Exception):
+    """The form was already saved: carries the answer to give instead of booking again."""
+    def __init__(self, response):
+        super().__init__("already saved")
+        self.response = response
+
+
+def op_signer(secret=None):
+    from flask import current_app
+    from itsdangerous import URLSafeTimedSerializer
+    return URLSafeTimedSerializer(secret or current_app.secret_key, salt=OP_SALT)
+
+
+def op_identity():
+    """Who a key belongs to: the signed-in staff user, else the signed-in customer (portal forms)."""
+    from flask import session
+    me = getattr(g, "me", None)
+    if me:
+        return "u%s" % me["id"]
+    return "c%s" % session.get("cid", "") if session.get("cid") else ""
+
+
+def make_op_key(identity=None, epoch=None):
+    """A fresh signed key for one form instance. The signature covers the key, who it was made for and session_epoch (which changes at
+    every restore, so every form opened before a restore is refused)."""
+    import secrets
+    from flask import session
+    return op_signer().dumps({"k": secrets.token_hex(16), "u": identity if identity is not None else op_identity(),
+                              "e": epoch if epoch is not None else session.get("ep", "")})
+
+
+def op_key_input():
+    from markupsafe import Markup
+    return Markup('<input type="hidden" name="op_key" value="%s">' % make_op_key())
+
+
+def _op_fingerprint(action, target, item):
+    """SHA-256 of what the form said, written one fixed way (amounts as two decimals, lists sorted). Prices and balances looked up at
+    booking time are NOT in it: they change because of the booking itself."""
+    import hashlib
+    import json
+    fields = {}
+    for k in sorted(request.form.keys()):
+        if k in ("_csrf", "op_key", "next", "form_token", "seen_expiry"):
+            continue
+        vals = request.form.getlist(k)
+        norm = []
+        for v in vals:
+            v = v.strip()
+            if k in ("amount", "received", "fee"):
+                try:
+                    v = "%.2f" % float(v or 0)
+                except ValueError:
+                    pass
+            norm.append(v)
+        fields[k] = sorted(norm) if k in ("ids",) else norm
+    blob = json.dumps({"v": OP_PAYLOAD_VER, "a": action, "t": target, "i": item, "f": fields}, sort_keys=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def set_op(action, target=0, item=0):
+    """Check the form's key and remember to claim it. The claim itself is made by lock_customer / lock_customers (after the customer
+    row is locked and the old snapshot ended) or by claim_op(). Raises HTTP 400 before anything is booked when the key is missing,
+    wrong, for another user, or older than 12 hours."""
+    from itsdangerous import BadSignature, SignatureExpired
+    token = request.form.get("op_key", "")
+    try:
+        data = op_signer().loads(token, max_age=OP_MAX_AGE)
+    except SignatureExpired:
+        abort(400, "This form is older than 12 hours. Open the page again.")
+    except BadSignature:
+        abort(400, "This form has no valid request key. Open the page again, then send it.")
+    from flask import session
+    if data.get("u") != op_identity() or data.get("e") != session.get("ep", ""):
+        abort(400, "This form was made for another sign-in. Open the page again.")
+    amount = None
+    try:
+        amount = round(float(request.form.get("amount") or 0), 2) if request.form.get("amount") not in (None, "") else None
+    except ValueError:
+        amount = None
+    g.op_claim = {"key": data["k"], "item": int(item), "action": action, "target": int(target or 0), "amount": amount,
+                  "hash": _op_fingerprint(action, int(target or 0), int(item))}
+
+
+def op_check():
+    """Check the form's request key (HTTP 400 when missing, wrong, for another user or too old) without claiming anything. Mass actions
+    call it first and then claim one key row per customer with set_op(item=customer)."""
+    set_op("check")
+    g.pop("op_claim", None)
+
+
+def _replay_response(row):
+    from flask import flash, redirect, url_for
+    flash("Already saved%s. This form was already sent, so nothing was booked again." % (
+        " at %s" % row["created_at"].strftime("%d %b %H:%M") if row.get("created_at") else ""), "warn")
+    if row.get("result_kind") == "payment" and row.get("result_id"):
+        return redirect(url_for("receipt", pid=row["result_id"]))
+    return redirect(safe_next(request.form.get("next")) or request.referrer or "/")
+
+
+def claim_op():
+    """Write the key row in the money transaction and decide: new (go on), already saved with the same content (OpReplay: answer with
+    the first result, book nothing), or a different request using the same key (HTTP 400, nothing booked). Step 0 of the lock order
+    would be before the customer lock, but the customer lock has to end the old snapshot, which would undo the row; claiming right
+    after the lock is equivalent, because two requests with one key and different customers cannot wait for each other."""
+    c = g.pop("op_claim", None)
+    if not c:
+        return
+    import secrets
+    nonce = secrets.token_hex(8)
+    me = getattr(g, "me", None)
+    with get_db().cursor() as cur:
+        # ON DUPLICATE KEY UPDATE takes the write lock at once (a plain INSERT that meets a duplicate takes a shared lock and
+        # three requests with one key can deadlock); a second request waits here until the first commits or rolls back
+        cur.execute("INSERT INTO op_requests (op_key, item, action, actor_id, target_id, amount, payload_ver, payload_hash, nonce, "
+                    "completed_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()) ON DUPLICATE KEY UPDATE op_key = op_key",
+                    (c["key"], c["item"], c["action"], me["id"] if me else 0, c["target"], c["amount"], OP_PAYLOAD_VER, c["hash"], nonce))
+        cur.execute("SELECT * FROM op_requests WHERE op_key = %s AND item = %s FOR UPDATE", (c["key"], c["item"]))
+        row = cur.fetchone()
+    if row["nonce"] == nonce:
+        g.op_last = (c["key"], c["item"])
+        return                                  # new: this request owns the key until its commit
+    get_db().rollback()
+    if (row["actor_id"] != (me["id"] if me else 0) or row["action"] != c["action"] or row["target_id"] != c["target"]
+            or row["payload_hash"] != c["hash"]):
+        abort(400, "This form was already used for a different request. Open the page again.")
+    raise OpReplay(_replay_response(row))
+
+
+def op_result(kind, rid):
+    """Name what the booking produced (a receipt number), in the same transaction, for a later 'already saved' answer."""
+    last = g.get("op_last")
+    if last:
+        x("UPDATE op_requests SET result_kind = %s, result_id = %s, completed_at = NOW() WHERE op_key = %s AND item = %s", (kind, rid, last[0], last[1]))
+
+
+def idempotent(action, target=None, immediate=False):
+    """Route decorator for a money form. Put it directly above the function and BELOW money_retry, so a retry after a deadlock claims
+    the key again (the rollback removed it). `target(kwargs)` gives the customer id the form is about. immediate=True claims at once
+    (for routes that lock no customer). GET requests pass through."""
+    def deco(fn):
+        @wraps(fn)
+        def wrapper(*a, **k):
+            if request.method != "POST":
+                return fn(*a, **k)
+            set_op(action, target(k) if target else 0)
+            try:
+                if immediate:
+                    get_db().rollback()
+                    claim_op()
+                return fn(*a, **k)
+            except OpReplay as r:
+                return r.response
+        return wrapper
+    return deco
+
+
+def money_retry(fn):
+    """Run a money page again, up to 2 more times, when MariaDB rolled it back for a deadlock or a lock timeout. Nothing was
+    saved by the failed try, and nothing outside the database was touched, so a second try is safe. Flash messages of the
+    failed try are removed. Anything else raises as before."""
+    import random
+    import time
+    from flask import session
+
+    @wraps(fn)
+    def wrapper(*a, **k):
+        for attempt in range(3):
+            flashes = len(session.get("_flashes", []))
+            try:
+                return fn(*a, **k)
+            except Exception as exc:  # noqa: BLE001 - only lock errors are retried; the rest is re-raised below
+                if not db.is_lock_error(exc) or attempt == 2:
+                    raise
+                get_db().rollback()
+                session["_flashes"] = list(session.get("_flashes", []))[:flashes]
+                time.sleep(0.05 + random.random() * 0.25)
+    return wrapper
+
+
 def cfg():
     if "settings" not in g:
         with get_db().cursor() as cur:
@@ -128,9 +462,20 @@ def cfg():
 
 def audit(action, target="", detail="", who=None):
     me = getattr(g, "me", None)
+    detail = str(detail)
+    try:                                   # "Switch profile": name the real person too, not only the account they switched into (N-06)
+        from flask import session as _session
+        real = _session.get("real_uid")
+        if real and me and int(real) != int(me["id"]):
+            if "real_name" not in g.__dict__:
+                r = q("SELECT username FROM panel_admins WHERE id = %s", (int(real),), one=True)
+                g.real_name = r["username"] if r else "#%s" % real
+            detail = ("%s [done by %s while switched into this account]" % (detail, g.real_name)).strip()
+    except RuntimeError:
+        pass
     x("INSERT INTO audit_log (admin, action, target, detail, ip) VALUES (%s, %s, %s, %s, %s)",
       ((who or (me["username"] if me else ""))[:64], action[:64], str(target)[:128],
-       str(detail)[:500], (request.remote_addr or "")[:45]))
+       detail[:500], (request.remote_addr or "")[:45]))
 
 
 def n(value):
@@ -393,7 +738,7 @@ def sub_filters(args):
     elif status == "grace":
         where.append(GRACE_ON)
     elif status == "renewed":                 # renewed by the system from the customer's balance (maintenance.py)
-        where.append("s.id IN (SELECT subscriber_id FROM payments WHERE days_added > 0 AND received_by = 'auto' "
+        where.append("s.id IN (SELECT subscriber_id FROM payments_live WHERE days_added > 0 AND received_by = 'auto' "
                      "AND paid_at >= NOW() - INTERVAL 7 DAY)")
     if args.get("seller"):
         where.append("s.created_by = %s")
@@ -417,7 +762,7 @@ def sub_filters(args):
     act = [args.get(k, "") for k in ("act_from", "act_to")]
     act = [v if re.match(r"^\d{4}-\d{2}-\d{2}$", v) else "" for v in act]
     if act[0] or act[1]:
-        sub = "s.id IN (SELECT subscriber_id FROM payments WHERE days_added > 0"
+        sub = "s.id IN (SELECT subscriber_id FROM payments_live WHERE days_added > 0"
         if act[0]:
             sub += " AND paid_at >= %s"
             params.append(act[0])
@@ -753,8 +1098,8 @@ def attention():
                 import mod_network
                 pct = mod_network.POOL_FULL_PCT
                 c = len(mod_network.full_pools())
-            except Exception:
-                pass
+            except Exception as exc:
+                swallowed("dashboard IP pool count", exc)
             rows.append({"label": "IP pools %d%%+ full" % pct, "c": c, "endpoint": "ip_pools", "args": {}})
     if can(("sms", "email")):
         c = q("SELECT COUNT(*) AS c FROM outbox WHERE status = 'failed' AND created_at >= NOW() - INTERVAL 1 DAY",
@@ -767,6 +1112,8 @@ def attention():
         if bad:
             rows.append({"label": "Secret settings unreadable: check PANEL_SETTINGS_KEY in panel.env", "c": len(bad),
                          "endpoint": "settings", "args": {}})
+        if db.secrets_unprotected():                      # N-14: no key or no python3-cryptography: secrets are readable text
+            rows.append({"label": "Secret settings are NOT encrypted (%s)" % db.secrets_unprotected(), "c": 1, "endpoint": "settings", "args": {}})
     return rows
 
 
@@ -840,7 +1187,8 @@ def custom_roles():
     if "custom_roles" not in g:
         try:
             g.custom_roles = q("SELECT role_key, name, created_by, created_at FROM custom_roles ORDER BY name")
-        except Exception:
+        except Exception as _exc:
+            tracelog.swallowed("core.custom_roles", _exc)
             g.custom_roles = []
     return g.custom_roles
 
@@ -885,3 +1233,39 @@ def bw_text(plan):
     except (TypeError, ValueError):
         return ""
     return "%s %s" % (("%d" % v) if v == int(v) else ("%g" % v), plan.get("bandwidth_type") or "Mbps")
+
+
+def swallowed(where, exc):
+    """N-13: see tracelog.swallowed (kept here for the callers that already use core.swallowed)."""
+    import tracelog
+    tracelog.swallowed(where, exc)
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def attempt_locks(*names):
+    """Named database locks held while a sign-in attempt is counted, judged and recorded (N-08). Without them the count of earlier
+    failures is read before the parallel attempts have written theirs, so a burst can pass the limit. A lock that is not obtained in
+    5 seconds is skipped (the limit then holds only as before); the transaction is ended after the locks are taken so the count
+    reads fresh rows."""
+    import hashlib
+    got = []
+    try:
+        with get_db().cursor() as cur:
+            for name in sorted(set(names)):
+                key = "att:" + hashlib.sha1(str(name).encode("utf-8")).hexdigest()[:40]
+                cur.execute("SELECT GET_LOCK(%s, 5) AS l", (key,))
+                if (cur.fetchone() or {}).get("l") == 1:
+                    got.append(key)
+        commit()
+        yield
+    finally:
+        try:
+            with get_db().cursor() as cur:
+                for key in got:
+                    cur.execute("SELECT RELEASE_LOCK(%s)", (key,))
+            commit()
+        except Exception:                    # the connection is gone: its locks went with it
+            pass

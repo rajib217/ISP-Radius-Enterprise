@@ -7,6 +7,7 @@
   * closes sessions that stopped sending updates (power cut, cable pulled)
   * once a day: trims login logs, archives old accounting rows, trims history
 """
+import tracelog
 import json
 import os
 import shutil
@@ -412,9 +413,15 @@ def record_usage(conn, cur, plans, today=None):
 
 
 def _resync(cur, sub, plan):
-    cur.execute("SELECT * FROM subscribers WHERE id = %s", (sub["id"],))
+    # A locking read returns the row as it is NOW, not as it was when this long transaction began: a customer who paid
+    # while the batch was running is written with his new expiry, never put back into the expired group (audit E11).
+    cur.execute("SELECT * FROM subscribers WHERE id = %s FOR UPDATE", (sub["id"],))
     row = cur.fetchone()
-    radius.sync_subscriber(cur, row["username"], plan, row["status"], row["expiry_date"], row["static_ip"])
+    if not row:
+        return
+    cur.execute("SELECT * FROM plans WHERE id = %s", (row["plan_id"],)) if row.get("plan_id") else None
+    fresh = cur.fetchone() if row.get("plan_id") else plan
+    radius.sync_subscriber(cur, row["username"], fresh or plan, row["status"], row["expiry_date"], row["static_ip"])
 
 
 def apply_plan_states(conn, cur, s):
@@ -590,7 +597,8 @@ def run_start(conn, cur):
         cur.execute("DELETE FROM maintenance_runs WHERE started_at < NOW() - INTERVAL 14 DAY")
         conn.commit()
         return rid
-    except Exception:          # the table appears after update.sh has applied the schema
+    except Exception as _exc:          # the table appears after update.sh has applied the schema
+        tracelog.swallowed("maintenance.run_start", _exc)
         conn.rollback()
         return None
 
@@ -608,8 +616,26 @@ def run_end(rid, fatal=""):
             c.commit()
         finally:
             c.close()
-    except Exception:
-        pass
+    except Exception as exc:
+        import core as _core
+        _core.swallowed("maintenance run finish", exc)
+
+
+AUDIT_DAYS = 1825               # 5 years (policy D23, decision D-S7-3); it was 365
+
+
+def purge_audit(cur):
+    """The nightly purge of audit_log: rows older than AUDIT_DAYS. Returns how many were removed."""
+    cur.execute("DELETE FROM audit_log WHERE created_at < NOW() - INTERVAL %d DAY" % AUDIT_DAYS)
+    return cur.rowcount
+
+
+def release_stuck_sms(cur, minutes=10):
+    """U-03: an SMS payment row that stayed 'working' because the service that was booking it stopped is put under 'Needs a match'
+    (visible, bookable by hand), instead of staying hidden and making the same SMS look like a duplicate for ever. Returns how many."""
+    cur.execute("UPDATE sms_payments SET status = 'unmatched', message = 'The booking was interrupted (the service stopped): book it by hand.' "
+                "WHERE status = 'working' AND created_at < NOW() - INTERVAL %d MINUTE" % int(minutes))
+    return cur.rowcount
 
 
 def main():
@@ -618,6 +644,11 @@ def main():
     s = db.load_settings(cur)
     import core
     core.apply_timezone(s.get("timezone"))
+    import backuplib
+    if backuplib.restore_hold():          # the database is being replaced: no renewals, no bKash check, nothing (audit E19)
+        print("maintenance skipped: a restore is running")
+        conn.close()
+        return
     RUN["id"] = run_start(conn, cur)
 
     cur.execute("SELECT COUNT(DISTINCT username) AS c FROM radacct WHERE acctstoptime IS NULL")
@@ -625,6 +656,31 @@ def main():
     cur.execute("INSERT INTO stats_snapshots (ts, online) VALUES (NOW(), %s) "
                 "ON DUPLICATE KEY UPDATE online = VALUES(online)", (online,))
     conn.commit()
+
+    try:                       # request keys: a form is valid 12 hours, so rows older than 30 days can never be replayed
+        cur.execute("DELETE FROM op_requests WHERE created_at < NOW() - INTERVAL 30 DAY LIMIT 5000")
+        conn.commit()
+    except Exception as _exc:          # the table does not exist until update.sh has applied the schema
+        tracelog.swallowed("maintenance.main", _exc)
+        conn.rollback()
+
+    try:                       # U-03: an SMS left 'working' by a stopped service becomes visible
+        n_sms = release_stuck_sms(cur)
+        conn.commit()
+        if n_sms:
+            print("released %d SMS payment(s) left working" % n_sms)
+    except Exception as exc:   # the table may not exist yet
+        conn.rollback()
+        step_failed("Stuck SMS payments", exc)
+
+    try:                       # S7: the daily reconciliation (reports only; it never changes a balance)
+        import reconcile
+        res = reconcile.run_if_due(conn, cur)
+        if res:
+            print("reconciliation: %d mismatch(es), %d open item(s)" % (res["errors"], res["notes"]))
+    except Exception as exc:   # a missing table (update.sh not run yet) must not stop the rest of the job
+        conn.rollback()
+        step_failed("Reconciliation", exc)
 
     try:
         record_traffic(conn, cur)
@@ -714,7 +770,8 @@ def main():
     try:
         cur.execute("UPDATE radpostauth SET pass = '' WHERE pass <> '' AND authdate < NOW() - INTERVAL 3 DAY")
         conn.commit()
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("maintenance.main", _exc)
         conn.rollback()
 
     cur.execute("SELECT svalue FROM settings WHERE skey = 'last_daily'")
@@ -740,7 +797,7 @@ def main():
             except ValueError:
                 keep = 180
             cur.execute("DELETE FROM server_stats WHERE ts < NOW() - INTERVAL %d DAY" % keep)
-            cur.execute("DELETE FROM audit_log WHERE created_at < NOW() - INTERVAL 365 DAY")
+            purge_audit(cur)
             cur.execute("DELETE FROM outbox WHERE status = 'sent' AND created_at < NOW() - INTERVAL 90 DAY")
             conn.commit()
             months = int(s["archive_months"])

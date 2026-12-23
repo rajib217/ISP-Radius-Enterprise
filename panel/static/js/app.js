@@ -1276,3 +1276,30 @@
   }
   Array.prototype.forEach.call(document.querySelectorAll("select[multiple][data-msel]"), build);
 })();
+
+/* S5b: the bKash TrxID box of a payment form is shown (and required) only while the chosen method is bKash. The server checks it anyway. */
+(function () {
+  "use strict";
+  function sync(form) {
+    var box = form.querySelector("[data-trx-box]");
+    if (!box) { return; }
+    var sel = form.querySelector("select[name=method]"), val = "", usable = true;
+    if (sel) { val = sel.value; usable = !sel.disabled; }
+    else { var r = form.querySelector("input[name=method]:checked"); val = r ? r.value : ""; }
+    var fp = form.querySelector("input[name=from_parent]");           /* a seller giving from their own balance is a transfer: no TrxID */
+    var fromSeller = !!(fp && fp.checked && !fp.closest(".hide"));
+    var on = usable && String(val).toLowerCase() === "bkash" && !fromSeller;
+    box.hidden = !on;
+    var inp = box.querySelector("input");
+    if (inp) { inp.required = on; inp.disabled = !on; }
+  }
+  document.addEventListener("change", function (e) {
+    var f = e.target.closest && e.target.closest("form");
+    if (f && (e.target.name === "method" || e.target.name === "from_parent")) { sync(f); }
+  });
+  document.addEventListener("click", function (e) {            /* dialogs opened by a button: re-check once they are open */
+    var f = e.target.closest && e.target.closest("[data-open],[data-mass-open]");
+    if (f) { window.setTimeout(function () { Array.prototype.forEach.call(document.querySelectorAll("form"), sync); }, 0); }
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("form"), sync);
+})();

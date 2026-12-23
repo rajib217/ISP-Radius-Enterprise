@@ -1,6 +1,7 @@
 """Accounting: payments, receipts, cashflow (income and expenses), income vs expense, dues, receive payment."""
 import csv
 import io
+import json
 from datetime import date, timedelta
 
 from flask import Response, abort, flash, g, redirect, render_template, request, url_for
@@ -97,15 +98,15 @@ def _pay_filters(args):
 @route("/payments", module="accounting")
 def payments():
     where, params = _pay_filters(request.args)
-    tot = q("SELECT COUNT(*) AS c, COALESCE(SUM(p.amount), 0) AS total FROM payments p" + where, params, one=True)
+    tot = q("SELECT COUNT(*) AS c, COALESCE(SUM(p.amount), 0) AS total FROM payments_live p" + where, params, one=True)
     pg = pager(tot["c"])
-    rows = q("SELECT p.*, s.full_name, s.id AS sid FROM payments p LEFT JOIN subscribers s "
+    rows = q("SELECT p.*, s.full_name, s.id AS sid FROM payments_live p LEFT JOIN subscribers s "
              "ON s.id = p.subscriber_id" + where + " ORDER BY p.id DESC LIMIT %s OFFSET %s",
              params + [pg["per"], pg["offset"]])
     methods = METHODS if core.my_downline() is not None else sorted(
-        set(METHODS) | {r["method"] for r in q("SELECT DISTINCT method FROM payments")})
+        set(METHODS) | {r["method"] for r in q("SELECT DISTINCT method FROM payments_live")})
     names = core.my_downline()
-    staff = [r["received_by"] for r in q("SELECT DISTINCT received_by FROM payments WHERE received_by <> ''" +
+    staff = [r["received_by"] for r in q("SELECT DISTINCT received_by FROM payments_live WHERE received_by <> ''" +
                                          ("" if names is None else " AND received_by IN " + _in(names)) +
                                          " ORDER BY received_by", [] if names is None else list(names))]
     keep = {k: v for k, v in request.args.items() if k != "page" and v}
@@ -118,7 +119,7 @@ def payments():
 def payments_export():
     where, params = _pay_filters(request.args)
     rows = q("SELECT p.id, p.paid_at, p.username, s.full_name, p.amount, p.method, p.days_added, p.period_to, "
-             "p.received_by, p.note FROM payments p LEFT JOIN subscribers s ON s.id = p.subscriber_id" + where +
+             "p.received_by, p.note FROM payments_live p LEFT JOIN subscribers s ON s.id = p.subscriber_id" + where +
              " ORDER BY p.id DESC LIMIT 100000", params)
     out = io.StringIO()
     out.write("﻿")
@@ -135,6 +136,9 @@ def payments_export():
 
 
 @route("/payments/add", module="accounting", methods=["POST"])
+@core.admin_enters_payments
+@core.money_retry
+@core.idempotent("payment_add", immediate=True)
 def payment_add():
     """Record money that does not renew the connection (installation fee, device sale, old dues)."""
     f = request.form
@@ -150,11 +154,27 @@ def payment_add():
     if not sub:
         flash("No subscriber has that username.", "error")
         return redirect(url_for("payments"))
+    note = f.get("note", "")
+    try:                               # S5b: bKash money needs its TrxID (no customer lock here: the request key serialises the form)
+        trx = core.bkash_pre_claim(f.get("method", "cash"), "payment")
+    except core.TrxRefused as e:
+        core.get_db().rollback()
+        flash("%s Nothing was recorded." % e, "error")
+        return redirect(url_for("payments"))
+    if trx:
+        note = ("bKash TrxID %s. %s" % (trx, note)).strip()
     pid = insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by) "
                  "VALUES (%s, %s, %s, 0, %s, %s, %s)",
-                 (sub["id"], sub["username"], amount, f.get("method", "cash")[:32], f.get("note", "")[:255],
+                 (sub["id"], sub["username"], amount, f.get("method", "cash")[:32], note[:255],
                   g.me["username"]))
+    try:
+        core.bkash_bind(trx, "payment", pid, amount)
+    except core.TrxRefused as e:
+        core.get_db().rollback()
+        flash("%s Nothing was recorded." % e, "error")
+        return redirect(url_for("payments"))
     audit("payment_added", sub["username"], "%s" % amount)
+    core.op_result("payment", pid)
     commit()
     flash("Payment recorded (receipt #%d)." % pid, "success")
     return redirect(url_for("receipt", pid=pid))
@@ -162,7 +182,7 @@ def payment_add():
 
 @route("/payments/<int:pid>/receipt", module=("subscribers", "accounting"))
 def receipt(pid):
-    p = q("SELECT p.*, s.full_name, s.phone, s.address, s.area, s.created_by AS owner, pl.label AS plan_label FROM payments p "
+    p = q("SELECT p.*, s.full_name, s.phone, s.address, s.area, s.created_by AS owner, pl.label AS plan_label FROM payments_live p "
           "LEFT JOIN subscribers s ON s.id = p.subscriber_id LEFT JOIN plans pl ON pl.id = s.plan_id "
           "WHERE p.id = %s", (pid,), one=True) or abort(404)
     names = core.my_downline()
@@ -174,15 +194,109 @@ def receipt(pid):
 
 
 @route("/payments/<int:pid>/delete", module="accounting", methods=["POST"])
+@core.money_retry
+@core.idempotent("payment_void", target=lambda k: k["pid"])
 def payment_delete(pid):
+    """Void a payment (the URL keeps its old name). Nothing is deleted: the payment is marked void and a void record names every row the
+    void wrote (voidlib.void_payment). A plain payment (an installation fee, a device sale) may be voided by the person who could delete it
+    before; a renewal, a bKash renewal or anything that moved a balance only by the Administrator. A reason is required."""
+    import voidlib
     if core.my_downline() is not None:
         abort(403)
-    p = q("SELECT username, amount FROM payments WHERE id = %s", (pid,), one=True) or abort(404)
-    x("DELETE FROM payments WHERE id = %s", (pid,))
-    audit("payment_deleted", p["username"], "%s" % p["amount"])
+    p = q("SELECT id, days_added, collection_id, payer_id FROM payments_live WHERE id = %s", (pid,), one=True) or abort(404)
+    if (int(p["days_added"] or 0) > 0 or p.get("payer_id")) and g.me["role"] != "admin":
+        abort(403)
+    reason = request.form.get("reason", "").strip()
+    try:
+        voidlib.void_payment(pid, reason, max_age_hours=None if g.me["role"] == "admin" else 48)
+    except voidlib.VoidRefused as e:
+        core.get_db().rollback()
+        flash("Not voided: %s Nothing was changed." % e, "error")
+        return redirect(url_for("payments"))
     commit()
-    flash("Payment record deleted. The customer's expiry date was not changed.", "success")
+    flash("Payment #%d is void. Nothing was deleted: the payment is marked and what it did is undone." % pid, "success")
     return redirect(url_for("payments"))
+
+
+@route("/payments/correct", module="accounting", methods=["GET", "POST"])
+@core.money_retry
+@core.idempotent("payment_correct", target=lambda k: int(request.form.get("payment_id") or 0))
+def payment_correct():
+    """Administrator only (U-10): the ordinary correction of an old payment that cannot be voided exactly. See voidlib.correct_payment."""
+    import voidlib
+    if g.me["role"] != "admin":
+        abort(403)
+    if request.method == "POST":
+        f = request.form
+        try:
+            pid = int(f.get("payment_id", ""))
+        except ValueError:
+            flash("Write the payment number. Nothing was changed.", "error")
+            return redirect(url_for("payment_correct"))
+        try:
+            voidlib.correct_payment(pid, f.get("reason", ""), f.get("amount", ""), f.get("effect", ""))
+        except voidlib.VoidRefused as e:
+            core.get_db().rollback()
+            flash("Not corrected: %s Nothing was changed." % e, "error")
+            return redirect(url_for("payment_correct"))
+        commit()
+        flash("Payment #%d corrected. It stays in the payments list as it was; the correction is on the Voids page." % pid, "success")
+        return redirect(url_for("payment_voids"))
+    return render_template("payment_correct.html")
+
+
+@route("/accounting/reconcile", module="accounting", methods=["GET", "POST"])
+@core.money_retry
+def reconcile_page():
+    """Administrator only: the latest reconciliation run (balances against ledgers, voids, links, TrxID claims) and a button to run it now.
+    It reports; it never changes a balance (S7, decision D-S7-4)."""
+    import reconcile
+    if g.me["role"] != "admin":
+        abort(403)
+    if request.method == "POST":
+        core.get_db().rollback()
+        with core.get_db().cursor() as cur:
+            res = reconcile.run(cur, g.me["username"])
+        commit()
+        flash("Reconciliation done: %d mismatch%s, %d open item%s." % (res["errors"], "" if res["errors"] == 1 else "es", res["notes"], "" if res["notes"] == 1 else "s"),
+              "success" if not res["errors"] else "warn")
+        return redirect(url_for("reconcile_page"))
+    runs = q("SELECT * FROM reconcile_runs ORDER BY id DESC LIMIT 15")
+    last = runs[0] if runs else None
+    findings = q("SELECT * FROM reconcile_findings WHERE run_id = %s ORDER BY severity, check_name, id", (last["id"],)) if last else []
+    groups = {}
+    for f in findings:
+        groups.setdefault((f["check_name"], f["severity"]), []).append(f)
+    try:
+        totals = json.loads(last["totals"]) if last and last.get("totals") else {}
+    except ValueError:
+        totals = {}
+    return render_template("reconcile.html", runs=runs, last=last, groups=groups, totals=totals)
+
+
+@route("/payments/voids", module="accounting")
+def payment_voids():
+    """Administrator only: every void, newest first, with who, why, what it wrote, a refund still owed and a released TrxID."""
+    if g.me["role"] != "admin":
+        abort(403)
+    kind = request.args.get("kind", "")
+    text = request.args.get("q", "").strip()[:64]
+    where, params = [], []
+    if kind in ("renewal", "payment", "collection", "sms_balance", "topup", "correction"):
+        where.append("v.kind = %s")
+        params.append(kind)
+    if text:
+        where.append("(v.reason LIKE %s OR v.voided_by LIKE %s OR s.username LIKE %s OR v.trx_released LIKE %s)")
+        params += ["%" + text + "%"] * 4
+    rows = q("SELECT v.*, s.username AS customer FROM payment_voids v LEFT JOIN subscribers s ON s.id = v.customer_id" +
+             ((" WHERE " + " AND ".join(where)) if where else "") + " ORDER BY v.id DESC LIMIT 500", params)
+    effects = {}
+    if rows:
+        ids = [r["id"] for r in rows]
+        for e in q("SELECT void_id, GROUP_CONCAT(effect ORDER BY id SEPARATOR '; ') AS fx FROM void_lines WHERE void_id IN (%s) GROUP BY void_id"
+                   % ",".join(["%s"] * len(ids)), ids):
+            effects[e["void_id"]] = e["fx"]
+    return render_template("voids.html", rows=rows, effects=effects, kind=kind, text=text)
 
 
 # ===================================================================== cashflow
@@ -344,6 +458,7 @@ def cashflow():
 
 
 @route("/cashflow/topup/<int:lid>/correct", module="accounting", methods=["POST"])
+@core.money_retry
 def cashflow_topup_correct(lid):
     """A recharge given with the wrong amount. The recharge itself is never changed: a Correction line is added to the
     person's ledger, linked to it, for the difference (minus = taken back, plus = added). Their balance moves by that
@@ -364,6 +479,18 @@ def cashflow_topup_correct(lid):
     if len(reason) < 3:
         flash("Write why it is being corrected (for example: typed 5000 instead of 500). Nothing was changed.", "error")
         return _back()
+    if right == 0 and top["role"] in ("reseller", "subreseller", "retailer"):
+        import voidlib                   # S6 part 4: cancelling a recharge entirely is a void (top-up row marked, hand-typed TrxID released)
+        try:
+            voidlib.void_topup(lid, reason, allow_negative=f.get("allow_negative") == "1")
+        except voidlib.VoidRefused as e:
+            core.get_db().rollback()
+            flash("%s Nothing was changed." % e, "error")
+            return _back()
+        commit()
+        flash("TOP%d is cancelled. %s's balance went down by what was left of it." % (lid, top["username"]), "success")
+        return _back()
+    core.get_db().rollback()     # end the old snapshot: what is read after the lock must be current (audit E2)
     with core.get_db().cursor() as cur:
         # every correction of this person's recharges locks their balance row first, so they run one after another and
         # each sees the ones before it (a double click does not take the difference twice)
@@ -563,7 +690,7 @@ def acct_summary():
     # the company's income: payments of the office's own customers, the balance resellers buy (a reseller's customer
     # pays the reseller, not the company), and income written in Cashflow
     inc = {r["ym"]: float(r["t"] or 0) for r in q(
-        "SELECT DATE_FORMAT(p.paid_at, '%%Y-%%m') AS ym, SUM(p.amount) AS t FROM payments p WHERE p.paid_at >= %s AND "
+        "SELECT DATE_FORMAT(p.paid_at, '%%Y-%%m') AS ym, SUM(p.amount) AS t FROM payments_live p WHERE p.paid_at >= %s AND "
         + db.OWN_PAYMENT + " GROUP BY ym", (first,))}
     for r in q("SELECT DATE_FORMAT(ul.created_at, '%%Y-%%m') AS ym, SUM(" + db.TOPUP_AMOUNT + ") AS t " + db.TOPUP_FROM +
                " AND ul.created_at >= %s GROUP BY ym", (first,)):
@@ -583,7 +710,7 @@ def acct_summary():
               "net": inc.get(k, 0) - exp.get(k, 0)} for i, k in enumerate(keys)]
     start, end = core.date_range(default_days=today.day - 1)
     span = (start, end)
-    own = q("SELECT COALESCE(SUM(p.amount), 0) AS total, COUNT(*) AS c FROM payments p WHERE p.paid_at >= %s "
+    own = q("SELECT COALESCE(SUM(p.amount), 0) AS total, COUNT(*) AS c FROM payments_live p WHERE p.paid_at >= %s "
             "AND p.paid_at < %s + INTERVAL 1 DAY AND " + db.OWN_PAYMENT, span, one=True)
     tops = q("SELECT COALESCE(SUM(" + db.TOPUP_AMOUNT + "), 0) AS total, COUNT(*) AS c " + db.TOPUP_FROM +
              " AND ul.created_at >= %s AND ul.created_at < %s + INTERVAL 1 DAY", span, one=True)
@@ -597,7 +724,7 @@ def acct_summary():
     spent = {"total": float(spent["total"] or 0), "c": spent["c"]}
     by_cat = q("SELECT category, SUM(amount) AS total FROM expenses WHERE kind = 'expense' AND spent_on >= %s AND spent_on <= %s "
                "GROUP BY category ORDER BY total DESC", span)
-    by_method = q("SELECT p.method, SUM(p.amount) AS total FROM payments p WHERE p.paid_at >= %s "
+    by_method = q("SELECT p.method, SUM(p.amount) AS total FROM payments_live p WHERE p.paid_at >= %s "
                   "AND p.paid_at < %s + INTERVAL 1 DAY AND " + db.OWN_PAYMENT + " GROUP BY p.method ORDER BY total DESC", span)
     if income["topups"]:
         by_method = list(by_method) + [{"method": "Reseller balance", "total": income["topups"]}]

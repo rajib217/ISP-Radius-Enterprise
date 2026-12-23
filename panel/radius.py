@@ -133,11 +133,41 @@ def resync_username(cur, username):
     sync_subscriber(cur, s["username"], plan, s["status"], s["expiry_date"], s["static_ip"])
 
 
+# ----------------------------------------------------------- password safety (audit finding N-01, N-16)
+# FreeRADIUS reads a stored value that starts and ends with a back quote as an EXPRESSION and evaluates it when the user is
+# authorised, and it strips one pair of single or double quotes around a stored value. A customer password is stored as
+# radcheck Cleartext-Password, so a value like that must never be written. Every place that writes a customer password calls
+# password_hazard() first (to show a clear message), and sync_subscriber() checks again as the last line of defence.
+_QUOTE_MARKS = ("'", '"', "`")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+class UnsafePassword(ValueError):
+    """A password value that FreeRADIUS would treat as an expression, or that is stored differently from what was typed."""
+
+
+def password_hazard(value):
+    """"" when `value` can safely be stored as a RADIUS password, otherwise a short reason (no password text in it)."""
+    text = value if isinstance(value, str) else str(value)
+    if _CONTROL_RE.search(text):
+        return "it contains a control character"
+    if len(text) >= 2 and text[0] in _QUOTE_MARKS and text[-1] == text[0]:
+        return "it starts and ends with the same quote mark (' \" or `)"
+    if "%{" in text:
+        return "it contains %{"
+    return ""
+
+
 def sync_subscriber(cur, username, plan, status, expiry, static_ip, password=None):
     """Rewrite the RADIUS rows for one subscriber.
 
     password=None keeps the existing Cleartext-Password row untouched.
+    Raises UnsafePassword (nothing is written) when the new password is a value FreeRADIUS would evaluate or reshape.
     """
+    if password is not None:
+        why = password_hazard(password)
+        if why:
+            raise UnsafePassword("This password cannot be used: %s." % why)
     cur.execute(
         "DELETE FROM radcheck WHERE username = %s "
         "AND attribute IN ('Expiration', 'Simultaneous-Use', 'Auth-Type', 'Calling-Station-Id')",
@@ -210,8 +240,10 @@ def sync_subscriber(cur, username, plan, status, expiry, static_ip, password=Non
         try:
             cur.execute("INSERT INTO coa_queue (username, reason, created_by) VALUES (%s, 'back to the package', 'system')",
                         (username,))
-        except Exception:          # table missing until install.sh is re-run; the RADIUS rows above are still written
-            pass
+        except Exception as exc:   # table missing until install.sh is re-run; the RADIUS rows above are still written
+            import db
+            if db.is_lock_error(exc):      # a deadlock rolled everything back: pass it on (audit E6)
+                raise
 
     cur.execute(
         "DELETE FROM radreply WHERE username = %s AND attribute = 'Framed-IP-Address'",

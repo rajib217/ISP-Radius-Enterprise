@@ -17,6 +17,7 @@ Pages
   /tickets/settings     time limits, area technicians, ready replies, customer messages         Tickets > Settings
   /outages              "work on the line in this area": portal notice and optional SMS         Tickets > Outages
 """
+import tracelog
 from datetime import date, datetime, timedelta
 
 from flask import abort, flash, g, jsonify, redirect, render_template, request, url_for
@@ -197,7 +198,8 @@ def done(t):
         return
     try:
         link = url_for("portal_ticket", tid=t["id"], _external=True) if core.cfg().get("portal_on") == "1" else ""
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("mod_tickets.done", _exc)
         link = ""
     me = getattr(g, "me", None)
     with get_db().cursor() as cur:
@@ -537,7 +539,8 @@ def ticket_view(tid):
     try:
         mats = q("SELECT m.qty, m.by_user, m.created_at, i.name, i.unit FROM ticket_materials m "
                  "JOIN inventory_items i ON i.id = m.item_id WHERE m.ticket_id = %s ORDER BY m.id", (tid,))
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("mod_tickets.ticket_view", _exc)
         mats = []
     dist = None
     if t["arrived_lat"] is not None and t["lat"] is not None:
@@ -784,7 +787,8 @@ def ticket_report():
     try:
         q("SELECT 1 FROM staff_work_log LIMIT 1")
         src = REPORT_SRC
-    except Exception:                    # before update.sh added the table: live tickets only
+    except Exception as _exc:                    # before update.sh added the table: live tickets only
+        tracelog.swallowed("mod_tickets.ticket_report", _exc)
         src = REPORT_SRC.split(" UNION ALL ")[0] + ") r"
     tot = q("SELECT COUNT(*) AS opened, SUM(r.status IN ('resolved', 'closed')) AS closed, "
             "SUM(r.status IN ('open', 'pending')) AS still_open, "
@@ -827,7 +831,8 @@ def ticket_report():
         mats = q("SELECT i.name, i.unit, SUM(m.qty) AS qty, COUNT(DISTINCT m.ticket_id) AS jobs FROM ticket_materials m "
                  "JOIN inventory_items i ON i.id = m.item_id WHERE m.created_at >= %s AND m.created_at < %s "
                  "GROUP BY i.id ORDER BY qty DESC LIMIT 10", rng)
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("mod_tickets.ticket_report", _exc)
         mats = []
     with get_db().cursor() as cur:
         months = ticketlib.month_stats(cur)

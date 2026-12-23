@@ -27,7 +27,8 @@ import core
 from core import audit, commit, insert, q, route
 from mod_ledger import _safe, _xlsx
 
-STATUSES = [("completed", "Completed"), ("pending", "Pending"), ("failed", "Failed"), ("cancelled", "Cancelled")]
+STATUSES = [("completed", "Completed"), ("pending", "Pending"), ("failed", "Failed"), ("cancelled", "Cancelled"),
+            ("pending_reconciliation", "Needs reconciliation"), ("voided", "Void")]
 KINDS = [("renewal", "Customer renewal"), ("topup", "Balance top-up"), ("manual", "bKash received (by hand)")]
 PTYPES = [("reseller", "Resellers"), ("subreseller", "Sub-resellers"), ("retailer", "Retailers")]
 TRX_RE = re.compile(r"^[A-Za-z0-9]{6,20}$")
@@ -204,14 +205,20 @@ def trx_used(trx, skip=()):
         if table in skip:
             continue
         try:
-            if q("SELECT 1 AS x FROM " + table + " WHERE trx_id = %s LIMIT 1", (trx,), one=True):
+            booked = " AND status IN ('renewed', 'balance')" if table == "sms_payments" else ""     # S5 plan 8.5: only booked SMS rows count
+            if q("SELECT 1 AS x FROM " + table + " WHERE trx_id = %s" + booked + " LIMIT 1", (trx,), one=True):
                 return label
-        except Exception:             # a table that does not exist yet
-            continue
+        except pymysql.err.ProgrammingError as exc:
+            if exc.args and exc.args[0] == 1146:       # a table that does not exist yet (older database): nothing booked there
+                continue
+            raise                                      # any other error: the answer is unknown, so do not say 'free' (audit A3)
     return ""
 
 
 @route("/bkash-payments/add", methods=["POST"])
+@core.admin_enters_payments
+@core.money_retry
+@core.idempotent("bkash_add", immediate=True)
 def bkash_payment_add():
     """Book bKash money a reseller / sub-reseller / retailer sent: their balance goes up, the ledger says so, and it is
     listed here (searchable by Trx ID, account and note)."""
@@ -242,6 +249,12 @@ def bkash_payment_add():
         flash(err, "error")
         return redirect(back)
     try:
+        core.claim_trx(trx, "topup", 0)        # the claim comes BEFORE the row: the top-up checkout claims first and then writes this table's
+    except core.TrxRefused as e:               # TrxID key, so a row inserted first would wait for a claim whose owner waits for that key (deadlock)
+        core.get_db().rollback()
+        flash("%s Nothing was added." % e, "error")
+        return redirect(back)
+    try:
         tid = insert("INSERT INTO topups (user_id, amount, fee, method, note, token, payment_id, trx_id, status, message) "
                      "VALUES (%s, %s, 0, 'bkash', %s, %s, %s, %s, 'completed', %s)",
                      (who["id"], amount, note, secrets.token_hex(16), MANUAL, trx, ("Added by %s" % g.me["username"])[:255]))
@@ -251,12 +264,19 @@ def bkash_payment_add():
         core.get_db().rollback()
         flash("Trx ID %s is already booked. Nothing was added." % trx, "error")
         return redirect(back)
+    try:
+        core.claim_trx(trx, "topup", tid, amount)          # one TrxID, one booking, in this transaction (S5); the people come after it
+    except core.TrxRefused as e:
+        core.get_db().rollback()
+        flash("%s Nothing was added." % e, "error")
+        return redirect(back)
     with core.get_db().cursor() as cur:
         cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s", (amount, who["id"]))
         cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (who["id"],))
         after = float(cur.fetchone()["balance"])
         cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) VALUES (%s, %s, %s, 'bkash', %s, %s)",
                     (who["id"], amount, after, ("bKash %s (by hand)%s" % (trx, (": " + note) if note else ""))[:255], g.me["username"]))
+        cur.execute("UPDATE topups SET ledger_id = %s WHERE id = %s", (cur.lastrowid, tid))             # S6: the void finds the ledger line by id
     audit("bkash_manual", who["username"], "%.2f bKash %s%s" % (amount, trx, (" - " + note) if note else ""))
     commit()
     flash("%.2f received from %s (Trx ID %s). Their balance is now %.2f." % (amount, who["username"], trx, after), "success")
@@ -271,7 +291,7 @@ def _export():
     rows = _page(_parts(f, scope), EXPORT_CAP, 0)
     head = ["ID", "Type", "Account", "Role", "Amount", "bKash fee", "Total", "Status", "bKash Trx ID", "Payment ID", "Message", "Created"]
     data = [[r["code"], r["kind"], r["account"], r["role"], float(r["amount"] or 0), float(r["fee"] or 0), r["total"],
-             r["status"].capitalize(), r["trx"] or "", r["payment_id"] or "", r["message"] or "",
+             dict(STATUSES).get(r["status"], r["status"].capitalize()), r["trx"] or "", r["payment_id"] or "", r["message"] or "",
              r["created"].strftime("%Y-%m-%d %H:%M")] for r in rows]
     audit("export", "bkash payments", "%d rows, %s to %s" % (len(data), f["from"], f["to"]))
     commit()

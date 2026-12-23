@@ -1,4 +1,5 @@
 """Data for the tabs of the home page (only the tab that is open is calculated)."""
+import tracelog
 import threading
 import time
 from datetime import date, timedelta
@@ -78,12 +79,12 @@ def subscriber():
 def accounting():
     today, first = date.today(), date.today().replace(day=1)
     inc = q("SELECT COALESCE(SUM(CASE WHEN paid_at >= %s THEN amount ELSE 0 END), 0) AS today_total, "
-            "COALESCE(SUM(amount), 0) AS month_total, COUNT(*) AS c FROM payments WHERE paid_at >= %s",
+            "COALESCE(SUM(amount), 0) AS month_total, COUNT(*) AS c FROM payments_live WHERE paid_at >= %s",
             (today, first), one=True)
     exp = q("SELECT COALESCE(SUM(IF(kind = 'expense', amount, 0)), 0) AS month_total, "
             "COALESCE(SUM(IF(kind = 'income', amount, 0)), 0) AS other_income FROM expenses WHERE spent_on >= %s", (first,), one=True)
     due = q("SELECT COUNT(*) AS c, COALESCE(SUM(" + db.DUE_SQL + "), 0) AS amount FROM subscribers s WHERE " + db.ENDED, one=True)
-    by_method = q("SELECT method, COUNT(*) AS c, SUM(amount) AS total FROM payments WHERE paid_at >= %s "
+    by_method = q("SELECT method, COUNT(*) AS c, SUM(amount) AS total FROM payments_live WHERE paid_at >= %s "
                   "GROUP BY method ORDER BY total DESC", (first,))
     cards = [("Collected today", inc["today_total"], "payments received", "", "green", {}),
              ("Collected this month", inc["month_total"], "%d payments" % n(inc["c"]), "", "violet", {}),
@@ -97,8 +98,8 @@ def user():
     first = date.today().replace(day=1)
     rows = q("SELECT a.username, a.full_name, a.role, "
              "(SELECT COUNT(*) FROM subscribers s WHERE s.created_by = a.username) AS subs, "
-             "(SELECT COUNT(*) FROM payments p WHERE p.received_by = a.username AND p.paid_at >= %s) AS payments, "
-             "(SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.received_by = a.username "
+             "(SELECT COUNT(*) FROM payments_live p WHERE p.received_by = a.username AND p.paid_at >= %s) AS payments, "
+             "(SELECT COALESCE(SUM(p.amount), 0) FROM payments_live p WHERE p.received_by = a.username "
              "AND p.paid_at >= %s) AS amount FROM panel_admins a WHERE a.is_active = 1 ORDER BY amount DESC, a.username",
              (first, first))
     roles = {}
@@ -146,7 +147,7 @@ def usage():
 
 def sales():
     days = _days(30)
-    pay = q("SELECT DATE(paid_at) AS d, SUM(amount) AS total FROM payments WHERE paid_at >= CURDATE() - INTERVAL 29 DAY "
+    pay = q("SELECT DATE(paid_at) AS d, SUM(amount) AS total FROM payments_live WHERE paid_at >= CURDATE() - INTERVAL 29 DAY "
             "GROUP BY DATE(paid_at)")
     new = q("SELECT DATE(created_at) AS d, COUNT(*) AS c FROM subscribers WHERE created_at >= CURDATE() - INTERVAL 29 DAY "
             "GROUP BY DATE(created_at)")
@@ -169,7 +170,7 @@ def cashflow():
         months.append((y, m))
     first = date(months[0][0], months[0][1], 1)
     inc = {r["ym"]: float(r["t"] or 0) for r in q(
-        "SELECT DATE_FORMAT(paid_at, '%%Y-%%m') AS ym, SUM(amount) AS t FROM payments WHERE paid_at >= %s GROUP BY ym",
+        "SELECT DATE_FORMAT(paid_at, '%%Y-%%m') AS ym, SUM(amount) AS t FROM payments_live WHERE paid_at >= %s GROUP BY ym",
         (first,))}
     exp = {r["ym"]: float(r["t"] or 0) for r in q(
         "SELECT DATE_FORMAT(spent_on, '%%Y-%%m') AS ym, SUM(amount) AS t FROM expenses WHERE kind = 'expense' AND spent_on >= %s "
@@ -233,7 +234,8 @@ def traffic_series(rng):
         rows = q("SELECT FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(ts) / %s) * %s) AS b, AVG(down_bps) AS down, AVG(up_bps) AS up "
                  "FROM traffic_snapshots WHERE ts >= NOW() - INTERVAL " + back + " GROUP BY b ORDER BY b",
                  (bucket, bucket))
-    except Exception:          # table not created yet: install.sh has not been re-run after the upgrade
+    except Exception as _exc:          # table not created yet: install.sh has not been re-run after the upgrade
+        tracelog.swallowed("dash.traffic_series", _exc)
         rows = []
     return {"unit": "bps", "labels": [r["b"].strftime(fmt) for r in rows],
             "stamps": [r["b"].strftime("%d %b %Y, %H:%M") for r in rows],
@@ -246,7 +248,8 @@ def throughput_now():
     try:
         r = q("SELECT ts, down_bps, up_bps, sessions FROM traffic_snapshots WHERE ts >= NOW() - INTERVAL 15 MINUTE "
               "ORDER BY ts DESC LIMIT 1", one=True)
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("dash.throughput_now", _exc)
         return None
     return r
 
@@ -266,7 +269,7 @@ def revenue_6m():
         months.append((y, m))
     first = date(months[0][0], months[0][1], 1)
     paid = {r["ym"]: float(r["t"] or 0) for r in q(
-        "SELECT DATE_FORMAT(paid_at, '%%Y-%%m') AS ym, SUM(amount) AS t FROM payments WHERE paid_at >= %s GROUP BY ym",
+        "SELECT DATE_FORMAT(paid_at, '%%Y-%%m') AS ym, SUM(amount) AS t FROM payments_live WHERE paid_at >= %s GROUP BY ym",
         (first,))}
     expected = {}
     for y, m in months:

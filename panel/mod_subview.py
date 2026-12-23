@@ -1,4 +1,5 @@
 """Subscriber profile page: extra data for the tabs, balance, migration, service switches, photo, password."""
+import tracelog
 import os
 import re
 from datetime import date, timedelta
@@ -76,7 +77,7 @@ def context(sub, sessions):
     out["mac_vendor"] = mod_nas.vendor_of(mac)          # TP-Link, Tenda, ... from the MAC Vendor list
     out["groups"] = [r["groupname"] for r in q("SELECT groupname FROM radusergroup WHERE username = %s ORDER BY priority",
                                                 (user,))]
-    out["last_activation"] = q("SELECT paid_at FROM payments WHERE subscriber_id = %s AND days_added > 0 "
+    out["last_activation"] = q("SELECT paid_at FROM payments_live WHERE subscriber_id = %s AND days_added > 0 "
                                "ORDER BY id DESC LIMIT 1", (sid,), one=True)
     import mod_extras
     out["revert"] = mod_extras.revertable(sid) if core.can_fn("sub.revert") else None
@@ -88,7 +89,8 @@ def context(sub, sessions):
         import mod_subs
         try:
             out["cust_price"] = mod_subs.customer_price(sub, plan)
-        except Exception:
+        except Exception as _exc:
+            tracelog.swallowed("mod_subview.context", _exc)
             out["cust_price"] = None
     out["isp_name"] = core.cfg()["isp_name"]
     out["interim_min"] = round(int(core.cfg()["interim_interval"] or 0) / 60, 2)
@@ -98,12 +100,13 @@ def context(sub, sessions):
 def tabs(sub, sessions):
     sid, user = sub["id"], sub["username"]
     t = {}
-    t["payments"] = q("SELECT * FROM payments WHERE subscriber_id = %s ORDER BY id DESC LIMIT 300", (sid,))
+    t["payments"] = q("SELECT * FROM payments_live WHERE subscriber_id = %s ORDER BY id DESC LIMIT 300", (sid,))
     t["charges"] = q("SELECT * FROM sub_charges WHERE subscriber_id = %s ORDER BY id DESC LIMIT 300", (sid,))
     try:
         t["notifs"] = q("SELECT kind, title, body, created_by, created_at, read_at FROM sub_notifications "
                         "WHERE subscriber_id = %s ORDER BY id DESC LIMIT 50", (sid,))
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("mod_subview.tabs", _exc)
         t["notifs"] = []
     t["messages"] = q("SELECT channel, to_addr, subject, body, status, error, created_at, sent_at FROM outbox "
                       "WHERE subscriber_id = %s ORDER BY id DESC LIMIT 50", (sid,))
@@ -113,7 +116,8 @@ def tabs(sub, sessions):
     try:
         t["online_pay"] = q("SELECT id, amount, fee, days, status, payment_id, trx_id, message, created_at FROM portal_payments "
                             "WHERE subscriber_id = %s ORDER BY id DESC LIMIT 100", (sid,))
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("mod_subview.tabs", _exc)
         t["online_pay"] = []
     attrs = []
     for table in ("radcheck", "radreply"):
@@ -260,9 +264,12 @@ def subscriber_migrate(sid):
 
 
 @route("/subscribers/<int:sid>/balance", module="subscribers", methods=["POST"])
+@core.money_retry
+@core.idempotent("balance", target=lambda k: k["sid"])
 def subscriber_balance(sid):
     """Add Balance (the customer's page) and Take payment (All Subscribers): the amount goes straight into the
     customer's balance. From the list it comes back to the list (next) with the method in the ledger note."""
+    core.lock_customer(sid)               # the customer first, then the seller who pays (one order everywhere: audit B6)
     sub = _sub(sid)
     nxt = core.safe_next(request.form.get("next"))
     back = (lambda *_a: redirect(nxt)) if nxt else _back      # every answer returns to where the form was
@@ -272,6 +279,15 @@ def subscriber_balance(sid):
     except (ValueError, AssertionError):
         flash("Enter an amount (use a minus sign to take money off the balance).", "error")
         return back(sid)
+    trx = None
+    if amount > 0:
+        core.require_admin_payment_entry()          # adding money to a customer's balance records a payment
+        try:                                        # S5b: bKash money needs its TrxID, claimed before the seller's balance is touched
+            trx = core.bkash_pre_claim(request.form.get("method", ""), "subledger")
+        except core.TrxRefused as e:
+            get_db().rollback()
+            flash("%s Nothing was changed." % e, "error")
+            return back(sid)
     new = round(float(sub["balance"] or 0) + amount, 2)
     if new < 0:                       # nobody takes more than the customer has (office staff included)
         flash("The customer's balance cannot go below zero (it is %.2f)." % float(sub["balance"] or 0), "error")
@@ -295,9 +311,15 @@ def subscriber_balance(sid):
     note = request.form.get("note", "").strip()
     method = dict(PAY_METHODS).get(request.form.get("method", ""))
     if method:
-        note = "Payment (%s)%s" % (method, (" · " + note) if note else "")
-    insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind) VALUES (%s, %s, %s, %s, %s, %s)",
-           (sid, amount, new, note[:255], g.me["username"], "topup" if amount > 0 else ""))
+        note = "Payment (%s)%s%s" % (method, (" · TrxID %s" % trx) if trx else "", (" · " + note) if note else "")
+    lid = insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind) VALUES (%s, %s, %s, %s, %s, %s)",
+                 (sid, amount, new, note[:255], g.me["username"], "topup" if amount > 0 else ""))
+    try:
+        core.bkash_bind(trx, "subledger", lid, amount)
+    except core.TrxRefused as e:
+        get_db().rollback()
+        flash("%s Nothing was changed." % e, "error")
+        return back(sid)
     audit("balance_changed", sub["username"], "%+.2f -> %.2f" % (amount, new))
     if amount > 0:
         import appnotify
@@ -320,6 +342,10 @@ def subscriber_ledger_reverse(sid, lid):
     with get_db().cursor() as cur:
         cur.execute("SELECT * FROM sub_ledger WHERE id = %s AND subscriber_id = %s FOR UPDATE", (lid, sid))
         row = cur.fetchone()
+        if row and row.get("sms_id"):
+            get_db().rollback()
+            flash("This balance line came from an SMS payment: void the SMS payment (bKash SMS Payments) so the seller's credit comes back too.", "error")
+            return _back(sid, "ledgers")
         if not row or row["kind"] != "topup" or float(row["amount"]) <= 0 or row["reversed_at"]:
             get_db().rollback()
             flash("This line cannot be reversed: only a balance top-up made by hand, and only once.", "error")
@@ -419,6 +445,10 @@ def subscriber_password(sid):
     pw = request.form.get("password", "")
     if not core.PASSWORD_RE.match(pw):
         flash("The password must be 4 to 64 characters with no spaces.", "error")
+        return _back(sid)
+    why = radius.password_hazard(pw)                 # FreeRADIUS would evaluate or reshape such a value (N-01)
+    if why:
+        flash("This password cannot be used: %s. Nothing was changed." % why, "error")
         return _back(sid)
     with get_db().cursor() as cur:
         radius.sync_subscriber(cur, sub["username"], _plan(sub["plan_id"]), sub["status"], sub["expiry_date"],
@@ -520,7 +550,8 @@ def rate_response(username):
                 down += int(t["down_bps"] or 0)
                 up += int(t["up_bps"] or 0)
                 known = True
-        except Exception:       # traffic_last appears after install.sh / update.sh has run
+        except Exception as _exc:       # traffic_last appears after install.sh / update.sh has run
+            tracelog.swallowed("mod_subview.rate_response", _exc)
             known = False
     newest = max((r["upd"] for r in sessions if r["upd"]), default=None)
     resp = jsonify(online=bool(sessions), known=known, down=down, up=up,

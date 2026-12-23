@@ -162,6 +162,8 @@
 
   function choose(s) {
     chosen = s;
+    var seen = $("act-seen");       // the expiry this page showed for the chosen customer: the server refuses the form if it moved meanwhile
+    if (seen) { seen.value = s ? (s.expiry_iso || "") : ""; seen.disabled = !s; }
     if (s && s.plan_id) {
       for (var i = 0; i < plan.options.length; i++) if (plan.options[i].value === String(s.plan_id)) { plan.selectedIndex = i; break; }
     }

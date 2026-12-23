@@ -2,6 +2,7 @@
 
 No Flask here: the page (Accounting > Daily report, mod_ops.py) and the Telegram morning message (alertlib.py) both
 call build() with an open cursor, so the two always show the same numbers."""
+import tracelog
 from datetime import date, timedelta
 
 import db
@@ -22,29 +23,31 @@ def build(cur, day):
     start, end = day, day + timedelta(days=1)
     d = {"day": day}
     p = _one(cur, "SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total, SUM(days_added > 0) AS renewals "
-                  "FROM payments WHERE paid_at >= %s AND paid_at < %s", (start, end))
+                  "FROM payments_live WHERE paid_at >= %s AND paid_at < %s", (start, end))
     d["pay"] = {"n": int(p.get("n") or 0), "total": float(p.get("total") or 0), "renewals": int(p.get("renewals") or 0)}
     d["by_method"] = [{"method": r["method"] or "other", "n": int(r["n"]), "total": float(r["total"])} for r in _all(
-        cur, "SELECT method, COUNT(*) AS n, SUM(amount) AS total FROM payments WHERE paid_at >= %s AND paid_at < %s "
+        cur, "SELECT method, COUNT(*) AS n, SUM(amount) AS total FROM payments_live WHERE paid_at >= %s AND paid_at < %s "
              "GROUP BY method ORDER BY total DESC", (start, end))]
     d["by_person"] = [{"who": r["received_by"] or "—", "n": int(r["n"]), "total": float(r["total"])} for r in _all(
-        cur, "SELECT received_by, COUNT(*) AS n, SUM(amount) AS total FROM payments WHERE paid_at >= %s AND paid_at < %s "
+        cur, "SELECT received_by, COUNT(*) AS n, SUM(amount) AS total FROM payments_live WHERE paid_at >= %s AND paid_at < %s "
              "GROUP BY received_by ORDER BY total DESC LIMIT 15", (start, end))]
     try:
         e = _one(cur, "SELECT COALESCE(SUM(CASE WHEN kind = 'expense' THEN amount END), 0) AS spent, "
                       "COALESCE(SUM(CASE WHEN kind = 'income' THEN amount END), 0) AS other_in FROM expenses WHERE spent_on = %s",
                  (day,))
         d["spent"], d["other_in"] = float(e.get("spent") or 0), float(e.get("other_in") or 0)
-    except Exception:                 # an older database without the Cashflow columns
+    except Exception as _exc:                 # an older database without the Cashflow columns
+        tracelog.swallowed("dailyreport.build", _exc)
         d["spent"], d["other_in"] = 0.0, 0.0
     # the company's own income: the office's own customers' payments plus the balance resellers bought (a reseller's
     # customer pays the reseller; "Collected" above counts every payment recorded, theirs too)
-    own = _one(cur, "SELECT COALESCE(SUM(p.amount), 0) AS t FROM payments p WHERE p.paid_at >= %s AND p.paid_at < %s AND "
+    own = _one(cur, "SELECT COALESCE(SUM(p.amount), 0) AS t FROM payments_live p WHERE p.paid_at >= %s AND p.paid_at < %s AND "
                + db.OWN_PAYMENT, (start, end))
     try:
         tops = _one(cur, "SELECT COALESCE(SUM(" + db.TOPUP_AMOUNT + "), 0) AS t " + db.TOPUP_FROM +
                     " AND ul.created_at >= %s AND ul.created_at < %s", (start, end))
-    except Exception:
+    except Exception as _exc:
+        tracelog.swallowed("dailyreport.build", _exc)
         tops = {}
     d["income"] = {"own": float(own.get("t") or 0), "topups": float(tops.get("t") or 0)}
     d["income"]["total"] = round(d["income"]["own"] + d["income"]["topups"], 2)
@@ -66,7 +69,8 @@ def build(cur, day):
         f = _one(cur, "SELECT SUM(done = 0 AND follow_up <= CURDATE()) AS due, SUM(created_at >= %s AND created_at < %s) AS logged "
                       "FROM sub_calls WHERE done = 0 OR (created_at >= %s AND created_at < %s)", (start, end, start, end))
         d["calls"] = {"due": int(f.get("due") or 0), "logged": int(f.get("logged") or 0)}
-    except Exception:                 # sub_calls appears after update.sh has applied the schema
+    except Exception as _exc:                 # sub_calls appears after update.sh has applied the schema
+        tracelog.swallowed("dailyreport.build", _exc)
         d["calls"] = {"due": 0, "logged": 0}
     return d
 

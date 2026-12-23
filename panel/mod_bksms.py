@@ -26,10 +26,11 @@ as with a portal bKash payment. Suspended customers are never switched back on b
 Nothing else in the SMS is stored; other SMS the phone forwards are dropped."""
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import abort, flash, g, jsonify, redirect, render_template, request, url_for
 
+import db
 import core
 from core import admin_required, audit, cfg, commit, get_db, q, route
 
@@ -168,42 +169,53 @@ def find(p):
 
 
 # --------------------------------------------------------------------------------------------- crediting
-def _credit_seller(cur, sub, amount, trx, by):
+def _credit_seller(cur, sub, amount, trx, by, sms_id=None):
     owner = q("SELECT id, username, role FROM panel_admins WHERE username = %s", (sub.get("created_by") or "",), one=True)
     if not owner or owner["role"] not in core.SELLER_ROLES:
-        return
+        return None
     cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s", (amount, owner["id"]))
     cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (owner["id"],))
     after = cur.fetchone()["balance"]
-    cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) "
-                "VALUES (%s, %s, %s, 'bkash', %s, %s)",
-                (owner["id"], amount, after, ("Customer %s paid by bKash (SMS), %s" % (sub["username"], trx))[:255], by[:64]))
+    cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by, sms_id) "
+                "VALUES (%s, %s, %s, 'bkash', %s, %s, %s)",
+                (owner["id"], amount, after, ("Customer %s paid by bKash (SMS), %s" % (sub["username"], trx))[:255], by[:64], sms_id))
+    return cur.lastrowid
 
 
-def _to_balance(sub, amount, trx, by, why):
+def _to_balance(sub, amount, trx, by, why, sms_id=None):
     with get_db().cursor() as cur:
-        _credit_seller(cur, sub, amount, trx, by)
+        _credit_seller(cur, sub, amount, trx, by, sms_id)
         cur.execute("UPDATE subscribers SET balance = balance + %s WHERE id = %s", (amount, sub["id"]))
         cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sub["id"],))
         after = float(cur.fetchone()["balance"])
-        cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
-                    (sub["id"], amount, after, ("bKash %s (SMS)" % trx)[:255], by[:64]))
+        cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, sms_id) VALUES (%s, %s, %s, %s, %s, 'topup', %s)",
+                    (sub["id"], amount, after, ("bKash %s (SMS)" % trx)[:255], by[:64], sms_id))
         try:
             import appnotify
             appnotify.balance(cur, sub["id"], amount, after, cfg().get("currency"), "bksms-" + trx, by)
-        except Exception:          # the notice is a courtesy; the money must still be booked
-            pass
+        except Exception as exc:   # the notice is a courtesy; the money must still be booked
+            if db.is_lock_error(exc):          # ...unless a deadlock rolled it all back (audit E6)
+                raise
     return "balance", "%.2f added to the balance (now %.2f): %s" % (amount, after, why)
 
 
+def _begin(sid, row):
+    """Customer lock (fresh read), then the claim of the row's TrxID: the first two steps of every booking."""
+    sub = core.lock_customer(sid)
+    core.claim_trx(row["trx_id"], "sms", row["id"], float(row["amount"]))
+    return sub
+
+
 def settle(row, sub, by):
-    """Book one received payment for this customer. Commits. Returns (status, message)."""
+    """Book one received payment for this customer. Commits. Returns (status, message). Raises core.TrxRefused (nothing booked, nothing
+    changed) when the TrxID is taken by another booking. Lock order (S5 plan 2.4): the customer row, then the TrxID claim, then the
+    seller; it used to take the seller first."""
     import mod_subs
     amount, trx = float(row["amount"]), row["trx_id"]
     old_me = g.get("me")
     g.me = {"username": by[:64], "role": "staff", "id": 0}       # "received by"; never a seller
     try:
-        sub = q("SELECT * FROM subscribers WHERE id = %s", (sub["id"],), one=True)
+        sub = _begin(sub["id"], row)
         plan = mod_subs._plan(sub["plan_id"]) if sub.get("plan_id") else None
         status, msg = None, ""
         if not plan:
@@ -216,18 +228,21 @@ def settle(row, sub, by):
             why = "%.2f + balance %.2f is less than the package price %.2f" % (amount, have, price)
             if price > 0 and amount + have >= price - 0.001:
                 with get_db().cursor() as cur:
-                    _credit_seller(cur, sub, amount, trx, by)
+                    credit_id = _credit_seller(cur, sub, amount, trx, by)
                 res = mod_subs.activate_one(sub, plan, int(plan["validity_days"] or 30), False, "bKash", amount,
                                             user_note=("bKash %s (SMS)" % trx), label="bKash SMS")
+                if res["ok"] and credit_id and g.get("last_payment"):
+                    core.x("UPDATE user_ledger SET payment_id = %s WHERE id = %s", (g.last_payment, credit_id))    # S6: a revert takes exactly this back
                 if res["ok"]:
                     status = "renewed"
                     msg = "Renewed until %s, %.2f paid%s" % (res["expiry"].strftime("%d %b %Y"), res["price"],
                                                              (", balance %+.2f" % res["change"]) if res["change"] else "")
                 else:
-                    get_db().rollback()
+                    get_db().rollback()                     # undoes the lock and the claim too: take them again, in the same order
+                    sub = _begin(sub["id"], row)
                     why = res["error"].replace("Not activated: ", "").replace(" Nothing was changed.", "")
         if not status:
-            status, msg = _to_balance(sub, amount, trx, by, why)
+            status, msg = _to_balance(sub, amount, trx, by, why, row["id"])
         core.x("UPDATE sms_payments SET status = %s, message = %s, subscriber_id = %s, username = %s, payment_id = %s, "
                "done_by = %s WHERE id = %s",
                (status, msg[:255], sub["id"], sub["username"], g.get("last_payment") if status == "renewed" else None,
@@ -272,13 +287,44 @@ def sender_ok(sender, allowed):
     return not names or (sender or "").strip().lower() in names
 
 
+BAD_TOKENS = 10          # wrong tokens from one address in BAD_MINUTES, then 429 until the oldest ones age out (N-03 part 4)
+BAD_MINUTES = 15
+
+
+def path_token_on(s=None):
+    """The token may be in the address (/sms-in/<token>) unless the administrator switched that off (N-03 part 1).
+    Not set = on, so an upgrade does not stop a phone that is already set up."""
+    return (s if s is not None else cfg()).get("bksms_path_token") != "0"
+
+
+def _same(a, b):
+    return bool(a) and bool(b) and secrets.compare_digest(a.strip().encode(), b.encode())
+
+
 @route("/sms-in", methods=["POST"])
 @route("/sms-in/<token>", methods=["POST"])
 def sms_in(token=None):
     s = cfg()
     want = s.get("bksms_token") or ""
-    sent = token or request.headers.get("X-Token", "") or request.headers.get("Authorization", "").replace("Bearer ", "", 1)
-    if not want or not sent or not secrets.compare_digest(sent.strip(), want):
+    ip = (request.remote_addr or "")[:45]
+    if q("SELECT COUNT(*) AS c FROM audit_log WHERE action = 'bkash_sms_badtoken' AND ip = %s "
+         "AND created_at > NOW() - INTERVAL %d MINUTE" % ("%s", BAD_MINUTES), (ip,), one=True)["c"] >= BAD_TOKENS:
+        return jsonify({"ok": False, "status": "too many wrong tokens"}), 429        # not audited again: the table cannot be flooded
+    header = request.headers.get("X-Token", "") or request.headers.get("Authorization", "").replace("Bearer ", "", 1)
+    if token and not path_token_on(s):
+        # the address form is off. The right token in the address is the office's own phone not yet changed: refuse, say so
+        # in the audit log (once an hour) and do NOT count it as an attack, or the phone would lock itself out.
+        if _same(token, want):
+            if not q("SELECT 1 AS x FROM audit_log WHERE action = 'bkash_sms_pathoff' AND created_at > NOW() - INTERVAL 1 HOUR LIMIT 1", one=True):
+                audit("bkash_sms_pathoff", "sms-in", "the phone still sends the token in the address; it must use the X-Token header", who="sms-in")
+                commit()
+            return jsonify({"ok": False, "status": "send the token in the X-Token header"}), 403
+        sent = ""
+    else:
+        sent = token or header
+    if not _same(sent, want):
+        audit("bkash_sms_badtoken", "sms-in", "a wrong or missing token (the token itself is never stored)", who="sms-in")
+        commit()
         abort(403)
     if s.get("bksms_on") != "1":
         return jsonify({"ok": False, "status": "off"})
@@ -292,6 +338,9 @@ def ingest(text, sender, source):
     s = cfg()
     if s.get("bksms_on") != "1":
         return {"ok": False, "status": "off"}
+    import backuplib
+    if backuplib.restore_hold():            # a restore is replacing the database: book nothing now (audit E19)
+        return {"ok": False, "status": "held", "why": "a restore is running"}
     if not sender_ok(sender, s.get("bksms_senders", DEFAULT_SENDERS)):
         return {"ok": True, "status": "ignored", "why": "sender is not allowed"}
     p = parse(text)
@@ -326,8 +375,68 @@ def ingest(text, sender, source):
               who="bkash-sms")
         commit()
         return {"ok": True, "status": "unmatched", "trx": p["trx"]}
+    # N-03 parts 2-3: a payment the panel is sure about is still held for one click when it is too old, too large, or would take
+    # the day's automatic total over the limit. The check and the booking run under one lock, so two SMS cannot both slip under.
+    with get_db().cursor() as cur:
+        cur.execute("SELECT GET_LOCK('bksms_auto', 20) AS l")
+        got = (cur.fetchone() or {}).get("l") == 1
+    commit()                      # a fresh view of the table: what another SMS booked while this one waited for the lock must be seen
+    try:
+        if not got:
+            held = "the panel was busy; book it with one click"
+        else:
+            held = hold_reason(p, s)
+        if held:
+            core.x("UPDATE sms_payments SET status = 'unmatched', message = %s, subscriber_id = %s WHERE id = %s",
+                   (("Held, not booked by itself: %s" % held)[:255], sub["id"], new_id))
+            audit("bkash_sms_held", p["trx"], "%.2f for %s: %s" % (p["amount"], sub["username"], held), who="bkash-sms")
+            commit()
+            return {"ok": True, "status": "unmatched", "trx": p["trx"], "why": held}
+        return _book(row, sub, how, p, new_id)
+    finally:
+        if got:
+            with get_db().cursor() as cur:
+                cur.execute("SELECT RELEASE_LOCK('bksms_auto')")
+            commit()
+
+
+def hold_reason(p, s=None):
+    """Why this payment must not be booked by itself, or "" (N-03). Settings (0 or empty = no limit): bksms_max_each (one SMS),
+    bksms_max_day (what the phone and modem booked by themselves today), bksms_max_age_hours (48 when not set: the time inside the SMS)."""
+    s = s if s is not None else cfg()
+
+    def num(key, default):
+        try:
+            return max(0.0, float(s.get(key) if s.get(key) not in (None, "") else default))
+        except (TypeError, ValueError):
+            return float(default)
+    each, day, age = num("bksms_max_each", 0), num("bksms_max_day", 0), num("bksms_max_age_hours", 48)
+    if each and p["amount"] > each:
+        return "%.2f is above the limit for one SMS (%.2f)" % (p["amount"], each)
+    if age and p["paid_at"]:
+        now = datetime.now()
+        if p["paid_at"] < now - timedelta(hours=age):
+            return "the SMS time %s is more than %g hours old" % (p["paid_at"].strftime("%d %b %Y %H:%M"), age)
+        if p["paid_at"] > now + timedelta(minutes=10):
+            return "the SMS time %s is in the future" % p["paid_at"].strftime("%d %b %Y %H:%M")
+    if day:
+        done = q("SELECT COALESCE(SUM(amount), 0) AS t FROM sms_payments WHERE done_by = 'bkash-sms' AND status IN ('renewed', 'balance') "
+                 "AND created_at >= CURDATE()", one=True)["t"]
+        if float(done) + p["amount"] > day + 0.001:
+            return "with this the automatic total today would be %.2f, above the daily limit (%.2f)" % (float(done) + p["amount"], day)
+    return ""
+
+
+def _book(row, sub, how, p, new_id):
     try:
         status, msg = settle(row, sub, "bkash-sms")
+    except core.TrxRefused as exc:
+        get_db().rollback()
+        core.x("UPDATE sms_payments SET status = 'ignored', message = %s WHERE id = %s",
+               (("Already booked; not booked again. %s" % exc)[:255], new_id))
+        audit("bkash_sms_duplicate", p["trx"], "%.2f: %s" % (p["amount"], exc), who="bkash-sms")
+        commit()
+        return {"ok": True, "status": "duplicate", "trx": p["trx"], "why": "already booked"}
     except Exception as exc:
         get_db().rollback()
         core.x("UPDATE sms_payments SET status = 'unmatched', message = %s, subscriber_id = %s WHERE id = %s",
@@ -348,28 +457,50 @@ def settings_bksms():
         f = request.form
         import db
         token = s.get("bksms_token") or ""
-        if f.get("new_token") == "1" or not token:
-            token = secrets.token_urlsafe(24)
+        mode = f.get("path_mode")                       # "header": token only in the X-Token header; "path": the address form too
+        if f.get("new_token") == "1" or not token or mode in ("header", "path"):
+            token = secrets.token_urlsafe(24)           # a mode change always makes a new token: every token ever logged dies
+        limits = {}
+        for key in ("bksms_max_each", "bksms_max_day", "bksms_max_age_hours"):
+            raw = (f.get(key) if key in f else s.get(key)) or ""
+            try:
+                val = float(str(raw).replace(",", "").strip() or 0)
+            except ValueError:
+                flash("%s must be a number (0 = no limit). Nothing was saved." % key, "error")
+                return redirect(url_for("settings_bksms"))
+            if val < 0 or val > 10 ** 7:
+                flash("A limit must be between 0 and 10,000,000. Nothing was saved.", "error")
+                return redirect(url_for("settings_bksms"))
+            limits[key] = ("%.2f" % val).rstrip("0").rstrip(".") if val else "0"
         with get_db().cursor() as cur:
             db.save_setting(cur, "bksms_on", "1" if f.get("bksms_on") == "1" else "0")
             db.save_setting(cur, "bksms_senders", (f.get("bksms_senders") or "").strip()[:200])
             db.save_setting(cur, "bksms_token", token)
+            for key, val in limits.items():
+                db.save_setting(cur, key, val)
+            if mode in ("header", "path"):
+                db.save_setting(cur, "bksms_path_token", "0" if mode == "header" else "1")
         audit("settings_saved", "bKash SMS", ("on" if f.get("bksms_on") == "1" else "off") +
-              (", new token" if f.get("new_token") == "1" else ""))
+              (", new token" if f.get("new_token") == "1" or mode else "") +
+              (", token only in the header" if mode == "header" else ", token also in the address" if mode == "path" else "") +
+              ", limits each %s day %s age %sh" % (limits["bksms_max_each"], limits["bksms_max_day"], limits["bksms_max_age_hours"]))
         commit()
-        flash("Saved. A new address was made: put it in the phone's forwarder app, the old one no longer works."
-              if f.get("new_token") == "1" else "Saved.", "success")
+        flash("Saved. A new token was made: put it in the phone's forwarder app (header X-Token), the old one no longer works."
+              if f.get("new_token") == "1" or mode else "Saved.", "success")
         return redirect(url_for("settings_bksms"))
     if request.args.get("show") in STATES:          # old links to the list, which is under Accounting now
         return redirect(url_for("bksms_payments", status=request.args["show"]))
     counts = {r["status"]: r["c"] for r in q("SELECT status, COUNT(*) AS c FROM sms_payments GROUP BY status")}
     token = s.get("bksms_token") or ""
-    hook = url_for("sms_in", token=token, _external=True) if token else ""
+    header_mode = not path_token_on(s)
+    # header mode: the address has no token in it (the token is shown apart, to copy into the app's X-Token header)
+    hook = (url_for("sms_in", _external=True) if header_mode else url_for("sms_in", token=token, _external=True)) if token else ""
+    lim = {k: s.get(k) if s.get(k) not in (None, "") else d for k, d in (("bksms_max_each", "0"), ("bksms_max_day", "0"), ("bksms_max_age_hours", "48"))}
     import gsmlib
     gsm = gsmlib.read_state()
     gsm["bars"] = gsmlib.bars(gsm.get("signal"))
     # the SMS the modem read are in Logs > Modem SMS log (gsm_log), not on this page
-    return render_template("settings_bksms.html", s=s, tab="bksms", counts=counts, hook=hook,
+    return render_template("settings_bksms.html", s=s, tab="bksms", counts=counts, hook=hook, header_mode=header_mode, token=token, lim=lim,
                            states=STATES, senders=s.get("bksms_senders", DEFAULT_SENDERS) if "bksms_senders" in s
                            else DEFAULT_SENDERS, gsm=gsm, ports=gsmlib.candidate_ports(), bauds=gsmlib.BAUDS, gsm_keep_days=gsmlib.KEEP_DAYS,
                            gsm_port=s.get("gsm_port") or "auto", gsm_baud=int(s.get("gsm_baud") or 115200))
@@ -495,6 +626,12 @@ def bksms_apply(pid):
         return _back()
     try:
         status, msg = settle(row, sub, g.me["username"])
+    except core.TrxRefused as exc:
+        get_db().rollback()
+        core.x("UPDATE sms_payments SET status = 'unmatched' WHERE id = %s", (pid,))     # back in the list, untouched
+        commit()
+        flash("%s Nothing was booked. Ignore this one." % exc, "error")
+        return _back()
     except Exception:
         get_db().rollback()
         core.x("UPDATE sms_payments SET status = 'unmatched' WHERE id = %s", (pid,))
@@ -502,6 +639,27 @@ def bksms_apply(pid):
         raise
     flash("%s: %s" % (sub["username"], msg), "success")
     return _back()
+
+
+@route("/bkash-sms-payments/<int:pid>/void", methods=["POST"])
+@core.money_retry
+@core.idempotent("sms_void", target=lambda k: k["pid"])
+def bksms_void(pid):
+    """Administrator only: undo a booked SMS payment (a renewal, or money put into a balance) and put the SMS back under 'Needs a match'
+    so it can be booked for the right customer (S6 part 4, E14). Nothing is deleted; a reason is required."""
+    import voidlib
+    if g.me["role"] != "admin":
+        abort(403)
+    reason = (request.form.get("reason") or "").strip()
+    try:
+        voidlib.void_sms(pid, reason, refund_outside=request.form.get("refund_outside") == "1")
+    except voidlib.VoidRefused as e:
+        get_db().rollback()
+        flash("Not voided: %s Nothing was changed." % e, "error")
+        return redirect(core.safe_next(request.form.get("next")) or url_for("bksms_payments"))
+    commit()
+    flash("Undone. The SMS is back under Needs a match: book it for the right customer.", "success")
+    return redirect(core.safe_next(request.form.get("next")) or url_for("bksms_payments", status="unmatched"))
 
 
 @route("/settings/bkash-sms/<int:pid>/ignore", methods=["POST"])

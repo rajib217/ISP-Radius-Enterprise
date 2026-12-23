@@ -86,7 +86,7 @@ def _statement_rows(first, nxt):
         "WHERE c.role = 'collector' AND b.username IN (" + ph_u + ")", users)}
     takers = users + list(staff)
     pays = {}
-    for r in q("SELECT received_by, COUNT(*) AS n, SUM(days_added > 0) AS renewals, COALESCE(SUM(amount), 0) AS total FROM payments "
+    for r in q("SELECT received_by, COUNT(*) AS n, SUM(days_added > 0) AS renewals, COALESCE(SUM(amount), 0) AS total FROM payments_live "
                "WHERE received_by IN (" + ",".join(["%s"] * len(takers)) + ") AND paid_at >= %s AND paid_at < %s GROUP BY received_by",
                takers + [first, nxt]):
         who = staff.get(r["received_by"], r["received_by"])

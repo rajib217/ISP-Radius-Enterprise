@@ -26,6 +26,7 @@ DEFAULT_SETTINGS = {
     "server_stats_days": "180",  # keep CPU / RAM / disk samples for this many days
     "archive_months": "12",      # move accounting rows older than this to radacct_archive (0 = never)
     "coa_port": "3799",          # router port for disconnect requests
+    "coa_queue_max_hours": "24", # a queued disconnect that waited longer than this is dropped, with a line in the CoA log (N-15)
     # general
     "show_credit": "0", "company_slogan": "", "support_phone": "", "support_email": "", "company_address": "", "timezone": "Asia/Dhaka",
     "address": "", "city": "", "country": "", "zip_code": "", "latitude": "", "longitude": "",
@@ -68,6 +69,15 @@ DEFAULT_SETTINGS = {
     "auto_sms_welcome": "0", "auto_sms_payment": "0", "auto_email_welcome": "0", "auto_email_payment": "0",
     "auto_sms_expiry_days": "", "auto_email_expiry_days": "", "reminder_hour": "10",
 }
+
+
+LOCK_ERROR_CODES = (1205, 1213)      # lock wait timeout, deadlock: the server has rolled the transaction back
+
+
+def is_lock_error(exc):
+    """True for a deadlock or a lock wait timeout. Such an error must never be swallowed in a money step (audit E6): the
+    whole transaction is already rolled back, so carrying on would save the rest of a booking without its first half."""
+    return isinstance(exc, pymysql.err.OperationalError) and bool(exc.args) and exc.args[0] in LOCK_ERROR_CODES
 
 
 def connect():
@@ -125,6 +135,16 @@ def encrypt_value(value):
     if f is None or value == "":
         return value
     return _ENC_PREFIX + f.encrypt(str(value).encode()).decode()
+
+
+def secrets_unprotected():
+    """N-14: "" when secret settings are stored encrypted; otherwise why they are not (they stay readable text in the database and in every backup).
+    Without a key, or without python3-cryptography, encrypt_value() returns the value unchanged."""
+    if _get_fernet() is not None:
+        return ""
+    if not os.environ.get("PANEL_SETTINGS_KEY", "").strip():
+        return "PANEL_SETTINGS_KEY is not set in panel.env"
+    return "python3-cryptography is not installed, or PANEL_SETTINGS_KEY is not a valid key"
 
 
 _warned = False
@@ -191,7 +211,9 @@ def module_off(cur, name):
     try:
         cur.execute("SELECT svalue FROM settings WHERE skey = 'modules_off'")
         row = cur.fetchone()
-    except Exception:
+    except Exception as exc:
+        if is_lock_error(exc):          # a deadlock rolled everything back: pass it on, never carry on half way (audit E6)
+            raise
         return False
     return name in ((row["svalue"] if row else "") or "").split(",")
 

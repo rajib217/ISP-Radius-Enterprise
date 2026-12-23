@@ -5,6 +5,8 @@
 <div class="page-head">
   <div><h1>Settings</h1><p class="sub">{% block ssub %}System settings{% endblock %}</p></div>
 </div>
+{% if secrets_warning %}<section class="panel" style="margin-bottom:12px"><div class="panel-body"><span class="badge bad">Secrets not encrypted</span>
+  Saved secrets (bKash keys, SMTP password, Telegram token, the SMS token...) are stored as readable text, also in every backup: {{ secrets_warning }}. Fix it, then save each secret setting again (or wait for the daily pass that encrypts them).</div></section>{% endif %}
 {% if tab != 'general' %}<p class="set-back"><a href="{{ url_for('settings') }}">&larr; All settings</a></p>{% endif %}
 <div class="set-layout">
   {% include "_settings_nav.html" %}

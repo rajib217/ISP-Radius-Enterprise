@@ -21,6 +21,8 @@
     <span class="kcard-s">{{ sums.completed.n }} payment{{ '' if sums.completed.n == 1 else 's' }} · fees {{ currency }} {{ sums.completed.fee|money }}</span></div>
   <div class="kcard"><span class="kcard-top"><span class="kcard-k">Pending</span></span><span class="kcard-v num">{{ sums.pending.n }}</span>
     <span class="kcard-s">{{ currency }} {{ (sums.pending.amount + sums.pending.fee)|money }} waiting for bKash</span></div>
+  <div class="kcard"><span class="kcard-top"><span class="kcard-k">Needs reconciliation</span></span><span class="kcard-v num">{{ sums.pending_reconciliation.n }}</span>
+    <span class="kcard-s">{{ currency }} {{ (sums.pending_reconciliation.amount + sums.pending_reconciliation.fee)|money }} paid on bKash, TrxID missing: an Administrator must check</span></div>
   <div class="kcard"><span class="kcard-top"><span class="kcard-k">Failed</span></span><span class="kcard-v num">{{ sums.failed.n }}</span><span class="kcard-s">nothing was charged</span></div>
   <div class="kcard"><span class="kcard-top"><span class="kcard-k">Cancelled</span></span><span class="kcard-v num">{{ sums.cancelled.n }}</span><span class="kcard-s">by the payer</span></div>
 </section>
@@ -55,7 +57,7 @@
         <td class="num" data-label="Amount">{{ r.amount|money }}</td>
         <td class="num" data-label="bKash fee">{{ r.fee|money }}</td>
         <td class="num" data-label="Total" data-card="key"><b>{{ r.total|money }}</b></td>
-        <td data-label="Status" data-card="key"><span class="badge {{ {'completed': 'ok', 'pending': 'warn'}.get(r.status, 'bad') }}" {% if r.message %}title="{{ r.message }}"{% endif %}>{{ r.status|capitalize }}</span></td>
+        <td data-label="Status" data-card="key"><span class="badge {{ {'completed': 'ok', 'pending': 'warn', 'pending_reconciliation': 'warn'}.get(r.status, 'bad') }}" {% if r.message %}title="{{ r.message }}"{% endif %}>{{ dict(statuses).get(r.status, r.status|capitalize) }}</span></td>
         <td data-label="bKash Trx ID">{% if r.trx %}<span class="led-chip mono">{{ r.trx }}</span>{% else %}<span class="muted">—</span>{% endif %}{% if r.note %}<small class="muted" style="display:block;max-width:260px;white-space:normal">{{ r.note }}</small>{% endif %}</td>
         <td class="mono" data-label="Payment ID"><small>{% if r.payment_id == 'manual' %}<span class="badge info" title="{{ r.message }}">by hand</span> {{ r.message|replace('Added by ', '') }}{% else %}{{ r.payment_id or '—' }}{% endif %}</small></td>
         <td class="nowrap" data-label="Created"><span class="led-chip">{{ r.created.strftime('%Y-%m-%d %H:%M') }}</span></td>

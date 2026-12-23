@@ -13,6 +13,7 @@ theirs or their downline's); routers with no reseller stay with the admin and st
 The attempted password is kept only for such unknown usernames (database trigger radpostauth_pass in
 panel_schema.sql; existing customers' wrong passwords are never stored) and is wiped after 3 days (maintenance.py).
 It never goes into a URL: the button carries the log row's id and the form reads the password from the database."""
+import tracelog
 from flask import abort, render_template, request
 
 import core
@@ -56,7 +57,8 @@ def request_row(rid):
                  + UNKNOWN + sc, [int(rid)] + sp, one=True)
     except (ValueError, TypeError):
         return None
-    except Exception:                    # reason / nas_ip / mac columns arrive with update.sh
+    except Exception as _exc:                    # reason / nas_ip / mac columns arrive with update.sh
+        tracelog.swallowed("mod_coa.request_row", _exc)
         return None
 
 

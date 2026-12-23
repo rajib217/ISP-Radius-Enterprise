@@ -7,6 +7,7 @@ balance and the seller's own package price is then taken from it, exactly as if 
 (the seller keeps the difference as balance). See bkash.settle_portal.
 
 The portal has its own session key ("cid"); it never gives access to anything in the admin panel."""
+import tracelog
 import secrets
 from datetime import date, timedelta
 
@@ -293,7 +294,7 @@ def portal():
     if s.get("sub_session_log") == "1":
         sessions = q("SELECT acctstarttime, acctstoptime, acctsessiontime, acctinputoctets, acctoutputoctets, framedipaddress "
                      "FROM radacct WHERE username = %s ORDER BY radacctid DESC LIMIT 10", (user,))
-    payments = q("SELECT * FROM payments WHERE subscriber_id = %s ORDER BY id DESC LIMIT 300", (sub["id"],))
+    payments = q("SELECT * FROM payments_live WHERE subscriber_id = %s ORDER BY id DESC LIMIT 300", (sub["id"],))
     charges = q("SELECT * FROM sub_charges WHERE subscriber_id = %s ORDER BY id DESC LIMIT 300", (sub["id"],))
     balance_rows = q("SELECT id, amount, balance_after, note, created_by, created_at FROM sub_ledger WHERE subscriber_id = %s "
                      "ORDER BY id DESC LIMIT 300", (sub["id"],))
@@ -316,7 +317,8 @@ def portal():
     try:
         onu = q("SELECT rx_dbm, status, last_seen FROM onus WHERE username = %s ORDER BY last_seen DESC LIMIT 1",
                 (user,), one=True)
-    except Exception:                  # the OLT tables are optional
+    except Exception as _exc:                  # the OLT tables are optional
+        tracelog.swallowed("mod_portal.portal", _exc)
         onu = None
     plan = mod_subs._plan(sub["plan_id"]) if sub.get("plan_id") else None
     ends = mod_subs.end_moment(sub, plan)
@@ -399,7 +401,7 @@ def portal_photo():
 @route("/portal/invoice/<int:pid>")
 def portal_invoice(pid):
     sub = _need() or abort(404)
-    p = q("SELECT p.*, pl.label AS plan_label FROM payments p LEFT JOIN subscribers s ON s.id = p.subscriber_id "
+    p = q("SELECT p.*, pl.label AS plan_label FROM payments_live p LEFT JOIN subscribers s ON s.id = p.subscriber_id "
           "LEFT JOIN plans pl ON pl.id = s.plan_id WHERE p.id = %s AND p.subscriber_id = %s", (pid, sub["id"]), one=True) or abort(404)
     inv = q("SELECT inv_name, inv_address, inv_phone, inv_footer FROM panel_admins WHERE username = %s",
             (sub.get("created_by") or "",), one=True) or {}
@@ -420,6 +422,8 @@ def portal_password():
         flash("The new password must be 6 to 64 characters.", "error")
     elif new != again:
         flash("The two new passwords do not match.", "error")
+    elif radius.password_hazard(new):                # FreeRADIUS would evaluate or reshape such a value (N-01)
+        flash("This password cannot be used: %s. Nothing was changed." % radius.password_hazard(new), "error")
     else:
         with core.get_db().cursor() as c:
             radius.sync_subscriber(c, sub["username"], mod_subs._plan(sub["plan_id"]), sub["status"], sub["expiry_date"],
@@ -505,12 +509,13 @@ def portal_receipt(tid, key):
         if due:                                      # at most one bKash check per 15 seconds per payment
             try:
                 bkash.check("portal", row)
-            except Exception:
+            except Exception as _exc:
+                tracelog.swallowed("mod_portal.portal_receipt", _exc)
                 core.get_db().rollback()
             row = q("SELECT * FROM portal_payments WHERE id = %s", (tid,), one=True)
     sub = q("SELECT s.id, s.username, s.full_name, s.expiry_date, s.created_by, p.label AS plan_label, p.name AS plan_name "
             "FROM subscribers s LEFT JOIN plans p ON p.id = s.plan_id WHERE s.id = %s", (row["subscriber_id"],), one=True) or {}
-    pay = q("SELECT id, period_to, paid_at FROM payments WHERE id = %s", (row["payment_ref"],), one=True) if row.get("payment_ref") else None
+    pay = q("SELECT id, period_to, paid_at FROM payments_live WHERE id = %s", (row["payment_ref"],), one=True) if row.get("payment_ref") else None
     inv = q("SELECT inv_name, inv_address, inv_phone, inv_footer FROM panel_admins WHERE username = %s",
             (sub.get("created_by") or "",), one=True) or {}
     s = core.cfg()

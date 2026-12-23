@@ -35,17 +35,17 @@ def reports():
     elif tab == "collection":
         names = core.my_downline()
         sc, sa = ("", []) if names is None else (" AND received_by IN (" + ",".join(["%s"] * len(names)) + ")", names)
-        ctx["tot"] = q("SELECT COUNT(*) AS c, COALESCE(SUM(amount), 0) AS total FROM payments "
+        ctx["tot"] = q("SELECT COUNT(*) AS c, COALESCE(SUM(amount), 0) AS total FROM payments_live "
                        "WHERE paid_at >= %s AND paid_at < %s + INTERVAL 1 DAY" + sc, list(span) + sa, one=True)
         daily = {r["d"]: r for r in q(
-            "SELECT DATE(paid_at) AS d, SUM(amount) AS total FROM payments WHERE paid_at >= %s "
+            "SELECT DATE(paid_at) AS d, SUM(amount) AS total FROM payments_live WHERE paid_at >= %s "
             "AND paid_at < %s + INTERVAL 1 DAY" + sc + " GROUP BY DATE(paid_at)", list(span) + sa)}
         ctx["chart"] = {"labels": labels, "unit": "money",
                         "series": [{"name": "Collected", "values": [float(daily.get(d, {}).get("total") or 0) for d in days]}]}
-        ctx["by_user"] = q("SELECT received_by, COUNT(*) AS c, SUM(amount) AS total FROM payments "
+        ctx["by_user"] = q("SELECT received_by, COUNT(*) AS c, SUM(amount) AS total FROM payments_live "
                            "WHERE paid_at >= %s AND paid_at < %s + INTERVAL 1 DAY" + sc + " GROUP BY received_by "
                            "ORDER BY total DESC", list(span) + sa)
-        ctx["by_method"] = q("SELECT method, COUNT(*) AS c, SUM(amount) AS total FROM payments "
+        ctx["by_method"] = q("SELECT method, COUNT(*) AS c, SUM(amount) AS total FROM payments_live "
                              "WHERE paid_at >= %s AND paid_at < %s + INTERVAL 1 DAY" + sc + " GROUP BY method "
                              "ORDER BY total DESC", list(span) + sa)
     elif tab == "profit":
@@ -145,7 +145,7 @@ def _profit_rows(span, ids=None):
     paid for the packages, and the difference. Only sales that recorded the package cost are counted."""
     where, extra = _scope(ids)
     return q("SELECT a.id, a.username, a.full_name, a.role, a.parent_id, COUNT(*) AS sales, SUM(p.amount) AS collected, "
-             "SUM(p.cost) AS cost FROM payments p JOIN panel_admins a ON a.id = p.payer_id "
+             "SUM(p.cost) AS cost FROM payments_live p JOIN panel_admins a ON a.id = p.payer_id "
              "WHERE p.cost IS NOT NULL AND p.paid_at >= %s AND p.paid_at < %s + INTERVAL 1 DAY" + where +
              " GROUP BY a.id, a.username, a.full_name, a.role, a.parent_id ORDER BY SUM(p.amount - p.cost) DESC",
              list(span) + extra)
@@ -160,7 +160,7 @@ def _credit_rows(span, ids=None, daily=False):
         names = core.my_downline()
         where, extra = (" AND a.username IN (" + ",".join(["%s"] * len(names)) + ")", list(names)) if names is not None else ("", [])
     head = "DATE(p.paid_at) AS d" if daily else "a.id, a.username, a.full_name, a.role, a.parent_id"
-    return q("SELECT " + head + ", SUM(c.amount) AS below FROM payment_credits c JOIN payments p ON p.id = c.payment_id "
+    return q("SELECT " + head + ", SUM(c.amount) AS below FROM payment_credits_live c JOIN payments_live p ON p.id = c.payment_id "
              "JOIN panel_admins a ON a.id = c.user_id WHERE c.user_id <> COALESCE(p.payer_id, 0) "
              "AND p.paid_at >= %s AND p.paid_at < %s + INTERVAL 1 DAY" + where +
              " GROUP BY " + ("DATE(p.paid_at)" if daily else "a.id, a.username, a.full_name, a.role, a.parent_id"), list(span) + extra)
@@ -187,7 +187,7 @@ def _sales_rows(span, ids, limit=None):
     """Every sale of the chosen seller(s) with the customer, what they paid and the seller's cost."""
     where, extra = _scope(ids)
     return q("SELECT p.paid_at, p.username, p.amount, p.cost, p.days_added, p.method, p.note, a.username AS seller "
-             "FROM payments p JOIN panel_admins a ON a.id = p.payer_id "
+             "FROM payments_live p JOIN panel_admins a ON a.id = p.payer_id "
              "WHERE p.cost IS NOT NULL AND p.paid_at >= %s AND p.paid_at < %s + INTERVAL 1 DAY" + where +
              " ORDER BY p.paid_at DESC" + (" LIMIT %d" % limit if limit else ""), list(span) + extra)
 
@@ -203,7 +203,7 @@ def _profit_report(span, days, labels):
     tot["profit"] = round(tot["collected"] - tot["cost"] + tot["below"], 2)
     where, extra = _scope(ids)
     daily = {r["d"]: float(r["profit"] or 0) for r in q(
-        "SELECT DATE(p.paid_at) AS d, SUM(p.amount - p.cost) AS profit FROM payments p JOIN panel_admins a ON a.id = p.payer_id "
+        "SELECT DATE(p.paid_at) AS d, SUM(p.amount - p.cost) AS profit FROM payments_live p JOIN panel_admins a ON a.id = p.payer_id "
         "WHERE p.cost IS NOT NULL AND p.paid_at >= %s AND p.paid_at < %s + INTERVAL 1 DAY" + where + " GROUP BY DATE(p.paid_at)",
         list(span) + extra)}
     for r in _credit_rows(span, ids, daily=True):
@@ -248,7 +248,7 @@ def collection_csv():
     start, end = core.date_range(29)
     names = core.my_downline()
     sc, sa = ("", []) if names is None else (" AND received_by IN (" + ",".join(["%s"] * len(names)) + ")", names)
-    rows = q("SELECT paid_at, username, amount, method, days_added, period_to, received_by, note FROM payments "
+    rows = q("SELECT paid_at, username, amount, method, days_added, period_to, received_by, note FROM payments_live "
              "WHERE paid_at >= %s AND paid_at < %s + INTERVAL 1 DAY" + sc + " ORDER BY paid_at", [start, end] + sa)
     buf = io.StringIO()
     w = core.csv_writer(buf)
