@@ -315,6 +315,14 @@ Replaces the earlier plan and its decision and BLOCKED tables (they were owner-d
 * **Results:** money suite 167 tests: 166 passed in the five-part run and the one failure (`PAY.switched_profile`, which still expected the old rule that a switched-in reseller is refused on renew) was corrected to the new rule and passed on its own run together with `PAY.sellers_allowed` and `PAY.non_admin_denied`; `tests/test_pages.py` all rules hold, exit 0 (its payment-entry check was updated: sellers refused on Payments > add, a seller's balance recharge and a seller's bKash recharge). The whole money suite was not run again after that last test-only correction.
 * **Production:** the fix is on the branch/main working tree only after commit; it reaches the server only after a push to main and an update there. Not pushed or deployed.
 
+### Release R31: the subscriber page layout (UI, not a remediation finding) (uncommitted)
+
+* **What:** `panel/templates/subscriber_view.html` now has the layout of the mockup `admin-subscriber-desktop.png`: a hero card (photo, name, username, ID with a copy button, phone; chips for package, online, state, owner, area; the days-left ring; "Valid until ... last activation ..." and the Activation, Add Balance and More buttons), one card with the actions in four groups (Billing, Account, Network, More), six summary numbers (Balance, Due, Package price, Used this month, Online for, Open tickets) and the section tabs in their own card. It reuses the customer portal's classes (`ph-hero`, `ph-ring`, `ph-stat`) and adds `sv2-*` rules at the end of `panel/static/css/app.css`.
+* **Unchanged:** every button, its permission test, its form and its confirm text; the tabs and their panes; the live speed box and the info cards under it; the Users page (`admin_view`) and the customer portal; the old `.sv-*` CSS (the Users page still uses it).
+* **Test:** `tests/test_pages.py`, four new checks (hero and ring, the four groups and the main actions, the six numbers and tabs, a reseller sees the same layout). All pages test rules hold.
+* **Not checked:** how it LOOKS. By the owner's standing instruction (no localhost or browser checks) it was not opened in a browser; the first look is on the live panel. A technician sees no balance, due or price (as before).
+* Production not accessed; not pushed or deployed.
+
 ## 6. Findings register: current status
 
 Statuses use the audit's words. A finding not listed in a release stays as it was in the audit: OPEN or UNVERIFIED. *Corrected 2026-12-23:* E13 and the phase rows S4, S5 and S6 above had not been brought up to date after their releases; they now say what the releases say. Original severities are in

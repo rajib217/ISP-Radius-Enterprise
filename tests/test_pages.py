@@ -3711,6 +3711,19 @@ def check_rules(flask_app, ids):
         check('data-rate-src="/subscribers/%d/rate"' % shop_id in page and "live-rate.js" in page
               and rj.status_code == 200 and d.get("online") is True and d.get("down") == 4640000 and d.get("up") == 186000,
               "%s sees the live RX / TX chart and its speed on the customer's page" % who)
+    # ---- the subscriber page layout (hero with the days-left ring, grouped actions, summary numbers, tabs); every action still there
+    _svp = adm.get("/subscribers/%d" % shop_id).get_data(as_text=True)
+    check('class="ph-hero sv2-hero' in _svp and 'class="ph-ring' in _svp and ("days left" in _svp or "day left" in _svp or "Expired" in _svp or "Suspended" in _svp)
+          and ("Valid until" in _svp or "Expired on" in _svp or "No expiry date" in _svp or "Profile is disabled" in _svp),
+          "subscriber page: the hero shows the days-left ring and the expiry line")
+    check(all(('<h3>%s</h3>' % g) in _svp for g in ("Billing", "Account", "Network", "More"))
+          and all(w in _svp for w in ("Activation", "Add Balance", "Edit Profile", "Service Settings", "Why Refused?", "Sync", "Usage Graph", "Send Notification")),
+          "subscriber page: the actions are in four groups (Billing, Account, Network, More) and none is missing")
+    check('class="ph-stats sv2-stats' in _svp and all(w in _svp for w in ("<small>Balance</small>", "<small>Due</small>", "<small>Package price</small>", "<small>Used this month</small>", "<small>Online for</small>", "<small>Open tickets</small>"))
+          and _svp.count('data-tab="') >= 8 and 'class="sv-tabs"' in _svp,
+          "subscriber page: the six summary numbers and the section tabs are there")
+    _svr = client(ids["reseller"]).get("/subscribers/%d" % shop_id).get_data(as_text=True)
+    check('class="ph-hero sv2-hero' in _svr and "<small>Balance</small>" in _svr, "subscriber page: a reseller sees the same layout on their own customer")
     if other:
         check(client(ids["reseller"]).get("/subscribers/%d/rate" % other["id"]).status_code in (302, 403, 404),
               "a reseller cannot read the speed of a customer who is not theirs")

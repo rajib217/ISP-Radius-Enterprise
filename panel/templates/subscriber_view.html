@@ -8,63 +8,101 @@
 {% set net_on = not sub.net_disabled and sub.state not in ('suspended', 'expired') %}
 <div class="page-head"><div><h1>Subscribers</h1><p class="sub"><a href="{{ url_for('dashboard') }}">Home</a> &middot; <a href="{{ url_for('subscribers') }}">All</a> &middot; {{ sub.username }}</p></div></div>
 
-{% if edit %}
-<div class="sv-actions sub-sv">
-  {% if can_fn('sub.activation') or can_fn('sub.mass_activation') %}<a class="btn sm primary" href="{{ url_for('subscriber_activation', username=sub.username, next=url_for('subscriber_view', sid=sub.id)) }}">{{ icon('refresh') }}Activation</a>{% endif %}
-  {% if can_fn('sub.migration') %}<button class="btn sm primary" data-open="migrate-dlg" data-fill='{{ {"plan_id": sub.plan_id or ""}|tojson }}'>{{ icon('layers') }}Migration</button>{% endif %}
-  {% if can_fn('sub.balance') %}<button class="btn sm primary" data-open="balance-dlg">{{ icon('wallet') }}Add Balance</button>{% endif %}
-  {% if can_fn('sub.edit') %}<a class="btn sm primary" href="{{ url_for('subscriber_edit', sid=sub.id) }}">{{ icon('edit') }}Edit Profile</a>{% endif %}
-  {% if can_fn('sub.service') %}<button class="btn sm primary" data-open="svc-dlg">{{ icon('sliders') }}Service Settings</button>{% endif %}
-  {% if online and can_fn('sub.disconnect') %}<form method="post" action="{{ url_for('subscriber_kick', sid=sub.id) }}" data-confirm="Disconnect {{ sub.username }} now? The router will reconnect them automatically.">{{ csrf_input() }}<button class="btn sm solid-danger" type="submit">{{ icon('power') }}Disconnect</button></form>{% endif %}
-  {% if can_fn('sub.profile_off' if sub.status == 'active' else 'sub.profile_on') %}<form method="post" action="{{ url_for('subscriber_toggle', sid=sub.id) }}" {% if sub.status == 'active' %}data-confirm="Disable the profile of {{ sub.username }}? They will be disconnected and cannot log in until you enable it."{% endif %}>{{ csrf_input() }}<button class="btn sm solid-danger" type="submit">{{ icon('pause' if sub.status == 'active' else 'play') }}{{ 'Profile Disable' if sub.status == 'active' else 'Profile Enable' }}</button></form>{% endif %}
-  {% if can_fn('sub.net_on' if sub.net_disabled else 'sub.net_off') %}<form method="post" action="{{ url_for('subscriber_net', sid=sub.id) }}" {% if not sub.net_disabled %}data-confirm="Disable the internet of {{ sub.username }}? Login is refused until you enable it again."{% endif %}>{{ csrf_input() }}<button class="btn sm solid-danger" type="submit">{{ icon('shield') }}{{ 'Enable Net' if sub.net_disabled else 'Disable Net' }}</button></form>{% endif %}
-  <form method="post" action="{{ url_for('subscriber_sync', sid=sub.id) }}">{{ csrf_input() }}<button class="btn sm primary" type="submit">{{ icon('refresh') }}Sync</button></form>
-  <a class="btn sm primary" href="{{ url_for('diagnose_page', user=sub.username) }}">{{ icon('search') }}Why Refused?</a>
-  <a class="btn sm primary" href="#reports" data-tab-link="reports">{{ icon('chart') }}Usage Graph</a>
-  {% if can_fn('sub.invoice') %}<button class="btn sm primary" data-open="invoice-dlg">{{ icon('file') }}New Invoice</button>{% endif %}
-  {% if 'appnotify' not in switched_off %}<button class="btn sm primary" data-open="notify-dlg">{{ icon('bell') }}Send Notification</button>{% endif %}
-  {% if can_fn('sub.photo') %}<button class="btn sm primary" data-open="photo-dlg">{{ icon('upload') }}Photo</button>{% endif %}
-  {% if can_fn('sub.password') %}<button class="btn sm primary" data-open="pw-dlg">{{ icon('user') }}Password</button>{% endif %}
-  {% if can_fn('sub.toggle_pw') %}<button class="btn sm primary" type="button" data-reveal="pw" data-reveal-label>{{ icon('eye') }}Toggle Password</button>{% endif %}
-  {% if can('documents') and can_fn('sub.document') %}<a class="btn sm primary" href="#documents" data-tab-link="documents">{{ icon('folder') }}Document</a>{% endif %}
-  {% if can_fn('sub.attr_view') %}<a class="btn sm primary" href="#attributes" data-tab-link="attributes">{{ icon('grid') }}Attributes</a>{% endif %}
-  {% if can('notes') and can_fn('sub.note') %}<a class="btn sm primary" href="{{ url_for('notes', sub=sub.id) }}">{{ icon('note') }}Note</a>{% endif %}
-  {% if can_fn('sub.grace') %}<button class="btn sm primary" data-open="grace-dlg">{{ icon('pin') }}Grace Period</button>{% endif %}
-  {% if can_fn('sub.login_link') and app_cfg.portal_on == '1' %}<button class="btn sm primary" data-open="link-dlg">{{ icon('link') }}Login Link</button>{% endif %}
-  {% if x.revert %}{% if x.revert.why %}<button class="btn sm" type="button" disabled title="Cannot revert: the last renewal was {{ x.revert.why }}">{{ icon('refresh') }}Revert Last Invoice</button>
-  {% else %}<form method="post" action="{{ url_for('subscriber_revert', sid=sub.id) }}" data-confirm="Revert the last renewal of {{ sub.username }} ({{ currency }} {{ x.revert.amount|money }} on {{ x.revert.paid_at|dt }})? The expiry goes back to {{ x.revert.prev_expiry|d if x.revert.prev_expiry else 'none' }}{% if x.revert.cost and x.revert.payer_id %} and the reseller gets {{ x.revert.cost|money }} back{% endif %}.">{{ csrf_input() }}<input type="hidden" name="payment_id" value="{{ x.revert.id }}"><input name="reason" maxlength="255" placeholder="Why? (a few words)" aria-label="Reason for the revert" required minlength="3" style="width:190px">{% if x.revert.gateway %} <label class="muted" style="font-size:12px"><input type="checkbox" name="refund_outside" value="1"> repaid on bKash outside the panel (no balance credit)</label>{% endif %} <button class="btn sm solid-danger" type="submit">{{ icon('refresh') }}Revert Last Invoice</button></form>{% endif %}{% endif %}
-  {% if can_fn('sub.reset_mac') %}<form method="post" action="{{ url_for('subscriber_reset_mac', sid=sub.id) }}" data-confirm="Clear the MAC binding of {{ sub.username }}?">{{ csrf_input() }}<button class="btn sm primary" type="submit">{{ icon('refresh') }}Reset MAC Address</button></form>{% endif %}
-</div>
-{% endif %}
-
+{% set vd = (sub.validity_days or 0)|int %}{% set dl = sub.days_left %}
+{% set pct = (([100, ([0, dl * 100 / vd]|max)]|min) if vd else (100 if dl > 0 else 0)) if dl is not none else 100 %}
 {% if app_cfg.nas_mismatch_notify == '1' and online and sub.nas_ip and sessions[0].nasipaddress != sub.nas_ip %}<div class="state-banner warn" style="margin-bottom:14px">NAS mismatch: this customer is connected to {{ sessions[0].nasipaddress }}, but is registered on {{ sub.nas_ip }}.{% if app_cfg.nas_auto_update == '1' %} The registered NAS updates at the next 5-minute check.{% endif %}</div>{% endif %}
-<section class="panel sv-head sub-sv">
-  <div class="sv-top">
-    <div class="avatar-wrap">
-      {% if x.photo %}<img class="pavatar" src="{{ x.photo }}" alt="">{% else %}<span class="pavatar ph">{{ icon('user') }}</span>{% endif %}
-      <i class="dot {{ 'on' if online }}"></i>
+<section class="ph-hero sv2-hero {{ sub.state }}" aria-label="Subscriber summary">
+  <div class="ph-hero-main">
+    <div class="avatar-wrap ph-avatar">
+      {% if x.photo %}<img class="pavatar pp-av" src="{{ x.photo }}" alt="">{% else %}<span class="pavatar pp-av ph">{{ icon('user') }}</span>{% endif %}
+      <i class="dot {{ 'on' if online }}" title="{{ 'Online' if online else 'Offline' }}"></i>
     </div>
-    <div class="sv-id">
-      <h2>{{ sub.full_name or sub.username }}{% if sub.full_name %} <small>({{ sub.username }})</small>{% endif %}</h2>
-      <div class="chips"><span class="chip blue">{{ icon('user') }}Subscriber</span><span class="chip mono sid" title="Subscriber ID">ID {{ sub.id|subid }}</span>{% if sub.created_by %}<span class="chip violet">{{ icon('user') }}{{ sub.created_by }}</span>{% endif %}<span class="chip {{ 'green' if online else 'gray' }}">{{ 'Online' if online else 'Offline' }}</span>{{ state_badge(sub.state) }}</div>
+    <div class="ph-who">
+      <h2>{{ sub.full_name or sub.username }}</h2>
+      <p class="ph-ids"><span class="mono">{{ sub.username }}</span><span class="ph-sep" aria-hidden="true">&middot;</span>
+        <span>ID <b class="mono sid" id="sv-sid" data-value="{{ sub.id|subid }}">{{ sub.id|subid }}</b></span>
+        <button type="button" class="ph-copy" data-copy="sv-sid" aria-label="Copy subscriber ID {{ sub.id|subid }}" title="Copy">{{ icon('copy') }}</button>
+        {% if sub.phone %}<span class="ph-sep" aria-hidden="true">&middot;</span><span>{{ sub.phone }}</span>{% endif %}</p>
+      <div class="ph-chips">
+        {% if sub.plan_label %}<span class="ph-chip">{{ icon('package') }}{{ sub.plan_label }}</span>{% endif %}
+        <span class="ph-chip {{ 'on' if online else 'off' }}"><i class="ph-led" aria-hidden="true"></i>{{ 'Online' if online else 'Offline' }}</span>
+        <span class="ph-chip st-{{ sub.state }}">{{ sub.state|capitalize }}</span>
+        {% if sub.created_by %}<span class="ph-chip sv2-owner">{{ icon('user') }}{{ sub.created_by }}</span>{% endif %}
+        {% if sub.area %}<span class="ph-chip sv2-area">{{ icon('pin') }}{{ sub.area }}</span>{% endif %}
+      </div>
     </div>
-    <details class="dd sv-more"><summary class="btn sm primary">Actions &#9662;</summary>
+    <div class="ph-ring {{ sub.state }}" role="img" aria-label="{% if sub.state == 'active' and dl is not none %}{{ dl }} days left{% else %}{{ sub.state|capitalize }}{% endif %}">
+      <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="trk" cx="60" cy="60" r="52"/>{% if pct > 0 and sub.state == 'active' %}<circle class="val" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="{{ pct|round(1) }} 100"/>{% endif %}</svg>
+      <div class="ph-ring-txt">{% if sub.state == 'active' %}<b>{{ dl if dl is not none else '∞' }}</b><small>{{ 'day left' if dl == 1 else 'days left' }}</small>{% else %}<b class="w">{{ sub.state|capitalize }}</b><small>{% if sub.expiry_date and dl is not none and dl < 0 %}{{ -dl }} day{{ '' if dl == -1 else 's' }} ago{% endif %}</small>{% endif %}</div>
+    </div>
+  </div>
+  <div class="ph-hero-foot">
+    <p class="ph-exp">
+      {% if sub.state == 'suspended' %}{{ icon('alert') }}<span>Profile is disabled.</span>
+      {% elif sub.state == 'expired' %}{{ icon('alert') }}<span>Expired on <b>{{ sub.expiry_date|d }}{% if sub.expiry_time %} {{ sub.expiry_time|clock }}{% endif %}</b>{% if x.last_activation %} &middot; last activation {{ x.last_activation.paid_at|dt }}{% endif %}</span>
+      {% elif not sub.expiry_date %}{{ icon('check') }}<span>No expiry date.</span>
+      {% else %}{{ icon('check') }}<span>Valid until <b>{{ sub.expiry_date|d }}{% if sub.expiry_time %} {{ sub.expiry_time|clock }}{% endif %}</b>{% if x.last_activation %} &middot; last activation {{ x.last_activation.paid_at|dt }}{% endif %}</span>{% endif %}
+    </p>
+    <div class="ph-acts sv2-hero-acts">
+      {% if edit %}{% if can_fn('sub.activation') or can_fn('sub.mass_activation') %}<a class="btn primary" href="{{ url_for('subscriber_activation', username=sub.username, next=url_for('subscriber_view', sid=sub.id)) }}">{{ icon('refresh') }}Activation</a>{% endif %}
+      {% if can_fn('sub.balance') %}<button class="btn" data-open="balance-dlg">{{ icon('wallet') }}Add Balance</button>{% endif %}{% endif %}
+      <details class="dd sv-more"><summary class="btn">More &#9662;</summary>
       <div class="dd-menu">
         {% if edit and can_fn('sub.edit') %}<a href="{{ url_for('subscriber_edit', sid=sub.id) }}">Edit profile</a>{% endif %}
         {% if can('tickets', 'edit') %}<a href="{{ url_for('ticket_new', sub=sub.id) }}">New ticket</a>{% endif %}
         {% if can('sms', 'edit') and sub.phone %}<a href="{{ url_for('sms_compose', username=sub.username) }}">Send SMS</a>{% endif %}
         {% if edit and can_fn('sub.delete') %}<form method="post" action="{{ url_for('subscriber_delete', sid=sub.id) }}" data-confirm="Permanently delete {{ sub.username }}? Their login stops working. Usage history is kept.">{{ csrf_input() }}<button type="submit" class="danger-link">Delete subscriber</button></form>{% endif %}
       </div></details>
+    </div>
   </div>
-  <div class="kpis ksv">
-    <div class="kpi"><div><small>Online Uptime</small><b>{{ x.uptime|dur if x.uptime is defined else '—' }}</b></div><i class="ki violet">{{ icon('activity') }}</i></div>
-    <div class="kpi"><div><small>Total</small><b>{{ ('%.0f' % x.quota_gb|float) if x.quota_gb else '∞' }}</b><em>GB</em></div><i class="ki green">{{ icon('archive') }}</i></div>
-    <div class="kpi"><div><small>Used</small><b>{{ '%.2f' % month_gb }}</b><em>GB this month</em></div><i class="ki red">{{ icon('chart') }}</i></div>
-    <div class="kpi"><div><small>Remaining</small><b>{{ ('%.2f' % ([x.quota_gb|float - month_gb, 0]|max)) if x.quota_gb else '∞' }}</b><em>GB</em></div><i class="ki amber">{{ icon('power') }}</i></div>
-    {% if not no_money %}<div class="kpi"><div><small class="g">Balance</small><b class="g">{{ money(sub.balance) }}</b></div><i class="ki green">{{ icon('wallet') }}</i></div>
-    <div class="kpi" title="{% if x.due_package %}Expired package {{ currency }} {{ x.due_package|money }}{% if x.due_charges %} + unpaid charges {{ currency }} {{ x.due_charges|money }}{% endif %}{% else %}Unpaid charges{% endif %}"><div><small class="r">Due</small><b class="r">{{ money(x.due) }}</b>{% if x.due_package %}<em>package expired</em>{% endif %}</div><i class="ki red">{{ icon('card') }}</i></div>{% endif %}
-    <div class="kpi"><div><small>Tickets</small><b>{{ x.open_tickets }}</b></div><i class="ki blue">{{ icon('ticket') }}</i></div>
-  </div>
+</section>
+{% if edit %}
+<section class="panel sv2-acts sub-sv" aria-label="Actions">
+  <div class="sv2-col"><h3>Billing</h3><div class="sv2-grp">
+  {% if can_fn('sub.activation') or can_fn('sub.mass_activation') %}<a class="btn sm primary" href="{{ url_for('subscriber_activation', username=sub.username, next=url_for('subscriber_view', sid=sub.id)) }}">{{ icon('refresh') }}Activation</a>{% endif %}
+  {% if can_fn('sub.migration') %}<button class="btn sm primary" data-open="migrate-dlg" data-fill='{{ {"plan_id": sub.plan_id or ""}|tojson }}'>{{ icon('layers') }}Migration</button>{% endif %}
+  {% if can_fn('sub.balance') %}<button class="btn sm primary" data-open="balance-dlg">{{ icon('wallet') }}Add Balance</button>{% endif %}
+  {% if can_fn('sub.invoice') %}<button class="btn sm primary" data-open="invoice-dlg">{{ icon('file') }}New Invoice</button>{% endif %}
+  {% if can_fn('sub.grace') %}<button class="btn sm primary" data-open="grace-dlg">{{ icon('pin') }}Grace Period</button>{% endif %}
+  {% if x.revert %}{% if x.revert.why %}<button class="btn sm" type="button" disabled title="Cannot revert: the last renewal was {{ x.revert.why }}">{{ icon('refresh') }}Revert Last Invoice</button>
+    {% else %}<form method="post" action="{{ url_for('subscriber_revert', sid=sub.id) }}" data-confirm="Revert the last renewal of {{ sub.username }} ({{ currency }} {{ x.revert.amount|money }} on {{ x.revert.paid_at|dt }})? The expiry goes back to {{ x.revert.prev_expiry|d if x.revert.prev_expiry else 'none' }}{% if x.revert.cost and x.revert.payer_id %} and the reseller gets {{ x.revert.cost|money }} back{% endif %}.">{{ csrf_input() }}<input type="hidden" name="payment_id" value="{{ x.revert.id }}"><input name="reason" maxlength="255" placeholder="Why? (a few words)" aria-label="Reason for the revert" required minlength="3" style="width:190px">{% if x.revert.gateway %} <label class="muted" style="font-size:12px"><input type="checkbox" name="refund_outside" value="1"> repaid on bKash outside the panel (no balance credit)</label>{% endif %} <button class="btn sm solid-danger" type="submit">{{ icon('refresh') }}Revert Last Invoice</button></form>{% endif %}{% endif %}
+  </div></div>
+  <div class="sv2-col"><h3>Account</h3><div class="sv2-grp">
+  {% if can_fn('sub.edit') %}<a class="btn sm primary" href="{{ url_for('subscriber_edit', sid=sub.id) }}">{{ icon('edit') }}Edit Profile</a>{% endif %}
+  {% if can_fn('sub.service') %}<button class="btn sm primary" data-open="svc-dlg">{{ icon('sliders') }}Service Settings</button>{% endif %}
+  {% if can_fn('sub.password') %}<button class="btn sm primary" data-open="pw-dlg">{{ icon('user') }}Password</button>{% endif %}
+  {% if can_fn('sub.toggle_pw') %}<button class="btn sm primary" type="button" data-reveal="pw" data-reveal-label>{{ icon('eye') }}Toggle Password</button>{% endif %}
+  {% if can_fn('sub.photo') %}<button class="btn sm primary" data-open="photo-dlg">{{ icon('upload') }}Photo</button>{% endif %}
+  {% if can_fn('sub.reset_mac') %}<form method="post" action="{{ url_for('subscriber_reset_mac', sid=sub.id) }}" data-confirm="Clear the MAC binding of {{ sub.username }}?">{{ csrf_input() }}<button class="btn sm primary" type="submit">{{ icon('refresh') }}Reset MAC Address</button></form>{% endif %}
+  {% if can_fn('sub.login_link') and app_cfg.portal_on == '1' %}<button class="btn sm primary" data-open="link-dlg">{{ icon('link') }}Login Link</button>{% endif %}
+  </div></div>
+  <div class="sv2-col"><h3>Network</h3><div class="sv2-grp">
+  <form method="post" action="{{ url_for('subscriber_sync', sid=sub.id) }}">{{ csrf_input() }}<button class="btn sm primary" type="submit">{{ icon('refresh') }}Sync</button></form>
+  <a class="btn sm primary" href="{{ url_for('diagnose_page', user=sub.username) }}">{{ icon('search') }}Why Refused?</a>
+  {% if online and can_fn('sub.disconnect') %}<form method="post" action="{{ url_for('subscriber_kick', sid=sub.id) }}" data-confirm="Disconnect {{ sub.username }} now? The router will reconnect them automatically.">{{ csrf_input() }}<button class="btn sm solid-danger" type="submit">{{ icon('power') }}Disconnect</button></form>{% endif %}
+  {% if can_fn('sub.net_on' if sub.net_disabled else 'sub.net_off') %}<form method="post" action="{{ url_for('subscriber_net', sid=sub.id) }}" {% if not sub.net_disabled %}data-confirm="Disable the internet of {{ sub.username }}? Login is refused until you enable it again."{% endif %}>{{ csrf_input() }}<button class="btn sm solid-danger" type="submit">{{ icon('shield') }}{{ 'Enable Net' if sub.net_disabled else 'Disable Net' }}</button></form>{% endif %}
+  {% if can_fn('sub.profile_off' if sub.status == 'active' else 'sub.profile_on') %}<form method="post" action="{{ url_for('subscriber_toggle', sid=sub.id) }}" {% if sub.status == 'active' %}data-confirm="Disable the profile of {{ sub.username }}? They will be disconnected and cannot log in until you enable it."{% endif %}>{{ csrf_input() }}<button class="btn sm solid-danger" type="submit">{{ icon('pause' if sub.status == 'active' else 'play') }}{{ 'Profile Disable' if sub.status == 'active' else 'Profile Enable' }}</button></form>{% endif %}
+  </div></div>
+  <div class="sv2-col"><h3>More</h3><div class="sv2-grp">
+  <a class="btn sm primary" href="#reports" data-tab-link="reports">{{ icon('chart') }}Usage Graph</a>
+  {% if 'appnotify' not in switched_off %}<button class="btn sm primary" data-open="notify-dlg">{{ icon('bell') }}Send Notification</button>{% endif %}
+  {% if can('documents') and can_fn('sub.document') %}<a class="btn sm primary" href="#documents" data-tab-link="documents">{{ icon('folder') }}Document</a>{% endif %}
+  {% if can_fn('sub.attr_view') %}<a class="btn sm primary" href="#attributes" data-tab-link="attributes">{{ icon('grid') }}Attributes</a>{% endif %}
+  {% if can('notes') and can_fn('sub.note') %}<a class="btn sm primary" href="{{ url_for('notes', sub=sub.id) }}">{{ icon('note') }}Note</a>{% endif %}
+  </div></div>
+</section>
+{% endif %}
+
+<section class="ph-stats sv2-stats sub-sv" aria-label="Summary">
+  {% if not no_money %}<div class="ph-stat"><i class="ph-ic green">{{ icon('wallet') }}</i><div><small>Balance</small><b class="{{ 'g' if sub.balance|float > 0 }}">{{ money(sub.balance) }}</b></div></div>
+  <div class="ph-stat" title="{% if x.due_package %}Expired package {{ currency }} {{ x.due_package|money }}{% if x.due_charges %} + unpaid charges {{ currency }} {{ x.due_charges|money }}{% endif %}{% else %}Unpaid charges{% endif %}"><i class="ph-ic red">{{ icon('card') }}</i><div><small>Due</small><b class="{{ 'r' if x.due|float > 0 }}">{{ money(x.due) }}</b>{% if x.due_package %}<span class="ph-note">package expired</span>{% endif %}</div></div>
+  <div class="ph-stat"><i class="ph-ic amber">{{ icon('dollar') }}</i><div><small>Package price</small><b>{% if x.cust_price is not none %}{{ money(x.cust_price) }}{% else %}&mdash;{% endif %}</b><span class="ph-note">{{ ('%d %s%s' % (sub.duration or sub.validity_days, sub.duration_type or 'day', '' if (sub.duration or sub.validity_days) == 1 else 's')) if sub.validity_days else '' }}</span></div></div>{% endif %}
+  <div class="ph-stat"><i class="ph-ic blue">{{ icon('chart') }}</i><div><small>Used this month</small><b>{{ '%.2f' % month_gb }} <em>GB</em></b>{% if x.quota_gb %}{% set qpct = [100, (month_gb * 100 / x.quota_gb|float)|int]|min %}<span class="ph-meter" aria-label="{{ qpct }}% of {{ '%.0f' % x.quota_gb|float }} GB"><i style="width:{{ qpct }}%"></i></span><span class="ph-note">of {{ '%.0f' % x.quota_gb|float }} GB &middot; {{ '%.2f' % ([x.quota_gb|float - month_gb, 0]|max) }} GB left</span>{% else %}<span class="ph-note">Unlimited</span>{% endif %}</div></div>
+  <div class="ph-stat"><i class="ph-ic violet">{{ icon('activity') }}</i><div><small>Online for</small><b>{{ x.uptime|dur if x.uptime is defined else '—' }}</b><span class="ph-note">{{ sessions[0].framedipaddress if online else 'offline' }}</span></div></div>
+  <div class="ph-stat"><i class="ph-ic blue">{{ icon('ticket') }}</i><div><small>Open tickets</small><b>{{ x.open_tickets }}</b></div></div>
+</section>
+
+<section class="panel sv-head sub-sv sv2-tabs">
   <nav class="sv-tabs" aria-label="Sections">
     {% for key, label, ic in [('profile','Profile','user'),('reports','Reports','chart'),('ledgers','Ledgers','file'),('invoices','Invoices','file'),('payments','Payments','card'),('online','Online Payments','wallet'),('messages','SMS Deliveries','phone'),('notifications','App Notifications','bell'),('services','Services','sliders'),('fees','Package Tax/Fee','dollar'),('attributes','Attributes','grid'),('mac','MAC Address','server'),('documents','Documents','folder'),('logins','Login Log','shield'),('sessions','Session Log','activity'),('coa','CoA Logs','power'),('calls','Call Log','phone'),('activity','Activities','chart'),('tickets','Tickets','ticket')] %}
     {% if (key != 'documents' or (can('documents') and can_fn('sub.document'))) and (key != 'fees' or can_fn('sub.fee_view')) and (key != 'attributes' or can_fn('sub.attr_view')) and (key != 'calls' or can_fn('sub.note')) %}{% if (key != 'tickets' or can('tickets')) and not (no_money and key in ('ledgers', 'invoices', 'payments', 'online')) %}<a href="#{{ key }}" data-tab="{{ key }}">{{ icon(ic) }}{{ label }}</a>{% endif %}{% endif %}

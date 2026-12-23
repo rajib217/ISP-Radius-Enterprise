@@ -3486,3 +3486,44 @@ img, video, iframe { max-width: 100%; }
 /* Logs > RADIUS logins */
 .rad-log .filters { padding-bottom: 8px; }
 .rad-log .rl-live { display: flex; align-items: center; gap: 8px; margin: 0; padding: 0 16px 10px; font-size: 12px; }
+
+
+/* ---- Subscriber page (admin): hero with the days-left ring, grouped actions, summary numbers. Same look as the customer portal home (ph-). ---- */
+.sv2-hero { margin-bottom: 14px; }
+.sv2-hero .ph-who h2 { margin: 0; font-size: clamp(20px, 2.6vw, 26px); line-height: 1.2; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.sv2-hero .ph-chip.sv2-owner { background: var(--tone-violet-soft); color: var(--tone-violet); }
+.sv2-hero .ph-chip.sv2-area { background: var(--neutral-soft); color: var(--neutral-text); }
+.sv2-hero-acts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.sv2-hero-acts .btn { height: 36px; border-radius: 10px; }
+.sv2-hero-acts .sv-more { margin-left: 0; position: relative; }
+.sv2-hero-acts .sv-more summary { list-style: none; cursor: pointer; }
+.sv2-hero-acts .sv-more .dd-menu { right: 0; left: auto; }
+.sv2-acts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 0; margin-bottom: 14px; border-radius: var(--r-lg); box-shadow: 0 1px 2px rgb(15 23 42 / .04); }
+.sv2-col { min-width: 0; padding: 16px 18px; border-left: 1px solid var(--border); }
+.sv2-col:first-child { border-left: 0; }
+.sv2-col h3 { margin: 0 0 10px; font-size: 11.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); }
+.sv2-grp { display: flex; flex-wrap: wrap; gap: 6px; }
+.sv2-grp form { display: contents; }
+.sv2-grp .btn { height: 32px; padding: 0 12px; border-radius: 9px; font-weight: 500; font-size: 13px; border: 1px solid transparent; box-shadow: none;
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface)); color: var(--text); }
+.sv2-grp .btn .i { color: var(--accent); }
+.sv2-grp .btn:hover { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, var(--border)); filter: none; }
+.sv2-grp .btn.solid-danger { background: var(--offline-soft); color: var(--offline-text); }
+.sv2-grp .btn.solid-danger .i { color: var(--offline-text); }
+.sv2-grp .btn.solid-danger:hover { background: color-mix(in srgb, var(--offline) 18%, var(--surface)); color: var(--offline-text); border-color: color-mix(in srgb, var(--offline) 35%, var(--border)); }
+.sv2-grp .btn[disabled] { opacity: .55; cursor: not-allowed; }
+.sv2-stats { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-bottom: 14px; }
+.sv2-tabs { margin-bottom: 14px; }
+.sv2-tabs .sv-tabs { margin-top: 0; padding: 10px 14px; border-top: 0; }
+@media (max-width: 1000px) {
+  .sv2-acts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sv2-col:nth-child(3) { border-left: 0; }
+  .sv2-col:nth-child(n+3) { border-top: 1px solid var(--border); }
+}
+@media (max-width: 600px) {
+  .sv2-acts { grid-template-columns: minmax(0, 1fr); }
+  .sv2-col { border-left: 0; }
+  .sv2-col:nth-child(n+2) { border-top: 1px solid var(--border); }
+  .sv2-hero-acts { width: 100%; } .sv2-hero-acts > .btn, .sv2-hero-acts .sv-more { flex: 1 1 120px; } .sv2-hero-acts .sv-more summary { justify-content: center; }
+  .sv2-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
