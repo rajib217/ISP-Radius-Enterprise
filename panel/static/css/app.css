@@ -3546,3 +3546,12 @@ img, video, iframe { max-width: 100%; }
 .dash-v .stat.red, .dash-v .stat.rose { border-left-color: var(--offline); }
 .dash-v .stat.amber { border-left-color: var(--expiring); }
 .dash-v .list.bars .meter i { background: var(--accent); }
+
+
+/* ---- Subscribers list (design "S1", 2026-12-23): the dashboard's violet look (.dash-v) on the list page. ---- */
+.subs-v .subs-tools [data-open="add-drawer"] { box-shadow: 0 1px 2px rgb(109 40 217 / .25), 0 6px 14px -6px rgb(109 40 217 / .45); }
+:root[data-theme="dark"] .subs-v .subs-tools .btn.primary[data-open="add-drawer"] { color: #150A33; }
+.subs-v .subs-panel { overflow: hidden; }
+.subs-v .quickbar .seg-tabs { background: var(--surface-2); border-radius: 12px; padding: 4px; }
+.subs-v .quickbar .seg-tabs a { border-radius: 9px; }
+.subs-v .quickbar .seg-tabs a[aria-current="page"] { color: var(--accent); }

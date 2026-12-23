@@ -15,6 +15,7 @@
   <th class="{{ cls }}"{% if c %} data-c="{{ c }}"{% endif %}><a class="{{ 'sorted' if sort == key }}" href="{{ url_for('subscribers', **dict(keep, sort=key, dir=nd)) }}">{{ label }}{% if sort == key %} {{ '↑' if direction == 'asc' else '↓' }}{% endif %}</a></th>
 {% endmacro %}
 {% block content %}
+<div class="dash-v subs-v">
 <div class="page-head">
   <div><h1>Subscribers</h1><p class="sub"><a href="{{ url_for('dashboard') }}">Home</a> &middot; {{ label }} Subscribers</p></div>
 </div>
@@ -405,5 +406,6 @@
 </dialog>
 {% endif %}
 {% include "_export_dialog.html" %}
+</div>
 {% endblock %}
 

@@ -334,6 +334,10 @@ Replaces the earlier plan and its decision and BLOCKED tables (they were owner-d
 * **Note:** with "Needs attention" gone, the dashboard no longer warns about open tickets, low stock, devices or OLTs down, nearly full IP pools, failed messages, or secrets that are unreadable or not encrypted. Each page still shows its own; the secrets warning stays on the Settings pages (`N14.secrets_warning` updated).
 * **Tests:** `tests/test_pages.py` updated (no attention box, no removed charts, collapse toggle count 6/7); all rules hold. Not looked at in a browser.
 
+### Release R34: Subscribers list, design "S1" (UI, uncommitted)
+
+* The list page takes the dashboard's violet look (same accent, rounded card, violet tabs). The layout, buttons, columns, action icons and bulk actions are unchanged. Test added in `tests/test_pages.py`. Not looked at in a browser.
+
 ## 6. Findings register: current status
 
 Statuses use the audit's words. A finding not listed in a release stays as it was in the audit: OPEN or UNVERIFIED. *Corrected 2026-12-23:* E13 and the phase rows S4, S5 and S6 above had not been brought up to date after their releases; they now say what the releases say. Original severities are in

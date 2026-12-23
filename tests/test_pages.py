@@ -6295,6 +6295,8 @@ def check_rules(flask_app, ids):
     check('data-confirm="Resolve the ticked tickets? The customers are told they are solved and asked to rate it."' in _tick
           and 'data-confirm="Close the ticked tickets?"' in _tick and "data-bulk-apply" in _subs,
           "bulk ticket Resolve/Close ask first (only Resolve tells the customer), and the subscriber bulk Apply names its action")
+    check('class="dash-v subs-v"' in _subs and "data-bulk-apply" in _subs and 'id="subsTable"' in _subs,
+          "subscriber list: the violet layout, with the bulk actions and the table as before")
     _dash_src = open(os.path.join(ROOT, "panel", "templates", "dashboard.html"), encoding="utf-8").read()
     check(_dash.count("data-panel-toggle") == 6 and _dash_src.count("data-panel-toggle") == 7
           and 'aria-current="page"' in _sett and 'class="set-nav-d"' in _sett,
