@@ -72,7 +72,6 @@
   {% if transfer_to %}<button class="btn sm primary" data-open="transfer-dlg">{{ icon('swap') }}Transfer</button>{% endif %}
   {% if can_fn('sub.service') %}<button class="btn sm primary" data-open="svc-dlg">{{ icon('sliders') }}Service Settings</button>{% endif %}
   {% if can_fn('sub.password') %}<button class="btn sm primary" data-open="pw-dlg">{{ icon('user') }}Password</button>{% endif %}
-  {% if can_fn('sub.toggle_pw') %}<button class="btn sm primary" type="button" data-reveal="pw" data-reveal-label>{{ icon('eye') }}Toggle Password</button>{% endif %}
   {% if can_fn('sub.photo') %}<button class="btn sm primary" data-open="photo-dlg">{{ icon('upload') }}Photo</button>{% endif %}
   {% if can_fn('sub.reset_mac') %}<form method="post" action="{{ url_for('subscriber_reset_mac', sid=sub.id) }}" data-confirm="Clear the MAC binding of {{ sub.username }}?">{{ csrf_input() }}<button class="btn sm primary" type="submit">{{ icon('refresh') }}Reset MAC Address</button></form>{% endif %}
   {% if can_fn('sub.login_link') and app_cfg.portal_on == '1' %}<button class="btn sm primary" data-open="link-dlg">{{ icon('link') }}Login Link</button>{% endif %}
