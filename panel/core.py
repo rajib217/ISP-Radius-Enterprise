@@ -640,10 +640,23 @@ def downline_of(uid, username):
     return names
 
 
-def seller_pays(amount, note, method="transfer"):
-    """A reseller / sub-reseller / retailer gives `amount` of their own balance to someone below them (a negative amount
-    takes it back). Writes their ledger line. Returns (True, 0) or (False, their balance) when it is too low."""
-    uid = g.me["id"]
+def balance_payer(sub):
+    """Whose money a customer's balance top-up (or withdrawal) is, as {id, username} or None. A seller doing it pays from
+    their own balance. Anyone else (the Administrator, staff taking money back): the reseller / sub-reseller / retailer
+    the customer belongs to, and nobody for the company's own customers. (Owner's rule, 2026-12-24.)"""
+    if g.me["role"] in SELLER_ROLES:
+        return {"id": g.me["id"], "username": g.me["username"]}
+    with get_db().cursor() as cur:
+        cur.execute("SELECT id, username, role FROM panel_admins WHERE username = %s", (sub.get("created_by") or "",))
+        owner = cur.fetchone()
+    return owner if owner and owner["role"] in SELLER_ROLES else None
+
+
+def seller_pays(amount, note, method="transfer", uid=None):
+    """A reseller / sub-reseller / retailer (the signed-in one, or `uid`) gives `amount` of their own balance to someone
+    below them (a negative amount takes it back). Writes their ledger line. Returns (True, 0) or (False, their balance)
+    when it is too low."""
+    uid = uid or g.me["id"]
     with get_db().cursor() as cur:
         if amount > 0:
             cur.execute("UPDATE panel_admins SET balance = balance - %s WHERE id = %s AND balance >= %s", (amount, uid, amount))

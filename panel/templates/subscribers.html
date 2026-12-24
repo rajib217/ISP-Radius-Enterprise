@@ -399,7 +399,7 @@
         <div class="seg-choice" role="radiogroup">{% for v, l in (('cash', 'Cash'), ('bkash', 'bKash'), ('nagad', 'Nagad'), ('rocket', 'Rocket'), ('bank', 'Bank')) %}<label><input type="radio" name="method" value="{{ v }}" {{ 'checked' if v == 'cash' }}><span>{{ l }}</span></label>{% endfor %}</div></div>
       <div class="field" data-trx-box hidden><label class="lbl" for="pay-trx">bKash TrxID <b class="req">*</b></label><input id="pay-trx" name="trx_id" class="mono" maxlength="32" autocomplete="off" spellcheck="false" placeholder="e.g. 9JK4XYZ12A" disabled><div class="help">From the bKash message. One TrxID can be booked only once.</div></div>
       <div class="field"><label class="lbl" for="pay-note">Note</label><input id="pay-note" name="note" maxlength="200" placeholder="Receipt number, who paid…"></div>
-      <p class="help" style="margin:0">The amount goes straight into the customer's balance. Activation or Auto renew then takes the package price from it.{% if me.role in ('reseller', 'subreseller', 'retailer') %} It is taken from your own balance ({{ currency }} {{ '%.2f' % me.balance|float }}).{% endif %}</p>
+      <p class="help" style="margin:0">The amount goes straight into the customer's balance. Activation or Auto renew then takes the package price from it.{% if me.role in ('reseller', 'subreseller', 'retailer') %} It is taken from your own balance ({{ currency }} {{ '%.2f' % me.balance|float }}).{% else %} For a reseller's customer it is taken from that reseller's balance.{% endif %}</p>
     </div>
     <div class="modal-foot"><span class="grow"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Add to balance</button></div>
   </form>

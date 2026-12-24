@@ -1503,6 +1503,9 @@ CREATE OR REPLACE SQL SECURITY INVOKER VIEW payment_credits_live AS SELECT * FRO
 -- without a change). Exact links for the new voids: the top-up row names its ledger line, an SMS balance booking names its lines.
 ALTER TABLE topups ADD COLUMN IF NOT EXISTS ledger_id INT UNSIGNED NULL;
 ALTER TABLE sub_ledger ADD COLUMN IF NOT EXISTS sms_id INT UNSIGNED NULL;
+-- the seller whose balance paid this balance line (panel_admins.id; 0 = nobody), so Reverse gives it back to the right one.
+-- NULL = a line written before this column.
+ALTER TABLE sub_ledger ADD COLUMN IF NOT EXISTS seller_id INT UNSIGNED NULL;
 ALTER TABLE user_ledger ADD COLUMN IF NOT EXISTS sms_id INT UNSIGNED NULL;
 
 -- ============================================================================================================================

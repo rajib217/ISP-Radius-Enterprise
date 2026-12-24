@@ -6159,6 +6159,42 @@ def check_rules(flask_app, ids):
           "Ledger > Reverse: only the administrator undoes a balance top-up; the reseller who gave it gets it back; it "
           "is undone once; a top-up already spent is not reversed "
           + repr((_rv_line["kind"], _rv_by_res, _rv_by_staff, _rv_ok, _rv_sub, _rv_r0, _rv_r1, _rv_r2, _rv_twice, _rv_sp_bal)))
+    # Owner's rule (2026-12-24): the administrator's Add Balance on a seller's customer is taken from the seller the
+    # customer belongs to; taking it back returns it; too little there: nothing changes; company customers: nobody pays
+    def _bp_state():
+        return (float(one("SELECT balance FROM panel_admins WHERE id = %s", (ids["reseller"],))["balance"]),
+                float(one("SELECT balance FROM subscribers WHERE id = %s", (_rsub["id"],))["balance"]))
+    _bp_url = "/subscribers/%d/balance" % _rsub["id"]
+    _bp_old = one("SELECT created_by FROM subscribers WHERE id = %s", (_rsub["id"],))["created_by"]
+    run("UPDATE subscribers SET created_by = (SELECT username FROM panel_admins WHERE id = %s), balance = 0 WHERE id = %s", (ids["reseller"], _rsub["id"]))
+    run("UPDATE panel_admins SET balance = 500 WHERE id = %s", (ids["reseller"],))
+    adm.post(_bp_url, data={"_csrf": "ci", "amount": "200"})
+    _bp_add = _bp_state()
+    _bp_line = one("SELECT id, seller_id FROM sub_ledger WHERE subscriber_id = %s ORDER BY id DESC LIMIT 1", (_rsub["id"],))
+    _bp_ul = one("SELECT amount, balance_after, created_by FROM user_ledger WHERE user_id = %s ORDER BY id DESC LIMIT 1", (ids["reseller"],))
+    adm.post(_bp_url, data={"_csrf": "ci", "amount": "-50"})
+    _bp_back = _bp_state()
+    adm.post(_bp_url, data={"_csrf": "ci", "amount": "351"})             # the reseller has 350
+    _bp_short = _bp_state()
+    adm.post("/subscribers/mass-payment", data={"_csrf": "ci", "ids": [str(_rsub["id"])], "method": "Nagad", "amount": "100"})
+    _bp_mass = _bp_state()
+    adm.post("/subscribers/mass-payment", data={"_csrf": "ci", "ids": [str(_rsub["id"])], "method": "Nagad", "amount": "251"})
+    _bp_mass_short = _bp_state()
+    adm.post("/subscribers/%d/ledger/%d/reverse" % (_rsub["id"], _bp_line["id"]), data={"_csrf": "ci"})
+    _bp_rev = _bp_state()
+    run("UPDATE subscribers SET created_by = 'admin' WHERE id = %s", (_rsub["id"],))
+    adm.post(_bp_url, data={"_csrf": "ci", "amount": "40"})
+    _bp_own = _bp_state()
+    check(_bp_add == (300, 200) and _bp_line["seller_id"] == ids["reseller"]
+          and (float(_bp_ul["amount"]), float(_bp_ul["balance_after"]), _bp_ul["created_by"]) == (-200, 300, "admin")
+          and _bp_back == (350, 150) and _bp_short == _bp_back
+          and _bp_mass == (250, 250) and _bp_mass_short == _bp_mass
+          and _bp_rev == (450, 50) and _bp_own == (450, 90),
+          "Admin's Add Balance / Mass Payment on a reseller's customer: taken from the reseller, returned on withdrawal and "
+          "Reverse, refused when the reseller has too little; a company customer costs nobody "
+          + repr((_bp_add, _bp_line, _bp_back, _bp_short, _bp_mass, _bp_mass_short, _bp_rev, _bp_own)))
+    run("UPDATE subscribers SET created_by = %s, balance = 0 WHERE id = %s", (_bp_old, _rsub["id"]))
+    run("UPDATE panel_admins SET balance = 5000 WHERE id = %s", (ids["reseller"],))
     # one rule for "expired" everywhere: the Home counters, the reports and the list agree, also on the day it ends
     if _dt.datetime.now().hour >= 1:
         run("UPDATE subscribers SET status = 'active', expiry_date = CURDATE(), expiry_time = %s, grace_until = NULL WHERE id = %s",

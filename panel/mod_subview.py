@@ -315,11 +315,18 @@ def subscriber_balance(sid):
     if new < 0:                       # nobody takes more than the customer has (office staff included)
         flash("The customer's balance cannot go below zero (it is %.2f)." % float(sub["balance"] or 0), "error")
         return back(sid)
-    if g.me["role"] in core.SELLER_ROLES:
-        # a seller's money comes out of their own balance (taking it back returns it to them)
-        ok, have = core.seller_pays(amount, "Balance %s %s" % ("to" if amount > 0 else "back from", sub["username"]))
+    # the money comes out of a seller's balance (taking it back returns it to them): see core.balance_payer
+    payer = core.balance_payer(sub)
+    mine = bool(payer) and payer["id"] == g.me["id"]
+    if payer:
+        ok, have = core.seller_pays(amount, "Balance %s %s" % ("to" if amount > 0 else "back from", sub["username"]), uid=payer["id"])
         if not ok:
-            flash("Your balance (%.2f) is lower than %.2f. Add balance to yourself first. Nothing was changed." % (have, amount), "error")
+            get_db().rollback()
+            if mine:
+                flash("Your balance (%.2f) is lower than %.2f. Add balance to yourself first. Nothing was changed." % (have, amount), "error")
+            else:
+                flash("%s's balance (%.2f) is lower than %.2f. Add balance to %s first. Nothing was changed."
+                      % (payer["username"], have, amount, payer["username"]), "error")
             return back(sid)
     # added in the database (not the balance read above written back): a renewal taking from it at the same moment is
     # never lost, and it never goes below zero
@@ -335,8 +342,8 @@ def subscriber_balance(sid):
     method = dict(PAY_METHODS).get(request.form.get("method", ""))
     if method:
         note = "Payment (%s)%s%s" % (method, (" · TrxID %s" % trx) if trx else "", (" · " + note) if note else "")
-    lid = insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind) VALUES (%s, %s, %s, %s, %s, %s)",
-                 (sid, amount, new, note[:255], g.me["username"], "topup" if amount > 0 else ""))
+    lid = insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, seller_id) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                 (sid, amount, new, note[:255], g.me["username"], "topup" if amount > 0 else "", payer["id"] if payer else 0))
     try:
         core.bkash_bind(trx, "subledger", lid, amount)
     except core.TrxRefused as e:
@@ -350,14 +357,15 @@ def subscriber_balance(sid):
             appnotify.balance(cur, sid, amount, new, core.cfg().get("currency"), "%s:%s" % (sid, q(
                 "SELECT MAX(id) AS m FROM sub_ledger WHERE subscriber_id = %s", (sid,), one=True)["m"]), g.me["username"])
     commit()
-    flash("%s: balance is now %.2f." % (sub["username"], new) if nxt else "Balance is now %.2f." % new, "success")
+    moved = "" if not payer or mine else (" %.2f %s %s's balance." % (abs(amount), "came from" if amount > 0 else "went back to", payer["username"]))
+    flash(("%s: balance is now %.2f." % (sub["username"], new) if nxt else "Balance is now %.2f." % new) + moved, "success")
     return back(sid, "ledgers")
 
 
 @route("/subscribers/<int:sid>/ledger/<int:lid>/reverse", module="subscribers", methods=["POST"])
 def subscriber_ledger_reverse(sid, lid):
     """Ledger > Reverse (administrator only): undo a balance top-up made by mistake. The amount comes off the customer's
-    balance, and when a reseller / sub-reseller / retailer gave it from their own balance it goes back to them. A
+    balance, and when it was taken from a reseller / sub-reseller / retailer's balance it goes back to them. A
     top-up is undone once, and never when the money is already spent (revert that invoice first)."""
     if g.me["role"] != "admin":
         abort(403)
@@ -388,8 +396,12 @@ def subscriber_ledger_reverse(sid, lid):
                     "VALUES (%s, %s, %s, %s, %s, 'reversal')",
                     (sid, -amount, left, ("Reversed top-up of %s (by %s)" % (when, row["created_by"] or "?"))[:255],
                      g.me["username"]))
-        # the money a seller gave from their own balance goes back to them, with a line in their own ledger
-        cur.execute("SELECT id, username, role FROM panel_admins WHERE username = %s", (row["created_by"],))
+        # the money taken from a seller's balance goes back to them, with a line in their own ledger. The line says who
+        # paid (0: nobody); lines written before it did (NULL) were paid only when a seller made them
+        if row.get("seller_id") is None:
+            cur.execute("SELECT id, username, role FROM panel_admins WHERE username = %s", (row["created_by"],))
+        else:
+            cur.execute("SELECT id, username, role FROM panel_admins WHERE id = %s", (row["seller_id"],))
         giver = cur.fetchone()
         refunded = ""
         if giver and giver["role"] in core.SELLER_ROLES:

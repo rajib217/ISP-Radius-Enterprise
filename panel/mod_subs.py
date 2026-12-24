@@ -696,8 +696,8 @@ MASS_PAY_METHODS = ("cash", "Nagad", "bank", "other")        # bKash is not here
 @route("/subscribers/mass-payment", module="subscribers", methods=["POST"])
 @core.seller_enters_payments
 def subscribers_mass_payment():
-    """Mass Payment: add the same amount to the balance of every ticked customer (Ledger: Balance Topup). A seller pays
-    it from their own balance, as with Add Balance on one customer. Activation can then take it from the balance."""
+    """Mass Payment: add the same amount to the balance of every ticked customer (Ledger: Balance Topup). It is taken from
+    a seller's balance, as with Add Balance on one customer (core.balance_payer). Activation can then take it from the balance."""
     f = request.form
     back = core.safe_next(f.get("next")) or url_for("subscribers")
     subs = _mass_subs(back)
@@ -713,28 +713,32 @@ def subscribers_mass_payment():
         flash("Choose a method and enter an amount above zero.", "error")
         return redirect(back)
     seller = g.me["role"] in core.SELLER_ROLES
-    done, stopped, already = [], "", []
+    done, stopped, already, short = [], "", [], {}
     core.op_check()
     for sub in subs:
         try:                           # one key row per customer (audit E13)
             core.set_op("mass_payment", sub["id"], sub["id"])
-            core.lock_customer(sub["id"])
+            fresh = core.lock_customer(sub["id"])
         except core.OpReplay:
             already.append(sub["username"])
             continue
-        if seller:
-            ok, have = core.seller_pays(amount, "Mass payment to %s" % sub["username"])
+        payer = core.balance_payer(fresh or sub)
+        if payer:
+            ok, have = core.seller_pays(amount, "Mass payment to %s" % sub["username"], uid=payer["id"])
             if not ok:
                 get_db().rollback()
+                if not seller:      # another customer's reseller may still have the money
+                    short.setdefault(payer["username"], []).append(sub["username"])
+                    continue
                 stopped = "your balance (%.2f) is lower than %.2f" % (have, amount)
                 break
         with get_db().cursor() as cur:
             cur.execute("UPDATE subscribers SET balance = balance + %s WHERE id = %s", (amount, sub["id"]))
             cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sub["id"],))
             after = float(cur.fetchone()["balance"])
-            cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind) "
-                        "VALUES (%s, %s, %s, %s, %s, 'topup')",
-                        (sub["id"], amount, after, ("Mass payment (%s)" % method)[:255], g.me["username"]))
+            cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, seller_id) "
+                        "VALUES (%s, %s, %s, %s, %s, 'topup', %s)",
+                        (sub["id"], amount, after, ("Mass payment (%s)" % method)[:255], g.me["username"], payer["id"] if payer else 0))
         audit("balance_changed", sub["username"], "%+.2f -> %.2f (mass payment, %s)" % (amount, after, method))
         import appnotify
         with get_db().cursor() as cur:
@@ -749,6 +753,9 @@ def subscribers_mass_payment():
         flash("Skipped %d (already saved by this form): %s." % (len(already), _names(already)), "warn")
     if stopped:
         flash("Stopped after %d: %s. Add balance to yourself first." % (len(done), stopped), "error")
+    for owner, names in short.items():
+        flash("Not added for %d: %s's balance is too low (%s). Add balance to %s first."
+              % (len(names), owner, _names(names), owner), "error")
     return redirect(back)
 
 
