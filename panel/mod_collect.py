@@ -12,7 +12,7 @@ A collector belongs to whoever added them (panel_admins.parent_id): a reseller's
 downline's customers (core.seller_boss / my_downline); an office collector (no reseller above) sees every customer.
 Posting reuses the Activation rules (mod_subs.activate_one): an expired package is renewed when the money covers it
 (a reseller's own cost comes out of the reseller's balance as usual), unpaid charges are paid, the rest goes into the
-customer's balance (Ledger). A posted collection is never changed; only an administrator can void one (audited).
+customer's balance (Ledger; for a seller's customer the seller pays that in, mod_subs.deposit_extra). A posted collection is never changed; only an administrator can void one (audited).
 Card numbers are never stored: the POS is the bank's standalone machine, the panel keeps its approval code and the
 card's last 4 digits only. No bank or wallet API is called."""
 import re
@@ -431,7 +431,7 @@ def _form(sub, d, f=None):
     recent = q("SELECT receipt_no, amount, method, status, created_at, id FROM collections WHERE subscriber_id = %s "
                "AND collector_id = %s ORDER BY id DESC LIMIT 5", (sub["id"], g.me["id"]))
     late = (date.today() - sub["expiry_date"]).days if d["package"] and sub.get("expiry_date") else 0
-    return render_template("collect_form.html", sub=sub, due=d, methods=[m for m in METHODS if core.can_fn(METHOD_KEY[m[0]])],
+    return render_template("collect_form.html", payer=(core.balance_payer(sub) or {}).get("username", ""), sub=sub, due=d, methods=[m for m in METHODS if core.can_fn(METHOD_KEY[m[0]])],
                            f=f, token=secrets.token_urlsafe(24), code=core.sub_code(sub["id"]), cap=caps()[0], charges=charges,
                            recent=recent, late=late, labels=dict(METHODS), repeat_min=REPEAT_MIN, **_visit_ctx(),
                            visit=_last_visits([sub["id"]]).get(sub["id"]), all_outcomes=dict(__import__("mod_field").OUTCOMES),
@@ -507,12 +507,15 @@ def post(sub, d, amount, method, pos_ref, trx, token):
         done.append("paid %s" % c["name"])
     # 3. the rest waits in the customer's balance (Ledger)
     if left > 0:
+        paid_in, why = mod_subs.deposit_extra(sub, left, "receipt %s" % receipt)      # a seller's customer: the seller holds this cash
+        if why:
+            return {"ok": False, "error": "Not saved: %s." % why}
         with get_db().cursor() as cur:
             cur.execute("UPDATE subscribers SET balance = balance + %s WHERE id = %s", (left, sub["id"]))
             cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sub["id"],))
             after = float(cur.fetchone()["balance"])
-            cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, collection_id) VALUES (%s, %s, %s, %s, %s, %s)",
-                        (sub["id"], left, after, note[:255], me["username"], cid))
+            cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, collection_id, seller_part, seller_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                        (sub["id"], left, after, note[:255], me["username"], cid, left if paid_in else None, paid_in or None))
         done.append("%.2f added to the balance" % left)
     result = "; ".join(done)
     x("UPDATE collections SET result = %s WHERE id = %s", (result[:255], cid))

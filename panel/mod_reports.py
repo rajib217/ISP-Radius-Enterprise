@@ -152,7 +152,8 @@ def _profit_rows(span, ids=None):
 
 
 def _credit_rows(span, ids=None, daily=False):
-    """The margin each seller got from the sellers below them (payment_credits, mod_subs.credit_upline) in the period,
+    """The margin each seller got from the sellers below them (payment_credits, mod_subs.credit_upline) and
+    what moved with transferred customers (kind 'transfer', mod_extras.transfer) in the period,
     per seller (or per day when daily)."""
     if ids is not None:
         where, extra = " AND c.user_id IN (" + ",".join(["%s"] * len(ids)) + ")", list(ids)
@@ -161,7 +162,7 @@ def _credit_rows(span, ids=None, daily=False):
         where, extra = (" AND a.username IN (" + ",".join(["%s"] * len(names)) + ")", list(names)) if names is not None else ("", [])
     head = "DATE(p.paid_at) AS d" if daily else "a.id, a.username, a.full_name, a.role, a.parent_id"
     return q("SELECT " + head + ", SUM(c.amount) AS below FROM payment_credits_live c JOIN payments_live p ON p.id = c.payment_id "
-             "JOIN panel_admins a ON a.id = c.user_id WHERE c.user_id <> COALESCE(p.payer_id, 0) "
+             "JOIN panel_admins a ON a.id = c.user_id WHERE (c.kind = 'transfer' OR c.user_id <> COALESCE(p.payer_id, 0)) "
              "AND p.paid_at >= %s AND p.paid_at < %s + INTERVAL 1 DAY" + where +
              " GROUP BY " + ("DATE(p.paid_at)" if daily else "a.id, a.username, a.full_name, a.role, a.parent_id"), list(span) + extra)
 

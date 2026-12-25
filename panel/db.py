@@ -54,6 +54,9 @@ DEFAULT_SETTINGS = {
     "backup_last_ok": "", "backup_last_time": "",
     "gdrive_on": "0", "gdrive_client_id": "", "gdrive_client_secret": "", "gdrive_refresh_token": "",
     "gdrive_folder_id": "", "gdrive_keep": "14", "gdrive_device": "",
+    # Settings > Theme Settings (allowed values: themelib.py)
+    "theme_accent": "#6D28D9", "theme_side": "light", "theme_side_hex": "#1E1B4B", "theme_back": "tint",
+    "theme_font": "plex", "theme_corners": "normal", "theme_mode": "device",
     "modules_off": "notices",           # comma list of modules switched off for everyone
     # NOC service (noc.py): router health every 30 s, Telegram on router down / high CPU, auto-disconnect of expired
     "noc_snmp_community": "", "noc_cpu_alert": "85", "al_noc": "1", "auto_kick_expired": "1",
@@ -281,9 +284,16 @@ OWN_PAYMENT = ("(p.subscriber_id IS NULL OR p.subscriber_id NOT IN (SELECT id FR
 # corrections; the same rule as Accounting > Cashflow "User Payment"
 TOPUP_FROM = ("FROM user_ledger ul JOIN panel_admins a ON a.id = ul.user_id LEFT JOIN (SELECT ref_id, SUM(amount) AS adj "
               "FROM user_ledger WHERE method = 'correction' AND ref_id IS NOT NULL GROUP BY ref_id) cr ON cr.ref_id = ul.id "
-              "WHERE ul.amount > 0 AND ul.method NOT IN ('activation', 'correction', 'transfer') AND a.role IN ('reseller', 'subreseller', "
+              "WHERE ul.amount > 0 AND ul.method NOT IN ('activation', 'correction', 'transfer', 'profit') AND a.role IN ('reseller', 'subreseller', "
               "'retailer') AND (ul.method = 'bkash' OR ul.created_by NOT IN (" + SELLERS_SQL + "))")
 TOPUP_AMOUNT = "(ul.amount + COALESCE(cr.adj, 0))"
+# money a seller's customers sent straight to the company's own bKash (SMS, or online in the portal): it is never credited to the
+# seller, so no line of user_ledger shows it, and OWN_PAYMENT leaves the renewal out. held_at is cleared when the money is not
+# the company's any more (an SMS put back under 'Needs a match', an online payment repaid outside the panel).
+SMS_INCOME = "sms_payments sp WHERE sp.held_at IS NOT NULL AND sp.seller_id IS NOT NULL"
+PORTAL_INCOME = "portal_payments sp WHERE sp.held_at IS NOT NULL AND sp.seller_id IS NOT NULL"
+DIRECT_INCOME_FROM = ("FROM (SELECT sp.amount, sp.held_at FROM " + SMS_INCOME + " UNION ALL SELECT sp.amount, sp.held_at FROM "
+                      + PORTAL_INCOME + ") sp WHERE 1 = 1")
 
 
 def tiers_off(s):

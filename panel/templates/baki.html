@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, pager %}
+{% block title %}Customer Baki{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Customer Baki</h1><p class="sub">{{ '{:,}'.format(tot.c) }} renewal{{ '' if tot.c == 1 else 's' }} · {{ currency }} {{ tot.owed|money }} still owed</p></div>
+</div>
+<p class="muted">When a customer is renewed by hand and their balance is too low, the rest is taken from {{ 'the reseller\'s' if me.role == 'admin' else 'your' }} balance. The customer owes that money {{ 'to the reseller' if me.role == 'admin' else 'to you' }} until it is marked as received. Marking it does not move any balance.</p>
+<div class="chips">{% for k, label in [('', 'Owed'), ('paid', 'Received'), ('all', 'All')] %}
+  <a class="chip {{ 'on' if f.state == k }}" href="{{ url_for('baki', **dict(keep, state=k or None)) }}">{{ label }}</a>{% endfor %}</div>
+<section class="panel">
+  <form class="filters panel-body" method="get" style="padding-bottom:0">
+    {% if f.state %}<input type="hidden" name="state" value="{{ f.state }}">{% endif %}
+    <div class="search">{{ icon('search') }}<input type="search" name="q" value="{{ f.q }}" placeholder="Username, name or phone" aria-label="Search"></div>
+    {% if sellers %}<select name="seller" aria-label="Reseller"><option value="">All resellers</option>{% for s in sellers %}<option {{ 'selected' if f.seller == s.username }}>{{ s.username }}</option>{% endfor %}</select>{% endif %}
+    <button class="btn" type="submit">Filter</button>
+  </form>
+  {% if rows %}
+  <div class="tbl-wrap"><table class="tbl">
+    <thead><tr><th>Customer</th>{% if me.role == 'admin' %}<th>Owed to</th>{% endif %}<th>Renewed</th><th class="num">Amount</th><th class="num">Received</th><th class="num">Owed</th><th></th></tr></thead>
+    <tbody>{% for r in rows %}{% set left = r.amount|float - r.received|float %}<tr>
+      <td class="who-cell">{% if r.live_id %}<a href="{{ url_for('subscriber_view', sid=r.live_id) }}"><b>{{ r.full_name or r.username }}</b></a>{% else %}<b>{{ r.username }}</b>{% endif %}<small>{{ r.username }}{% if r.phone %} · <a href="tel:{{ r.phone }}">{{ r.phone }}</a>{% endif %}</small></td>
+      {% if me.role == 'admin' %}<td>{{ r.seller or '—' }}</td>{% endif %}
+      <td class="nowrap">{{ r.created_at|dt }}<small class="muted" style="display:block">by {{ r.created_by }}</small></td>
+      <td class="num">{{ r.amount|money }}</td><td class="num">{{ r.received|money }}</td><td class="num"><b>{{ left|money }}</b></td>
+      <td class="act nowrap">{% if r.closed_at %}<span class="badge ok">Received</span>{% else %}
+        <form method="post" action="{{ url_for('baki_received', did=r.id) }}" class="inline" style="display:inline-flex;gap:6px">{{ csrf_input() }}<input type="hidden" name="next" value="{{ request.full_path }}">
+          <input name="amount" type="number" inputmode="decimal" min="0.01" max="{{ '%.2f' % left }}" step="0.01" value="{{ '%.2f' % left }}" required aria-label="Amount received from {{ r.username }}" style="width:110px">
+          <button class="btn sm primary" type="submit">Received</button></form>{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {{ pager(pg, keep, 'baki') }}
+  {% else %}<div class="empty"><h3>Nothing here</h3><p>No renewal{{ ' matches these filters' if keep else ' is owed by a customer' }}.</p></div>{% endif %}
+</section>
+{% endblock %}

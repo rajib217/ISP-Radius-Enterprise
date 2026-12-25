@@ -1,0 +1,31 @@
+{% extends "settings_base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Theme settings{% endblock %}
+{% block ssub %}Colours, font and shape of the panel, the sign-in page and the customer portal, for everyone.{% endblock %}
+{% macro choice(key, label, options, help='') %}<fieldset class="field wide th-set"><legend class="lbl">{{ label }}</legend>
+  <div class="th-opts">{% for k, text in options %}<label class="th-opt"><input type="radio" name="{{ key }}" value="{{ k }}" {{ 'checked' if t[key] == k }}><span>{{ text }}</span></label>{% endfor %}</div>
+  {% if help %}<div class="help">{{ help }}</div>{% endif %}</fieldset>{% endmacro %}
+{% macro colour(key, label) %}<div class="field th-colour"><label class="lbl" for="th-{{ key }}">{{ label }}</label>
+  <div class="th-pick"><input type="color" value="{{ t[key]|lower }}" data-th-wheel="{{ key }}" aria-label="{{ label }}: pick"><input class="mono" id="th-{{ key }}" name="{{ key }}" value="{{ t[key] }}" maxlength="7" pattern="#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})" title="A hex colour such as #6D28D9" spellcheck="false" autocomplete="off" required></div></div>{% endmacro %}
+{% block sbody %}
+<form method="post" class="panel set-card" id="theme-form" data-preview="{{ url_for('settings_theme_preview') }}">
+  {{ csrf_input() }}
+  <div class="panel-head"><h2>{{ icon('star') }}Theme Settings</h2></div>
+  <div class="set-form">
+    {{ colour('theme_accent', 'Main colour (hex)') }}
+    <div class="field"><span class="lbl">Ready colours</span><div class="th-ready">{% for n, h in ready.items() %}<button type="button" data-th-ready="{{ h }}" style="--sw:{{ h }}" title="{{ n|capitalize }} {{ h }}" aria-label="{{ n|capitalize }} {{ h }}"></button>{% endfor %}</div></div>
+    <p class="help wide" style="margin:-6px 0 0">In light mode the buttons use exactly this colour. Text and links, and dark mode, use a darker or lighter shade of it when that is needed to read them.</p>
+    <hr class="wide">
+    {{ choice('theme_side', 'Side menu', sides.items(), 'In dark mode the menu is always dark.') }}
+    <div class="wide" data-th-side-own>{{ colour('theme_side_hex', 'Side menu colour (hex)') }}</div>
+    {{ choice('theme_back', 'Page background', backs.items()) }}
+    <hr class="wide">
+    {{ choice('theme_font', 'Font', font_names, 'Bangla text keeps its Bangla font.') }}
+    {{ choice('theme_corners', 'Corners', corner_names) }}
+    {{ choice('theme_mode', 'Light or dark at first', modes.items(), 'Until someone uses the sun button; after that their own choice stays in that browser.') }}
+    <p class="help wide" role="status" data-th-say>Changes show on this page at once. Everyone else sees them after Save.</p>
+  </div>
+  <div class="set-foot split"><button class="btn" type="submit" name="reset" value="1" formnovalidate>Back to default</button><button class="btn primary" type="submit">{{ icon('check') }}Save</button></div>
+</form>
+<script src="{{ asset('js/theme.js') }}"></script>
+{% endblock %}

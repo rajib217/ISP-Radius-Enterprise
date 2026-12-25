@@ -150,16 +150,16 @@ def do_renew(sub, days, amount, method="cash", note="", notify=True, exact=False
     if expiry_time is not _KEEP:
         x("UPDATE subscribers SET expiry_time = %s WHERE id = %s", (expiry_time, sub["id"]))
     # what a reseller / sub-reseller / retailer paid for this package (set by charge_me just before), kept for the profit report
-    charged = g.pop("charged", None) or (None, None, ())
+    charged = g.pop("charged", None) or (None, None, (), 1)
     # prev_*: what this renewal changed, so Revert Last Invoice can put it back; from_balance: what it took from (or,
     # negative, added to) the customer's balance
     pay_id = insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, period_to, "
-                    "received_by, payer_id, cost, prev_expiry, prev_expiry_time, prev_status, from_balance, prev_plan_id) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    "received_by, payer_id, cost, prev_expiry, prev_expiry_time, prev_status, from_balance, prev_plan_id, cost_paid) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (sub["id"], sub["username"], amount, (new_expiry - base).days, method[:32], note[:255], new_expiry,
                      g.me["username"], charged[0], charged[1], sub.get("expiry_date"), sub.get("expiry_time"),
                      sub.get("status"), round(float(from_balance or 0), 2),
-                     sub.get("plan_id") if prev_plan_id is _KEEP else prev_plan_id))
+                     sub.get("plan_id") if prev_plan_id is _KEEP else prev_plan_id, charged[3]))
     g.last_payment = pay_id
     if charged[2]:
         with get_db().cursor() as cur:
@@ -205,12 +205,123 @@ def seller_cost(cur, seller_id, plan_id, days=None):
     return cost
 
 
-def charge_seller(cur, seller_id, plan_id, label, by, days=None, credits=None):
+_VOID_NOTES = ("Void of renewal #", "Reverted renewal #")       # voidlib; the second: lines from before voids
+
+
+def money_parts(cur, sid):
+    """What a customer's balance is made of, from their ledger. One rule for every renewal, by hand or automatic (owner's
+    rule, 2026-12-25): the money in the customer's account pays the renewal, the company keeps the package cost and the
+    rest is the seller's profit. Returns
+      part:   how much of the balance pays the seller's package cost: top-ups by the seller or the office (old ones too),
+              extra cash the seller was debited for, bKash paid to the company, a balance older than the ledger. Left out is
+              only money the seller already holds, because counting it would give it to them twice: extra cash from before
+              sellers were debited for it, and a bKash SMS from before this rule (it was credited to the seller);
+      direct: of `part`, what the customer sent straight to the company (bKash SMS, a voided online payment). It never goes
+              into a seller's balance;
+      used:   {ledger line id: how much of `part` the line used}.
+    A renewal uses `direct` first, then the rest of `part`, then the other money. Call it with the customer's row locked."""
+    cur.execute("SELECT id, amount, balance_after, kind, note, sms_id, collection_id, seller_part, direct_part FROM sub_ledger "
+                "WHERE subscriber_id = %s ORDER BY id", (sid,))
+    rows = cur.fetchall()
+    if rows:                                         # a balance that was there before the first line
+        part = float(rows[0]["balance_after"] or 0) - float(rows[0]["amount"] or 0)
+    else:                                            # ...or that has no line at all
+        cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sid,))
+        part = float((cur.fetchone() or {}).get("balance") or 0)
+    part, direct = round(max(part, 0.0), 2), 0.0
+    used, by_amount = {}, {}
+    for r in rows:
+        amount, note = round(float(r["amount"] or 0), 2), r["note"] or ""
+        held = r["sms_id"] or r["collection_id"] or note.startswith(("Extra from activation payment", "Collected by ")) or (
+            note.startswith("bKash ") and "(SMS)" in note)
+        if r["seller_part"] is not None:             # the line says it itself
+            part += float(r["seller_part"])
+            direct += float(r["direct_part"] or 0)
+        elif note.startswith(_VOID_NOTES):           # gives back what the renewal used; or takes back its extra cash
+            back = by_amount.get(amount, (0, 0)) if amount > 0 else (0, 0)
+            part, direct = part + back[0], direct + back[1]
+        elif r["kind"] == "reversal" and not r["sms_id"]:
+            part += amount
+        elif amount < 0:
+            take = round(min(part, -amount), 2)
+            first = round(min(direct, take), 2)
+            used[r["id"]], by_amount[-amount] = take, (take, first)
+            part, direct = part - take, direct - first
+        elif not held:
+            part += amount
+        part = round(min(max(part, 0.0), max(float(r["balance_after"] or 0), 0.0)), 2)
+        direct = round(min(max(direct, 0.0), part), 2)
+    return {"part": part, "direct": direct, "used": used}
+
+
+def seller_money(cur, sid):
+    """(how much of the customer's balance pays the seller's package cost, {ledger line id: how much of it the line used})."""
+    m = money_parts(cur, sid)
+    return m["part"], m["used"]
+
+
+def deposit_extra(sub, amount, label):
+    """Cash received beyond the price goes into the customer's balance. The seller who holds that cash pays it in from their
+    own balance, as with Add Balance (owner's rule, 2026-12-25: before, a seller could write cash that never came and take
+    it off the balance as their own money). Returns (seller id or 0, None), or (0, why) when their balance is too low."""
+    payer = core.balance_payer(sub)
+    if not payer:
+        return 0, None
+    ok, have = core.seller_pays(amount, "Extra cash of %s: %s" % (sub["username"], label), uid=payer["id"])
+    if ok:
+        return payer["id"], None
+    return 0, ("%s balance (%.2f) is lower than the extra %.2f that goes into the customer's balance. Add balance first, or take "
+               "only what is needed" % ("your" if payer["id"] == g.me["id"] else payer["username"] + "'s", have, amount))
+
+
+def add_due(sub, who, short):
+    """Customer Baki: the seller put in `short` for the renewal just booked (g.last_payment); the customer owes it to them."""
+    if short and who and g.get("last_payment"):
+        x("INSERT INTO seller_dues (seller_id, subscriber_id, username, payment_id, amount, created_by) VALUES (%s, %s, %s, %s, %s, %s)",
+          (who["id"], sub["id"], sub["username"], g.last_payment, short, g.me["username"]))
+
+
+def cover_ok(short):
+    """Has the person confirmed that this much leaves the seller's balance? The page asks and sends the amount it showed."""
+    try:
+        return round(float(request.form.get("cover_ok") or 0), 2) + 0.005 >= short
+    except ValueError:
+        return False
+
+
+def charge_seller(cur, seller_id, plan_id, label, by, days=None, credits=None, paid=0.0, short=0.0):
     """Take the seller's package price (seller_cost) from their balance for one activation or renewal and write it in
     their ledger, then give each seller above them their margin (credit_upline). Returns None when done (or when the
     price is 0), or a short reason when their balance is too low. credits: a list that gets (user_id, amount) for each
-    margin given, so the payment can keep them (save_credits) and Revert Last Invoice can take them back."""
+    margin given, so the payment can keep them (save_credits) and Revert Last Invoice can take them back.
+    paid: the part of this renewal that the money in the customer's account pays (seller_money). It pays the cost first
+    and what is left is the seller's profit; only when it is less than the cost does the seller pay the difference.
+    short: what the customer's balance lacks for a renewal paid from it. The seller puts it in (a line of its own in their
+    ledger), so it counts as paid too. (Owner's rule, 2026-12-25.)"""
     cost = seller_cost(cur, seller_id, plan_id, days)
+    if paid > 0 or short > 0:
+        gain = round(paid + short - (cost or 0), 2)
+        net = round(gain - short, 2)
+        cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s AND (%s >= 0 OR balance + %s >= 0)",
+                    (net, seller_id, net, net))
+        low = net and cur.rowcount != 1
+        cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (seller_id,))
+        after = float((cur.fetchone() or {}).get("balance") or 0)
+        if low:
+            return "balance (%.2f) is lower than the rest of the package cost (%.2f)" % (after, -net)
+        got = []
+        # two lines when the seller also covers what is missing: the profit first, so no line goes below zero
+        for part, bal, why in ((gain, after + short, "profit" if gain > 0 else "rest of the package cost"),
+                               (-short, after, "%.2f missing in the customer's balance" % short)):
+            if part:
+                cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) VALUES (%s, %s, %s, %s, %s, %s)",
+                            (seller_id, part, round(bal, 2), "profit" if part > 0 else "activation", ("%s: %s" % (label, why))[:255], by))
+                got.append((seller_id, part))
+        if cost:
+            got += credit_upline(cur, seller_id, plan_id, cost, label, by, days)
+        if credits is not None:
+            credits.extend(got)
+        return None
     if not cost:
         return None
     cur.execute("UPDATE panel_admins SET balance = balance - %s WHERE id = %s AND balance >= %s", (cost, seller_id, cost))
@@ -273,9 +384,12 @@ def payer_for(sub):
     return None
 
 
-def charge_me(sub, label, days=None):
+def charge_me(sub, label, days=None, used=0.0, short=0.0, held=0.0):
     """Take the package price from whoever pays for this activation (see payer_for). Returns None when done or when
-    nobody is charged, or a sentence saying whose balance is too low."""
+    nobody is charged, or a sentence saying whose balance is too low. used: what this renewal takes from the customer's
+    balance; what counts of it pays the price (seller_money; charge_seller, paid).
+    short: what that balance lacks, put in by the seller (charge_seller, short).
+    held: money for this renewal that came straight to the company (a bKash SMS): it counts as paid too."""
     g.pop("charged", None)
     payer = payer_for(sub)
     if not payer:
@@ -284,18 +398,21 @@ def charge_me(sub, label, days=None):
         label = "%s (by %s)" % (label, g.me["username"])
     credits = []
     with get_db().cursor() as cur:
-        why = charge_seller(cur, payer["id"], sub["plan_id"], label, g.me["username"], days, credits)
+        paid = min(seller_money(cur, sub["id"])[0], round(float(used), 2)) if used > 0 else 0.0
+        paid = round(paid + held, 2)
+        why = charge_seller(cur, payer["id"], sub["plan_id"], label, g.me["username"], days, credits, paid, short)
     if why:
         return ("your " if payer["mine"] else "%s's " % payer["username"]) + why
     with get_db().cursor() as cur:
         cost = seller_cost(cur, payer["id"], sub["plan_id"], days) if sub.get("plan_id") else None
-    if cost:
-        g.charged = (payer["id"], cost, credits)
+    if cost or paid or short:      # cost_paid = 0: the seller's line is in the credits, so a void does not refund the cost as well
+        g.charged = (payer["id"] if cost else None, cost or None, credits, 0 if paid or short else 1)
     return None
 
 
 def charge_info(sub, days=None):
-    """What the activation window shows: {'cost', 'who', 'mine', 'balance', 'low'} or None."""
+    """What the activation window shows: {'cost', 'who', 'mine', 'balance', 'low', 'given'} or None. given: how much of the
+    customer's balance pays the package cost (seller_money, charge_seller)."""
     payer = payer_for(sub)
     if not payer or not sub.get("plan_id"):
         return None
@@ -303,10 +420,11 @@ def charge_info(sub, days=None):
         cost = seller_cost(cur, payer["id"], sub["plan_id"], days)
         cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (payer["id"],))
         r = cur.fetchone()
+        given = seller_money(cur, sub["id"])[0]
     if not cost:
         return None
     bal = float(r["balance"] or 0) if r else 0.0
-    return {"cost": cost, "who": payer["username"], "mine": payer["mine"], "balance": bal, "low": bal < cost}
+    return {"cost": cost, "who": payer["username"], "mine": payer["mine"], "balance": bal, "low": bal < cost, "given": given}
 
 
 def _own(sub):
@@ -475,7 +593,9 @@ def subscriber_charge_info():
         return jsonify(out)
     days = _custom_days(sub, request.args.get("exp")) if custom else None
     out = {"charge": charge_info(dict(sub, plan_id=plan_id), days), "price": customer_price(sub, plan, days),
-           "balance": round(float(sub["balance"] or 0), 2), "ends": None, "days": None}
+           "balance": round(float(sub["balance"] or 0), 2), "ends": None, "days": None,
+           "cover": (payer_for(sub) or {}).get("username"),       # who puts in what the balance lacks (activate_one, cover)
+           "extra": (core.balance_payer(sub) or {}).get("username")}       # who pays in the cash beyond the price (deposit_extra)
     if not custom or days:
         # when the account will end after this activation, worked out as subscriber_activate does it
         base = max(sub["expiry_date"] or date.today(), date.today())
@@ -489,16 +609,20 @@ def subscriber_charge_info():
 
 
 def activate_one(sub, plan, days, from_balance, method, received, custom=False, custom_time="", user_note="",
-                 notify=True, label="Activation", free=False):
+                 notify=True, label="Activation", free=False, cover=False, held=False):
     """Activate / renew one customer for `days` on `plan` (the rules of the Activation window, also used by Mass
     Activation). Nothing is committed here: the caller commits, or rolls back on failure.
 
     from_balance: the whole price comes out of the customer's balance; otherwise `received` (money taken by `method`)
     pays it, extra goes into the balance and a shortfall is taken from it. A seller also pays their own package cost
-    (charge_me). Returns {"ok": True, "expiry", "time", "price", "method", "change"} or {"ok": False, "error", "seller"}
+    (charge_me), less what they already paid as the customer's balance. Returns {"ok": True, "expiry", "time", "price", "method", "change"} or {"ok": False, "error", "seller"}
     where seller=True means the seller's own balance ran out (no point trying further customers).
     free: the administrator's custom expiry with Payment off - only the date moves; the customer pays nothing and their
-    balance is not touched (the seller who owns the customer still pays their own cost, as for any activation)."""
+    balance is not touched (the seller who owns the customer still pays their own cost, as for any activation).
+    cover: paid from the balance and it is too low: the seller the customer belongs to puts in the rest (a company customer
+    has none: refused as before). Then also "short" and "who" are returned.
+    held: `received` came to the company itself (a bKash SMS), not to a seller: it pays the seller's package cost, the rest
+    is their profit (charge_me, held)."""
     plan_id = plan["id"]
     q("SELECT id FROM subscribers WHERE id = %s FOR UPDATE", (sub["id"],), one=True)   # customer before any seller (audit B6)
     price = 0.0 if free else customer_price(sub, plan, days)
@@ -508,7 +632,15 @@ def activate_one(sub, plan, days, from_balance, method, received, custom=False, 
     # what the customer's balance changes by: the whole price when paid from the balance; otherwise money received
     # beyond the price is added to it, and a shortfall is taken from it
     change = -price if from_balance else round(received - price, 2)
-    if change < 0 and have + change < -0.001:
+    short, who = 0.0, payer_for(sub) if from_balance and cover else None
+    if who and have < price:
+        short = round(price - max(have, 0.0), 2)
+        change = round(short - price, 2)
+        if not cover_ok(short):
+            return {"ok": False, "seller": False, "error":
+                    "Not activated: %s's balance (%.2f) is %.2f short of the price. Confirm that the rest is taken from %s balance, or add "
+                    "balance to the customer. Nothing was changed." % (sub["username"], have, short, "your" if who["mine"] else who["username"] + "'s")}
+    if change < 0 and have + change < -0.001:      # never with short
         return {"ok": False, "seller": False, "error":
                 "Not activated: %s's balance (%.2f) is lower than the %.2f needed%s. Add balance to the customer, or take "
                 "the payment in cash. Nothing was changed." % (sub["username"], have, -change,
@@ -520,9 +652,17 @@ def activate_one(sub, plan, days, from_balance, method, received, custom=False, 
                 "Mid-Period Package Change permission (or use Migration). Nothing was changed."
                 % (sub["username"], sub["expiry_date"].strftime("%d %b %Y"))}
     sub2 = dict(sub, plan_id=plan_id)
-    why = charge_me(sub2, "%s %s +%d days" % (label, sub["username"], days), days)
+    why = charge_me(sub2, "%s %s +%d days" % (label, sub["username"], days), days, used=max(-change, 0.0), short=short,
+                    held=min(received, price) if held else 0.0)
     if why:
         return {"ok": False, "seller": True, "error": "Not activated: %s. Add balance first. Nothing was changed." % why}
+    extra_by = extra_line = 0
+    if change > 0 and not held:
+        extra_by, why = deposit_extra(sub, change, "received %.2f, package %.2f" % (received, price))
+        if why:
+            get_db().rollback()
+            return {"ok": False, "seller": True, "error": "Not activated: %s. Nothing was changed." % why}
+        extra_line = g.seller_line if extra_by else 0
     if plan_id != sub["plan_id"]:
         x("UPDATE subscribers SET plan_id = %s WHERE id = %s", (plan_id, sub["id"]))
     if change:
@@ -542,12 +682,15 @@ def activate_one(sub, plan, days, from_balance, method, received, custom=False, 
                 text = "Extra from activation payment (received %.2f, package %.2f)" % (received, price)
             else:
                 text = "Rest of activation from balance (received %.2f, package %.2f)" % (received, price)
-            cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
-                        (sub["id"], change, after, text[:255], g.me["username"]))
+            cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, seller_part, direct_part, seller_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                        (sub["id"], change, after, text[:255], g.me["username"], change if change > 0 and (held or extra_by) else None,
+                         change if held and change > 0 else None, extra_by or None))
     if free:
         pay_method, auto = "free", "Custom expiry by the administrator, no charge to the customer"
     elif from_balance:
         pay_method, auto = "balance", "Paid from the customer's balance"
+        if short:
+            auto = "%.2f paid from the customer's balance, %.2f from %s's balance" % (-change, short, who["username"])
     elif change > 0:
         pay_method, auto = method, "Received %.2f, %.2f added to the balance" % (received, change)
     elif change < 0:
@@ -559,9 +702,18 @@ def activate_one(sub, plan, days, from_balance, method, received, custom=False, 
     new_time = new_end_time(sub, plan, custom, custom_time)
     new_expiry = do_renew(sub2, days, price, pay_method[:32], note, notify=notify and price > 0, exact=custom,
                           expiry_time=new_time, from_balance=-change, prev_plan_id=sub["plan_id"])
+    if extra_line:
+        x("UPDATE user_ledger SET payment_id = %s WHERE id = %s", (g.last_payment, extra_line))     # a void gives exactly this back
+    add_due(sub, who, short)
     audit("activated", sub["username"], "%s, +%d days, %.2f via %s%s" % (plan["label"] or plan["name"], days, price, pay_method,
                                                                      (", balance %+.2f" % change) if change else ""))
-    return {"ok": True, "expiry": new_expiry, "time": new_time, "price": price, "method": pay_method, "change": change}
+    return {"ok": True, "expiry": new_expiry, "time": new_time, "price": price, "method": pay_method, "change": change,
+            "short": short, "who": who}
+
+
+def short_text(short, who):
+    """What the message after a renewal adds when the seller put in what the customer's balance lacked."""
+    return "" if not short else " The balance was %.2f short: that came from %s balance and is now in Customer Baki." % (short, "your" if who["mine"] else who["username"] + "'s")
 
 
 MASS_METHODS = (("balance", "Subscriber Balance"), ("cash", "Cash received"), ("smart", "Smart Payment"))
@@ -596,7 +748,8 @@ def subscribers_mass_activate():
       balance: only customers whose balance covers the price are activated (paid from the balance), others skipped
       cash:    everyone is activated, the price is recorded as cash received
       smart:   the customer's balance when it covers the price, otherwise cash received
-    A seller's own package cost is taken from their balance for each customer, as in the Activation window."""
+    A seller's own package cost is taken from their balance for each customer, as in the Activation window (less what
+    they already paid as that customer's balance)."""
     f = request.form
     back = core.safe_next(f.get("next")) or url_for("subscribers")
     subs = _mass_subs(back)
@@ -832,7 +985,7 @@ def subscriber_activate():
         if trx:
             note = ("bKash TrxID %s. %s" % (trx, note)).strip()
     res = activate_one(sub, plan, days, from_balance, method, received, custom,
-                       custom_time if custom else "", note, free=free)
+                       custom_time if custom else "", note, free=free, cover=True)
     if not res["ok"]:
         flash(res["error"], "error")
         return redirect(back)
@@ -845,7 +998,7 @@ def subscriber_activate():
     commit()
     new_expiry, new_time = res["expiry"], res["time"]
     shown_time = new_time or plan.get("fixed_expire_time") or "23:59"
-    flash("%s is active until %s %s." % (sub["username"], new_expiry.strftime("%d %b %Y"), _clock(shown_time)), "success")
+    flash("%s is active until %s %s." % (sub["username"], new_expiry.strftime("%d %b %Y"), _clock(shown_time)) + short_text(res["short"], res["who"]), "success")
     if f.get("print") and g.get("last_payment"):
         return redirect(url_for("receipt", pid=g.last_payment, print=1))   # Activate & Print: open the receipt and print it
     return redirect(back)

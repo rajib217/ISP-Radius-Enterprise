@@ -54,7 +54,7 @@ def _gateway_of(pid):
 def _prepare(p, sub, max_age_hours=None, in_collection=False, refund_outside=False):
     """All the checks for voiding payment row p, and what the void will touch. Raises VoidRefused; writes nothing."""
     pid, sid = p["id"], p["subscriber_id"]
-    plan = {"renewal": int(p["days_added"] or 0) > 0, "fb": 0.0, "gateway": None, "gw_credit": None, "credits": [], "claims": [],
+    plan = {"renewal": int(p["days_added"] or 0) > 0, "fb": 0.0, "gateway": None, "gw_credit": None, "deposit": None, "credits": [], "claims": [],
             "refund_outside": bool(refund_outside)}
     if p.get("voided_at") or core.q("SELECT 1 AS x FROM payment_voids WHERE source_table = 'payments' AND source_id = %s", (pid,), one=True):
         raise VoidRefused("This payment is already void.")
@@ -80,12 +80,15 @@ def _prepare(p, sub, max_age_hours=None, in_collection=False, refund_outside=Fal
             owner = core.q("SELECT id FROM panel_admins WHERE username = %s AND role IN (%s)" % ("%s", ",".join(["%s"] * len(core.SELLER_ROLES))),
                            [sub.get("created_by") or ""] + list(core.SELLER_ROLES), one=True)
             plan["gw_credit"] = core.q("SELECT id, user_id, amount FROM user_ledger WHERE payment_id = %s AND amount > 0 ORDER BY id LIMIT 1", (pid,), one=True)
-            if owner and not plan["gw_credit"]:
+            if owner and not plan["gw_credit"] and not gw[1].get("held_at"):     # held_at: an SMS that credited no seller
                 raise VoidRefused("The seller's credit for this bKash renewal cannot be found by its exact link (made before this release). "
                                   "Use an ordinary correction.")
-        extra = float(p["amount"] or 0) if (gw and not refund_outside) else 0.0
+        # an online payment becomes the customer's balance; an SMS goes back to 'Needs a match' instead (never both)
+        extra = float(p["amount"] or 0) if (gw and gw[0] == "portal" and not refund_outside) else 0.0
         if round(float(sub["balance"] or 0) + plan["fb"] + extra, 2) < 0:
             raise VoidRefused("The money this renewal added to the customer's balance (%.2f) has already been spent." % -plan["fb"])
+        # cash beyond the price that the seller paid into the customer's balance (mod_subs.deposit_extra)
+        plan["deposit"] = core.q("SELECT id, user_id, amount FROM user_ledger WHERE payment_id = %s AND method = 'transfer' AND amount < 0 LIMIT 1", (pid,), one=True)
         plan["credits"] = core.q("SELECT id, user_id, amount FROM payment_credits WHERE payment_id = %s AND voided_at IS NULL", (pid,))
     plan["claims"] = core.q("SELECT trx_norm FROM trx_claims WHERE source = 'payment' AND source_id = %s AND state = 'booked' FOR UPDATE", (pid,))
     return plan
@@ -96,9 +99,30 @@ def _people(p, plan):
     if plan["renewal"] and p.get("payer_id"):
         ids.append(p["payer_id"])
     ids += [c["user_id"] for c in plan["credits"]]
+    if plan["deposit"]:
+        ids.append(plan["deposit"]["user_id"])
     if plan["gw_credit"]:
         ids.append(plan["gw_credit"]["user_id"])
     return ids
+
+
+def _give_back(uid, amount, note):
+    """Put `amount` back into a seller's balance, with a line in their ledger. Returns the line's id."""
+    with core.get_db().cursor() as cur:
+        cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s", (amount, uid))
+        cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (uid,))
+        after = cur.fetchone()["balance"]
+        cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) VALUES (%s, %s, %s, 'transfer', %s, %s)",
+                    (uid, amount, after, note[:255], _who()))
+        return cur.lastrowid
+
+
+def _seller_used(sid, lines):
+    """How much of the money that pays the seller's cost these lines of the customer's ledger used (mod_subs.seller_money)."""
+    import mod_subs
+    with core.get_db().cursor() as cur:
+        used = mod_subs.seller_money(cur, sid)[1]
+    return round(sum(used.get(i, 0) for i in lines), 2)
 
 
 def _perform(vid, p, sub, plan, reason):
@@ -112,7 +136,7 @@ def _perform(vid, p, sub, plan, reason):
         _line(vid, "sub_charges", p["charge_id"], p["amount"], "charge reopened")
     if plan["renewal"]:
         fb, gw = plan["fb"], plan["gateway"]
-        extra = float(p["amount"] or 0) if (gw and not plan["refund_outside"]) else 0.0
+        extra = float(p["amount"] or 0) if (gw and gw[0] == "portal" and not plan["refund_outside"]) else 0.0
         plan_id = p["prev_plan_id"] or sub["plan_id"]
         with core.get_db().cursor() as cur:
             cur.execute("UPDATE subscribers SET expiry_date = %s, expiry_time = %s, status = %s, plan_id = %s, balance = balance + %s "
@@ -124,12 +148,16 @@ def _perform(vid, p, sub, plan, reason):
             now_bal = float(cur.fetchone()["balance"])
         _line(vid, "subscribers", sid, 0, "expiry, status and package restored")
         if fb:
-            lid = core.insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
-                              (sid, fb, round(now_bal - extra, 2), "Void of renewal #%d" % pid, by))
+            # (mod_subs.seller_money reads this note: what the renewal used of the counted money counts again)
+            # the extra it had put in goes out as the same kind of money
+            sms = fb < 0 and gw and gw[0] == "sms" and gw[1].get("held_at")
+            lid = core.insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, seller_part, direct_part) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                              (sid, fb, round(now_bal - extra, 2), "Void of renewal #%d" % pid, by,
+                               fb if sms or plan["deposit"] else None, fb if sms else None))
             _line(vid, "sub_ledger", lid, fb, "balance restored")
         if extra:
-            lid = core.insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
-                              (sid, extra, now_bal, ("Void of bKash renewal #%d: the money paid on bKash is now the balance" % pid)[:255], by))
+            lid = core.insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, seller_part, direct_part) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                              (sid, extra, now_bal, ("Void of bKash renewal #%d: the money paid on bKash is now the balance" % pid)[:255], by, extra, extra))
             _line(vid, "sub_ledger", lid, extra, "bKash payment moved to the balance")
         if gw:
             _line(vid, "trx_claims", 0, p["amount"], "TrxID stays booked: the money was received on bKash")
@@ -152,10 +180,11 @@ def _perform(vid, p, sub, plan, reason):
             kind, grow = gw
             msg = ("Voided (%s)%s" % (reason, "; refund due %.2f outside the panel" % float(p["amount"] or 0) if plan["refund_outside"] else ""))[:255]
             if kind == "portal":
-                core.x("UPDATE portal_payments SET status = 'voided', message = %s WHERE id = %s", (msg, grow["id"]))
+                core.x("UPDATE portal_payments SET status = 'voided', message = %s, held_at = IF(%s, NULL, held_at) WHERE id = %s",
+                       (msg, 1 if plan["refund_outside"] else 0, grow["id"]))
                 _line(vid, "portal_payments", grow["id"], p["amount"], "gateway payment marked void")
             else:                  # an SMS booking goes back under 'Needs a match': it can be booked for the right customer
-                core.x("UPDATE sms_payments SET status = 'unmatched', subscriber_id = NULL, username = '', payment_id = NULL, message = %s WHERE id = %s",
+                core.x("UPDATE sms_payments SET status = 'unmatched', subscriber_id = NULL, username = '', payment_id = NULL, held_at = NULL, seller_id = NULL, message = %s WHERE id = %s",
                        (msg, grow["id"]))
                 _line(vid, "sms_payments", grow["id"], p["amount"], "SMS returned to 'Needs a match'")
         if p.get("payer_id") and p.get("cost") and p.get("cost_paid", 1):
@@ -168,6 +197,11 @@ def _perform(vid, p, sub, plan, reason):
                             (p["payer_id"], refund, after, ("Void of renewal of %s" % sub["username"])[:255], by))
                 ulid = cur.lastrowid
             _line(vid, "user_ledger", ulid, refund, "seller cost refunded")
+        if plan["deposit"]:
+            lid = _give_back(plan["deposit"]["user_id"], -float(plan["deposit"]["amount"]), "Void of renewal of %s: its extra cash" % sub["username"])
+            _line(vid, "user_ledger", lid, -float(plan["deposit"]["amount"]), "extra cash returned to the seller")
+        if core.x("UPDATE seller_dues SET voided_at = NOW() WHERE payment_id = %s AND voided_at IS NULL", (pid,)):
+            _line(vid, "seller_dues", pid, 0, "the customer owes the seller nothing for it any more")
         for c in plan["credits"]:
             with core.get_db().cursor() as cur:
                 cur.execute("UPDATE panel_admins SET balance = balance - %s WHERE id = %s", (c["amount"], c["user_id"]))
@@ -308,10 +342,10 @@ def void_collection(cid, reason):
     exact = bool(c.get("links_exact"))
     tag = r"receipt %s([^0-9]|$)" % re.escape(c["receipt_no"])
     if exact:
-        ledger = core.q("SELECT id, amount FROM sub_ledger WHERE subscriber_id = %s AND collection_id = %s", (sid, cid))
+        ledger = core.q("SELECT id, amount, seller_part, seller_id FROM sub_ledger WHERE subscriber_id = %s AND collection_id = %s", (sid, cid))
         pays = core.q("SELECT * FROM payments WHERE subscriber_id = %s AND collection_id = %s AND voided_at IS NULL ORDER BY id", (sid, cid))
     else:                                                          # made before this release: by the unique receipt number
-        ledger = core.q("SELECT id, amount FROM sub_ledger WHERE subscriber_id = %s AND note REGEXP %s", (sid, tag))
+        ledger = core.q("SELECT id, amount, seller_part, seller_id FROM sub_ledger WHERE subscriber_id = %s AND note REGEXP %s", (sid, tag))
         pays = core.q("SELECT * FROM payments WHERE subscriber_id = %s AND voided_at IS NULL AND (collection_id = %s OR (collection_id IS NULL AND note REGEXP %s)) ORDER BY id",
                       (sid, cid, tag))
     plans = []
@@ -324,6 +358,8 @@ def void_collection(cid, reason):
     people = []
     for p, plan in plans:
         people += _people(p, plan)
+    paid_in = [r for r in ledger if r["seller_id"] and float(r["amount"]) > 0 and r["seller_part"] is not None]     # by the seller
+    people += [r["seller_id"] for r in paid_in]
     if people:
         core.lock_people(people)
     trx = claims[0]["trx_norm"] if claims else None
@@ -348,9 +384,13 @@ def void_collection(cid, reason):
                 raise VoidRefused("The %.2f it put into the customer's balance has already been spent." % net)
             cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sid,))
             after = float(cur.fetchone()["balance"])
-        lid = core.insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, collection_id) VALUES (%s, %s, %s, %s, %s, %s)",
-                          (sid, -net, after, "Void receipt %s" % c["receipt_no"], _who(), cid))
+        lid = core.insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, collection_id, seller_part) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                          (sid, -net, after, "Void receipt %s" % c["receipt_no"], _who(), cid,
+                           round(_seller_used(sid, [r["id"] for r in ledger]) - sum(float(r["seller_part"]) for r in paid_in), 2)))
         _line(vid, "sub_ledger", lid, -net, "balance of the receipt taken back")
+    for r in paid_in:
+        ulid = _give_back(r["seller_id"], float(r["amount"]), "Void of receipt %s: the balance of %s" % (c["receipt_no"], c["username"]))
+        _line(vid, "user_ledger", ulid, r["amount"], "returned to the seller who paid it in")
     # the customer row as it is now (the balance changed above): the renewal's checks and effects use it
     sub_now = core.q("SELECT * FROM subscribers WHERE id = %s", (sid,), one=True)
     for p, plan in plans:
@@ -381,16 +421,17 @@ def void_sms(smsid, reason, refund_outside=False):
     trx = row["trx_id"]
     amount = float(row["amount"])
     like = "%" + trx.replace("%", "").replace("_", "") + "%"
-    lines = core.q("SELECT id, amount FROM sub_ledger WHERE subscriber_id = %s AND sms_id = %s AND reversed_at IS NULL", (sid, smsid))
+    lines = core.q("SELECT id, amount, seller_part FROM sub_ledger WHERE subscriber_id = %s AND sms_id = %s AND reversed_at IS NULL", (sid, smsid))
     if not lines:                                       # an older booking: the unique TrxID in its note, and exactly one such line
-        lines = core.q("SELECT id, amount FROM sub_ledger WHERE subscriber_id = %s AND amount > 0 AND reversed_at IS NULL AND sms_id IS NULL "
+        lines = core.q("SELECT id, amount, seller_part FROM sub_ledger WHERE subscriber_id = %s AND amount > 0 AND reversed_at IS NULL AND sms_id IS NULL "
                        "AND note LIKE %s AND note LIKE '%%(SMS)%%'", (sid, like))
     if len(lines) != 1 or abs(float(lines[0]["amount"]) - amount) > 0.005:
         raise VoidRefused("The balance line of this SMS booking cannot be found exactly (%d candidates). Use an ordinary correction." % len(lines))
     owner = core.q("SELECT id FROM panel_admins WHERE username = %s AND role IN (%s)" % ("%s", ",".join(["%s"] * len(core.SELLER_ROLES))),
                    [sub.get("created_by") or ""] + list(core.SELLER_ROLES), one=True)
     credit = core.q("SELECT id, user_id, amount FROM user_ledger WHERE sms_id = %s AND amount > 0 ORDER BY id LIMIT 1", (smsid,), one=True)
-    if not credit and owner:
+    held = lines[0]["seller_part"] is not None               # booked for the customer only: no seller was credited
+    if not credit and owner and not held:
         cands = core.q("SELECT id, user_id, amount FROM user_ledger WHERE user_id = %s AND amount > 0 AND sms_id IS NULL AND payment_id IS NULL "
                        "AND method = 'bkash' AND note LIKE %s AND note LIKE '%%(SMS)%%'", (owner["id"], like))
         if len(cands) != 1:
@@ -406,8 +447,8 @@ def void_sms(smsid, reason, refund_outside=False):
             raise VoidRefused("The %.2f this SMS put into the customer's balance has already been spent." % amount)
         cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sid,))
         after = float(cur.fetchone()["balance"])
-    lid = core.insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, sms_id) VALUES (%s, %s, %s, %s, %s, 'reversal', %s)",
-                      (sid, -amount, after, ("Void of the SMS booking %s: %s" % (trx, reason))[:255], by, smsid))
+    lid = core.insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, sms_id, seller_part, direct_part) VALUES (%s, %s, %s, %s, %s, 'reversal', %s, %s, %s)",
+                      (sid, -amount, after, ("Void of the SMS booking %s: %s" % (trx, reason))[:255], by, smsid, -amount if held else 0, -amount if held else 0))
     core.x("UPDATE sub_ledger SET reversed_at = NOW() WHERE id = %s", (lines[0]["id"],))
     _line(vid, "sub_ledger", lid, -amount, "balance of the SMS booking taken back")
     if credit:
@@ -425,7 +466,7 @@ def void_sms(smsid, reason, refund_outside=False):
         core.x("UPDATE payment_voids SET refund_due = %s WHERE id = %s", (amount, vid))
         _line(vid, "payment_voids", vid, amount, "refund due: the customer is repaid outside the panel")
     msg = ("Voided (%s)%s" % (reason, "; refund due %.2f outside the panel" % amount if refund_outside else ""))[:255]
-    core.x("UPDATE sms_payments SET status = 'unmatched', subscriber_id = NULL, username = '', payment_id = NULL, message = %s WHERE id = %s", (msg, smsid))
+    core.x("UPDATE sms_payments SET status = 'unmatched', subscriber_id = NULL, username = '', payment_id = NULL, held_at = NULL, seller_id = NULL, message = %s WHERE id = %s", (msg, smsid))
     _line(vid, "sms_payments", smsid, amount, "SMS returned to 'Needs a match'")
     core.audit("sms_voided", sub["username"], "SMS-%d %s %.2f: %s" % (smsid, trx, amount, reason), who=by)
     return vid

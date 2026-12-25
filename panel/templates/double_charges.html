@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Double Charges{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Double Charges</h1><p class="sub">{{ '{:,}'.format(n) }} renewal{{ '' if n == 1 else 's' }}{{ ' of ' ~ name if name }} · {{ currency }} {{ total|money }}</p></div>
+  {% if n %}<div class="actions"><a class="btn" href="{{ url_for('double_charge_csv', seller=name or None) }}">{{ icon('download') }}CSV</a></div>{% endif %}
+</div>
+<p class="muted">Renewals by hand under the old rule: the reseller had already paid this money into the customer's balance, and the package price was taken from them again. This page only shows them; nothing is given back by itself. To give money back, add balance to the reseller (Users).</p>
+{% if per %}<section class="panel"><div class="panel-head"><h2>Per reseller</h2></div><div class="tbl-wrap"><table class="tbl">
+  <thead><tr><th>Reseller</th><th class="num">Renewals</th><th class="num">To give back</th></tr></thead>
+  <tbody>{% for t in per %}<tr><td><a href="{{ url_for('double_charge_list', seller=t.seller) }}">{{ t.seller }}</a></td><td class="num">{{ t.n }}</td><td class="num"><b>{{ t.back|money }}</b></td></tr>{% endfor %}</tbody>
+</table></div></section>{% endif %}
+<section class="panel"><div class="panel-head"><h2>Renewals{{ ' of ' ~ name if name }}</h2>{% if name %}<a class="aside" href="{{ url_for('double_charge_list') }}">All resellers</a>{% endif %}</div>
+  {% if rows %}<div class="tbl-wrap"><table class="tbl">
+    <thead><tr><th>Date</th><th>Reseller</th><th>Customer</th><th class="num">From balance</th><th class="num">Taken again</th><th class="num">To give back</th><th>Renewed by</th></tr></thead>
+    <tbody>{% for r in rows %}<tr><td class="nowrap">{{ r.paid_at|dt }}</td><td>{{ r.seller }}</td><td><a href="{{ url_for('subscriber_view', sid=r.subscriber_id) }}">{{ r.username }}</a></td>
+      <td class="num">{{ r.from_balance|money }}</td><td class="num">{{ r.cost|money }}</td><td class="num"><b>{{ r.back|money }}</b></td><td>{{ r.received_by }}</td></tr>{% endfor %}</tbody>
+  </table></div>{% if n > rows|length %}<p class="muted panel-body">The newest {{ rows|length }} are shown. The CSV has all.</p>{% endif %}
+  {% else %}<div class="empty"><h3>None found</h3><p>No renewal was taken from a reseller twice.</p></div>{% endif %}
+</section>
+{% endblock %}

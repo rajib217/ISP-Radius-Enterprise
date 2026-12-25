@@ -5,6 +5,8 @@
   var $ = function (id) { return document.getElementById(id); };
   var user = $("act-user"), plan = $("act-plan"), amt = $("act-amt");
   var chosen = null, timer = null, seq = 0, quote = null;   // quote: {price, balance} for the chosen customer + package
+  var leaves = 0;                                           // what leaves the seller's balance in all, as shown (showCost)
+  var cost = null;                                          // what the seller pays for it (server: mod_subs.charge_info)
   var cur = form.dataset.currency || "";
 
   function money(n) { return Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
@@ -49,6 +51,7 @@
 
   // --- what the customer pays and how their balance changes (server rules: mod_subs.subscriber_activate)
   function showMoney() {
+    showCost();
     var box = $("act-money");
     box.classList.remove("bad");
     if (!quote || quote.price === null) { box.hidden = true; return; }
@@ -64,15 +67,44 @@
     if (fromBalance()) {
       after = b - p;
       txt = "Package price " + cur + " " + money(p) + " is taken from the subscriber balance (" + cur + " " + money(b) + " → " + cur + " " + money(after) + ").";
+      if (quote.cover && after < -0.005) {      // the seller puts in what is missing (server: mod_subs.activate_one, cover)
+        after = 0; b = Math.max(0, b);
+        txt = "Package price " + cur + " " + money(p) + ": " + cur + " " + money(b) + " from the subscriber balance, the missing " + cur + " " + money(p - b) + " from " +
+          (cost && cost.mine ? "your" : quote.cover + "'s") + " balance.";
+      }
     } else {
       var diff = Number(amt.value || 0) - p;
       after = b + diff;
       if (Math.abs(diff) < 0.005) txt = "Package price " + cur + " " + money(p) + ". Subscriber balance stays " + cur + " " + money(b) + ".";
-      else if (diff > 0) txt = "Package price " + cur + " " + money(p) + ". The extra " + cur + " " + money(diff) + " goes to the subscriber balance (" + cur + " " + money(b) + " → " + cur + " " + money(after) + ").";
+      else if (diff > 0) txt = "Package price " + cur + " " + money(p) + ". The extra " + cur + " " + money(diff) + " goes to the subscriber balance (" + cur + " " + money(b) + " → " + cur + " " + money(after) + ")" +
+        (quote.extra ? " and is taken from " + (cost && cost.mine ? "your" : quote.extra + "'s") + " balance." : ".");
       else txt = "Package price " + cur + " " + money(p) + ". The missing " + cur + " " + money(-diff) + " is taken from the subscriber balance (" + cur + " " + money(b) + " → " + cur + " " + money(after) + ").";
     }
     if (after < -0.005) { txt += " The balance is too low: take more cash or add balance first."; box.classList.add("bad"); }
     box.textContent = txt;
+    box.hidden = false;
+  }
+  // what the seller pays: their package cost, less what they already paid as this customer's balance (mod_subs.charge_seller)
+  function showCost() {
+    leaves = 0;
+    if (!cost || !quote) return;
+    var box = $("act-charge"), c = cost, p = Number(quote.price || 0), used = 0;
+    if (!timeOnly() && !adminFree()) used = fromBalance() ? Math.min(p, Math.max(0, Number(quote.balance || 0))) : Math.max(0, p - Number(amt.value || 0));
+    var paid = Math.min(Number(c.given || 0), used), net = Math.round((paid - c.cost) * 100) / 100;
+    var bal = " (balance " + cur + " " + money(c.balance) + ").", low = net < 0 && c.balance < -net, txt;
+    var short = quote.cover && fromBalance() && !timeOnly() && !adminFree() ? Math.max(0, p - used) : 0, gain = Math.round((net + short) * 100) / 100;
+    if (short > 0.005 && net < 0) txt = "In all " + cur + " " + money(-net) + " leaves " + (c.mine ? "your" : c.who + "'s") + " balance: the missing " + cur + " " + money(short) +
+      (gain > 0 ? " less " + cur + " " + money(gain) + " profit" : gain < 0 ? " and " + cur + " " + money(-gain) + " for the package cost" : "") + bal;
+    else if (paid <= 0) txt = (c.mine ? "Takes " : c.who + " pays ") + cur + " " + money(c.cost) + (c.mine ? " from your balance" : " from their balance") + bal;
+    else {
+      txt = cur + " " + money(paid) + " of the subscriber balance is already paid to the company (top-ups, bKash SMS), so the package cost (" +
+        cur + " " + money(c.cost) + ") is not taken again. ";
+      if (net > 0) txt += (c.mine ? "You get " : c.who + " gets ") + cur + " " + money(net) + " back as profit" + bal;
+      else if (net < 0) txt += (c.mine ? "You pay" : c.who + " pays") + " only the rest, " + cur + " " + money(-net) + bal;
+    }
+    leaves = Math.max(0, -net);
+    box.textContent = txt + (low ? " Balance is too low." : "");
+    box.classList.toggle("bad", low);
     box.hidden = false;
   }
   if ($("act-custom")) $("act-custom").addEventListener("change", syncToggles);
@@ -123,7 +155,7 @@
   function showCharge() {
     var box = $("act-charge");
     box.hidden = true; box.classList.remove("bad");
-    quote = null; ends = null; showMoney(); showEnds();
+    quote = null; ends = null; cost = null; showMoney(); showEnds();
     if (!chosen || !plan.value) return;
     var my = ++seq;
     var custom = $("act-custom") && $("act-custom").checked && $("act-exp").value;
@@ -137,17 +169,14 @@
         ends = d.ends ? { text: d.ends, days: d.days } : null;
         showEnds();
         if (d.price !== null && d.price !== undefined) {
-          quote = { price: d.price, balance: d.balance || 0, timeOnly: !!d.time_only };
+          quote = { price: d.price, balance: d.balance || 0, timeOnly: !!d.time_only, cover: d.cover || "", extra: d.extra || "" };
           if (!amt.disabled) amt.value = Number(d.price).toFixed(2);
           showMoney();
         }
         if (d.error) { box.textContent = d.error; box.classList.add("bad"); box.hidden = false; return; }
         if (!d.charge) return;
-        var c = d.charge;
-        box.textContent = (c.mine ? "Takes " : c.who + " pays ") + cur + " " + money(c.cost) + (c.mine ? " from your balance" : " from their balance") +
-          " (balance " + cur + " " + money(c.balance) + ")." + (c.low ? " Balance is too low." : "");
-        if (c.low) box.classList.add("bad");
-        box.hidden = false;
+        cost = d.charge;
+        showMoney();
       }).catch(function () {});
   }
   function minExpiry() {
@@ -233,7 +262,21 @@
   // Activate: a username that was typed in full (not picked from the list) is looked up first, then the form is sent.
   var submitting = false;
   var printing = false;
+  // the balance is short and a seller puts in the rest: ask first, and tell the server which amount was agreed to
+  function shortBy() {
+    if (!quote || !quote.cover || quote.price === null || !fromBalance() || timeOnly() || adminFree()) return 0;
+    return Math.max(0, Math.round((Number(quote.price) - Math.max(0, Number(quote.balance || 0))) * 100) / 100);
+  }
   function send() {
+    var short = shortBy(), who = cost && cost.mine ? "your" : quote && quote.cover + "'s";
+    $("act-cover").value = "";
+    if (short < 0.01) { go(); return; }
+    var text = "The subscriber balance is " + cur + " " + money(short) + " short. The rest is taken from " + who + " balance" +
+      (leaves > 0 ? ": " + cur + " " + money(leaves) + " leaves it in all (after the profit)" : "") + ". The customer will owe " + cur + " " + money(short) + " (Customer Baki). Continue?";
+    var run = function () { $("act-cover").value = short.toFixed(2); go(); };
+    if (window.panelConfirm) window.panelConfirm(text, run); else if (window.confirm(text)) run();
+  }
+  function go() {
     $("act-print").disabled = !printing; submitting = true;
     Array.prototype.forEach.call(form.querySelectorAll("button[type=submit]"), function (b) { b.disabled = true; b.classList.add("busy"); });
     form.submit();

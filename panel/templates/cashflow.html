@@ -67,7 +67,7 @@
   <div class="tbl-wrap"><table class="tbl" id="cf-tbl">
     <thead><tr><th>ID</th><th>Profile</th><th>Type</th><th class="num">Amount</th><th>Category</th><th>Description</th><th class="hide-sm">Created By</th><th>Created At</th><th></th></tr></thead>
     <tbody>{% for r in rows %}<tr>
-      <td class="muted mono" data-label="ID">{{ ('CF' if r.src == 'M' else 'TOP') ~ r.rid }}</td>
+      <td class="muted mono" data-label="ID">{{ {'M': 'CF', 'S': 'SMS', 'P': 'WEB'}.get(r.src, 'TOP') ~ r.rid }}</td>
       <td data-label="Profile" data-card="title">{% if r.profile and r.prole in ('reseller', 'subreseller', 'retailer') %}<a class="led-acct" href="{{ url_for('ledger', acct=r.profile, **{'from': ledger_from}) }}" title="All of {{ r.profile }}'s ledger · balance {{ r.pbalance|money }}">{{ r.profile }} <small>({{ role_names.get(r.prole) }})</small></a>{% elif r.profile %}<span class="led-acct">{{ r.profile }}{% if r.prole %} <small>({{ role_names.get(r.prole, r.prole|capitalize) }})</small>{% endif %}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
       <td data-label="Type" data-card="key"><span class="cf-kind {{ r.kind }}">{{ r.kind|capitalize }}</span></td>
       <td class="num" data-label="Amount" data-card="key"><span class="cf-amt {{ r.kind }}">{{ r.amount|money }}</span>{% if r.orig is not none %}<small class="cf-was" title="Corrected">was <s>{{ r.orig|money }}</s></small>{% endif %}</td>

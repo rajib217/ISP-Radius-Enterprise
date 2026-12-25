@@ -49,7 +49,12 @@ def build(cur, day):
     except Exception as _exc:
         tracelog.swallowed("dailyreport.build", _exc)
         tops = {}
-    d["income"] = {"own": float(own.get("t") or 0), "topups": float(tops.get("t") or 0)}
+    try:                                      # the resellers' customers' bKash money (SMS and online; never credited to a reseller)
+        sms = _one(cur, "SELECT COALESCE(SUM(sp.amount), 0) AS t " + db.DIRECT_INCOME_FROM + " AND sp.held_at >= %s AND sp.held_at < %s", (start, end))
+    except Exception as _exc:                 # before update.sh has applied the schema
+        tracelog.swallowed("dailyreport.build", _exc)
+        sms = {}
+    d["income"] = {"own": float(own.get("t") or 0), "topups": float(tops.get("t") or 0) + float(sms.get("t") or 0)}
     d["income"]["total"] = round(d["income"]["own"] + d["income"]["topups"], 2)
     d["net"] = round(d["income"]["total"] + d["other_in"] - d["spent"], 2)
     c = _one(cur, "SELECT SUM(created_at >= %s AND created_at < %s) AS new_c, COUNT(*) AS total, "

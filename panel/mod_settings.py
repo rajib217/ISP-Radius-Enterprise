@@ -5,13 +5,14 @@ import os
 import re
 import zoneinfo
 
-from flask import abort, flash, g, redirect, render_template, request, send_file, url_for
+from flask import abort, flash, g, jsonify, redirect, render_template, request, send_file, url_for
 
 import db
 import sendlib
 from core import EMAIL_RE, admin_required, audit, cfg, commit, get_db, q, route, x
 import core
 import msglib
+import themelib
 
 
 def _save(values):
@@ -341,6 +342,45 @@ def settings():
     server_tz = core.server_timezone()
     return render_template("settings.html", s=s, zones=zones, currencies=currencies, tab="general", server_tz=server_tz,
                            tz_mismatch=not core.same_timezone(s.get("timezone"), server_tz))
+
+
+def theme_view():
+    """Theme for the page heads. An error page must still open when the settings cannot be read: then the default look."""
+    try:
+        return themelib.view(cfg())
+    except Exception as exc:
+        tracelog.swallowed("theme_view", exc)
+        return themelib.view({})
+
+
+@route("/settings/theme", methods=["GET", "POST"])
+@admin_required
+def settings_theme():
+    """The look of the panel, the sign-in page and the customer portal, for everyone (themelib.py)."""
+    if request.method == "POST":
+        if request.form.get("reset"):
+            new, wrong = dict(themelib.DEFAULTS), []
+        else:
+            new, wrong = themelib.clean(request.form)
+        if wrong:
+            flash("Enter a colour as a hex value such as #6D28D9, and choose the rest from the lists. Nothing was saved.", "error")
+            return redirect(url_for("settings_theme"))
+        _save(new)
+        audit("settings_saved", "theme", "reset" if request.form.get("reset") else ", ".join("%s=%s" % (k[6:], v) for k, v in new.items()))
+        commit()
+        flash("The default look is back." if request.form.get("reset") else "Theme saved. Everyone sees it on their next page.", "success")
+        return redirect(url_for("settings_theme"))
+    return render_template("settings_theme.html", t=themelib.clean(cfg())[0], tab="theme", ready=themelib.READY, sides=themelib.SIDES,
+                           backs=themelib.BACKS, modes=themelib.MODES, font_names=[(k, v[0]) for k, v in themelib.FONTS.items()],
+                           corner_names=[(k, v[0]) for k, v in themelib.CORNERS.items()])
+
+
+@route("/settings/theme/preview")
+@admin_required
+def settings_theme_preview():
+    """The style of a choice that is not saved yet, for the Theme Settings page itself."""
+    view = themelib.view(request.args)
+    return jsonify(css=view["css"], name=view["name"])
 
 
 @route("/settings/software", methods=["GET", "POST"])

@@ -65,6 +65,8 @@ def context(sub, sessions):
     out["due"] = round(out["due_charges"] + out["due_package"], 2)
     out["open_tickets"] = q("SELECT COUNT(*) AS c FROM tickets WHERE subscriber_id = %s AND status IN ('open', 'pending')",
                             (sid,), one=True)["c"]
+    import mod_baki
+    out["baki"] = mod_baki.owed(sid)
     out["quota_gb"] = sub.get("quota_total_gb")
     last = q("SELECT * FROM radacct WHERE username = %s ORDER BY radacctid DESC LIMIT 1", (user,), one=True)
     out["last"] = last
@@ -253,6 +255,10 @@ def subscriber_transfer(sid):
     core.lock_customer(sid)
     sub = _sub(sid)
     to_user = request.form.get("to_user", "")
+    ask = mod_extras.transfer_question([sub], to_user)          # profit would move with the customer: shown first
+    if ask:
+        get_db().rollback()
+        return ask
     moved, why = mod_extras.transfer([sub], to_user)
     if why:
         get_db().rollback()
@@ -318,8 +324,25 @@ def subscriber_balance(sid):
     # the money comes out of a seller's balance (taking it back returns it to them): see core.balance_payer
     payer = core.balance_payer(sub)
     mine = bool(payer) and payer["id"] == g.me["id"]
-    if payer:
-        ok, have = core.seller_pays(amount, "Balance %s %s" % ("to" if amount > 0 else "back from", sub["username"]), uid=payer["id"])
+    moves, parts = amount, (None, None)
+    if payer and amount < 0:
+        # only what a seller paid in goes back to them; the bKash money the customer sent to the company never does, and only
+        # the Administrator may give it back to the customer (owner's rule, 2026-12-25). Taken in this order: the seller's
+        # money, cash the seller already holds (nothing to give back), the bKash money
+        import mod_subs
+        with get_db().cursor() as cur:
+            m = mod_subs.money_parts(cur, sid)
+        have = round(float(sub["balance"] or 0), 2)
+        if g.me["role"] != "admin" and -amount > have - m["direct"] + 0.001:
+            get_db().rollback()
+            flash("%.2f of this balance is bKash money the customer sent to the company. Only the administrator can give it back. "
+                  "You can take off at most %.2f. Nothing was changed." % (m["direct"], max(have - m["direct"], 0)), "error")
+            return back(sid)
+        seller = round(min(-amount, m["part"] - m["direct"]), 2)
+        direct = round(max(-amount - (have - m["direct"]), 0.0), 2)
+        moves, parts = -seller, (-round(seller + direct, 2), -direct)
+    if payer and moves:
+        ok, have = core.seller_pays(moves, "Balance %s %s" % ("to" if amount > 0 else "back from", sub["username"]), uid=payer["id"])
         if not ok:
             get_db().rollback()
             if mine:
@@ -342,8 +365,8 @@ def subscriber_balance(sid):
     method = dict(PAY_METHODS).get(request.form.get("method", ""))
     if method:
         note = "Payment (%s)%s%s" % (method, (" · TrxID %s" % trx) if trx else "", (" · " + note) if note else "")
-    lid = insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, seller_id) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                 (sid, amount, new, note[:255], g.me["username"], "topup" if amount > 0 else "", payer["id"] if payer else 0))
+    lid = insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, seller_id, seller_part, direct_part) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                 (sid, amount, new, note[:255], g.me["username"], "topup" if amount > 0 else "", payer["id"] if payer and moves else 0) + parts)
     try:
         core.bkash_bind(trx, "subledger", lid, amount)
     except core.TrxRefused as e:
@@ -357,7 +380,9 @@ def subscriber_balance(sid):
             appnotify.balance(cur, sid, amount, new, core.cfg().get("currency"), "%s:%s" % (sid, q(
                 "SELECT MAX(id) AS m FROM sub_ledger WHERE subscriber_id = %s", (sid,), one=True)["m"]), g.me["username"])
     commit()
-    moved = "" if not payer or mine else (" %.2f %s %s's balance." % (abs(amount), "came from" if amount > 0 else "went back to", payer["username"]))
+    moved = "" if not payer or mine or not moves else (" %.2f %s %s's balance." % (abs(moves), "came from" if amount > 0 else "went back to", payer["username"]))
+    if payer and amount < 0 and moves != amount:
+        moved += " %.2f did not go to a reseller: it was not paid from their balance." % (abs(amount) - abs(moves))
     flash(("%s: balance is now %.2f." % (sub["username"], new) if nxt else "Balance is now %.2f." % new) + moved, "success")
     return back(sid, "ledgers")
 
@@ -375,7 +400,7 @@ def subscriber_ledger_reverse(sid, lid):
         row = cur.fetchone()
         if row and row.get("sms_id"):
             get_db().rollback()
-            flash("This balance line came from an SMS payment: void the SMS payment (bKash SMS Payments) so the seller's credit comes back too.", "error")
+            flash("This balance line came from an SMS payment: void the SMS payment (bKash SMS Payments) so the SMS can be booked again.", "error")
             return _back(sid, "ledgers")
         if not row or row["kind"] != "topup" or float(row["amount"]) <= 0 or row["reversed_at"]:
             get_db().rollback()

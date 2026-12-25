@@ -1483,6 +1483,9 @@ CREATE TABLE IF NOT EXISTS void_lines (
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS voided_at DATETIME NULL;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS void_id INT UNSIGNED NULL;
 ALTER TABLE payment_credits ADD COLUMN IF NOT EXISTS voided_at DATETIME NULL;
+-- 'transfer': the profit of the running period that moved with a customer to another seller (mod_extras.running_profit; two rows, - and +).
+-- A void of the renewal takes both back, as any other profit row. It must stay above the views below, which copy the table's columns.
+ALTER TABLE payment_credits ADD COLUMN IF NOT EXISTS kind VARCHAR(16) NOT NULL DEFAULT '';
 
 -- S6 part 3: exact links written from now on. A collection receipt names its balance lines (sub_ledger.collection_id) and its renewal
 -- (payments.collection_id, already used for charge payments); collections.links_exact = 1 marks a receipt made with these links, so its
@@ -1506,6 +1509,40 @@ ALTER TABLE sub_ledger ADD COLUMN IF NOT EXISTS sms_id INT UNSIGNED NULL;
 -- the seller whose balance paid this balance line (panel_admins.id; 0 = nobody), so Reverse gives it back to the right one.
 -- NULL = a line written before this column.
 ALTER TABLE sub_ledger ADD COLUMN IF NOT EXISTS seller_id INT UNSIGNED NULL;
+-- what this line changes in the part of the balance that pays the seller's package cost (mod_subs.seller_money), written where the
+-- line itself does not tell it (a bKash SMS, voids); NULL = worked out from the line.
+ALTER TABLE sub_ledger ADD COLUMN IF NOT EXISTS seller_part DECIMAL(10,2) NULL;
+-- a booked bKash SMS goes to the customer's account only, never into a seller's balance (owner's rule, 2026-12-25). held_at: when it was
+-- booked that way (NULL: not booked, or booked before, when the seller was credited); seller_id: the seller whose customer paid it, so
+-- the company's income reports still count the money (db.SMS_INCOME_FROM).
+ALTER TABLE sms_payments ADD COLUMN IF NOT EXISTS held_at DATETIME NULL;
+ALTER TABLE sms_payments ADD COLUMN IF NOT EXISTS seller_id INT UNSIGNED NULL;
+ALTER TABLE sms_payments ADD KEY IF NOT EXISTS idx_held (held_at);
+-- the same for a customer's online bKash payment in the portal: the seller gets only the profit
+ALTER TABLE portal_payments ADD COLUMN IF NOT EXISTS held_at DATETIME NULL;
+ALTER TABLE portal_payments ADD COLUMN IF NOT EXISTS seller_id INT UNSIGNED NULL;
+ALTER TABLE portal_payments ADD KEY IF NOT EXISTS idx_held (held_at);
+-- of seller_part: the money the customer sent straight to the company (bKash SMS / online). Only the Administrator may take it
+-- off a balance, and it never goes into a seller's balance (mod_subs.money_parts).
+ALTER TABLE sub_ledger ADD COLUMN IF NOT EXISTS direct_part DECIMAL(10,2) NULL;
+-- Customer Baki: what a customer owes the seller who put in the money their balance lacked for a renewal (mod_baki.py)
+CREATE TABLE IF NOT EXISTS seller_dues (
+  id            INT UNSIGNED  NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  seller_id     INT UNSIGNED  NOT NULL,                 -- panel_admins.id: who put the money in
+  subscriber_id INT UNSIGNED  NOT NULL,
+  username      VARCHAR(64)   NOT NULL DEFAULT '',
+  payment_id    INT UNSIGNED  NOT NULL,                 -- the renewal
+  amount        DECIMAL(12,2) NOT NULL,
+  received      DECIMAL(12,2) NOT NULL DEFAULT 0,       -- what the seller has got back from the customer by hand
+  closed_at     DATETIME      NULL,                     -- when received reached the amount
+  closed_by     VARCHAR(64)   NOT NULL DEFAULT '',
+  voided_at     DATETIME      NULL,                     -- the renewal was voided: nothing is owed
+  created_at    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_by    VARCHAR(64)   NOT NULL DEFAULT '',
+  UNIQUE KEY uq_payment (payment_id),
+  KEY idx_seller (seller_id, closed_at),
+  KEY idx_sub (subscriber_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ALTER TABLE user_ledger ADD COLUMN IF NOT EXISTS sms_id INT UNSIGNED NULL;
 
 -- ============================================================================================================================

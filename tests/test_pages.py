@@ -337,7 +337,13 @@ def check_rules(flask_app, ids):
     # ---- sellers' dashboard: their own customers expiring within 7 days
     run("UPDATE subscribers SET expiry_date = CURDATE() + INTERVAL 3 DAY, status = 'active' WHERE username = 'uttara.shop'")
     run("UPDATE subscribers SET expiry_date = CURDATE() + INTERVAL 1 DAY, status = 'active' WHERE username = 'badda.jewel'")
+    _ex_old = one("SELECT expiry_time FROM subscribers WHERE username = 'uttara.shop'")["expiry_time"]
+    run("UPDATE subscribers SET expiry_time = '15:30' WHERE username = 'uttara.shop'")
     home = res.get("/").get_data(as_text=True)
+    run("UPDATE subscribers SET expiry_time = %s WHERE username = 'uttara.shop'", (_ex_old,))
+    check('class="exp-at">' + one("SELECT expiry_date FROM subscribers WHERE username = 'uttara.shop'")["expiry_date"].strftime("%d %b %Y")
+          + "<small>03:30 PM</small>" in home and ">Tomorrow</span>" in home,
+          "reseller dashboard: Expiring soon shows the date and time beside Today / Tomorrow")
     check("Expiring soon subscribers" in home and "uttara.shop" in home and "badda.jewel" in home and "by karim_sub" in home,
           "reseller dashboard lists their own and their sub-reseller's expiring customers")
     check("gulshan.office" not in home, "reseller dashboard does not show the admin's expiring customer")
@@ -458,8 +464,8 @@ def check_rules(flask_app, ids):
     activate(res, r, 1, payment="on", method="cash", amount=str(info["price"] + 50))
     sb, _, sp, _ = state(r)
     rb1 = float(one("SELECT balance FROM panel_admins WHERE id = %s", (ids["reseller"],))["balance"])
-    check(abs(rb1 - (rb0 - cost)) < 0.01 and abs(sb - 50) < 0.01,
-          "reseller activation: reseller pays %.2f, the customer's extra 50 goes to their balance" % cost)
+    check(abs(rb1 - (rb0 - cost - 50)) < 0.01 and abs(sb - 50) < 0.01,      # owner's rule, 2026-12-25: the extra is paid in
+          "reseller activation: reseller pays %.2f and the customer's extra 50, which goes to the customer's balance" % cost)
     activate(res, r, 3, payment="on", method="cash", amount="9999")
     check(abs(float(one("SELECT balance FROM panel_admins WHERE id = %s", (ids["reseller"],))["balance"]) - rb1) < 0.01,
           "reseller cannot activate an unallocated package")
@@ -732,7 +738,7 @@ def check_rules(flask_app, ids):
           and _bad.status_code == 400 and 'data-rate-src="/portal/rate"' in _home_ph and 'src="/portal/photo?v=' in _home_ph and _rm.status_code == 302 and pc.get("/portal/photo").status_code == 404,
           "portal: live speed chart data, and the customer can upload (PNG/JPG only) and remove their own photo")
 
-    # ---- a reseller's customer pays in the portal with bKash: money to the reseller's balance, reseller cost taken, renewed
+    # ---- a reseller's customer pays in the portal with bKash: renewed, the reseller gets only the profit (owner's rule, 2026-12-25)
     import bkash as _bk
     _sh = one("SELECT * FROM subscribers WHERE username = 'uttara.shop'")
     _res_before = float(one("SELECT balance FROM panel_admins WHERE id = %s", (ids["reseller"],))["balance"])
@@ -747,17 +753,18 @@ def check_rules(flask_app, ids):
     run("INSERT INTO portal_payments (subscriber_id, amount, fee, days, token, payment_id) VALUES (%s, %s, 0, 30, 'citok', 'CIPAY1')",
         (_sh["id"], _t["amount"]))
     _row = one("SELECT * FROM portal_payments WHERE token = 'citok'")
+    _led0 = one("SELECT COALESCE(MAX(id), 0) AS m FROM user_ledger")["m"]
     with flask_app.test_request_context("/portal"):
         _done = _bk.settle_portal(_row, {"trxID": "CITRX1", "amount": "%.2f" % _t["amount"]})
         _again = _bk.settle_portal(_row, {"trxID": "CITRX1", "amount": "%.2f" % _t["amount"]})
     _res_after = float(one("SELECT balance FROM panel_admins WHERE id = %s", (ids["reseller"],))["balance"])
     _sh2 = one("SELECT expiry_date, status FROM subscribers WHERE id = %s", (_sh["id"],))
-    _led = run_q("SELECT amount, method FROM user_ledger WHERE user_id = %s ORDER BY id DESC LIMIT 2", (ids["reseller"],))
+    _led = run_q("SELECT amount, method FROM user_ledger WHERE user_id = %s AND id > %s ORDER BY id", (ids["reseller"], _led0))
     check(_t["ok"] and _t["seller"] and "btn-bkash" in _terms_html and _done and not _again
           and abs(_res_after - (_res_before + _t["amount"] - _cost)) < 0.01
-          and sorted((float(r["amount"]), r["method"]) for r in _led) == sorted([(_t["amount"], "bkash"), (-_cost, "activation")])
+          and [(float(r["amount"]), r["method"]) for r in _led] == [(round(_t["amount"] - _cost, 2), "profit")]
           and _sh2["status"] == "active" and _sh2["expiry_date"] > (_sh["expiry_date"] or date.today()),
-          "a reseller's customer pays by bKash in the portal: reseller balance +%.2f -%.2f (cost), customer renewed, paid only once" % (_t["amount"], _cost))
+          "a reseller's customer pays by bKash in the portal: %.2f paid, the reseller gets what is left of it after their %.2f (cost), customer renewed, paid only once" % (_t["amount"], _cost))
     run("DELETE FROM settings WHERE skey IN ('bkash_on', 'bkash_key', 'bkash_secret', 'bkash_user', 'bkash_pass')")
     _slash = flask_app.test_client().get("/portal/")
     _junk = flask_app.test_client().get("/portal/nothing-here")
@@ -2565,8 +2572,40 @@ def check_rules(flask_app, ids):
     check('class="dash-v"' in _pd and "Needs attention" not in _pd and "Bandwidth usage" not in _pd and "Revenue &amp; collection" not in _pd
           and 'data-kind="donut"' not in _pd and "Customers by plan" in _pd and "Reports &amp; Statistics" in _pd,
           "dashboard: the violet layout, with no Needs attention, bandwidth, revenue or ring charts")
-    check('data-color="violet"' in _pd and all('data-color-set="%s"' % _c in _pd for _c in ("violet", "blue", "teal", "orange", "crimson"))
-          and "isp-color" in _pd, "dashboard: the panel colour picker offers five colours, violet first")
+    # Settings > Theme Settings (owner's request, 2026-12-24) in place of the colour buttons at the bottom of the dashboard
+    import themelib as _th
+    _tsave = lambda **k: adm.post("/settings/theme", data=dict(_th.DEFAULTS, _csrf="ci", **k))
+    _anon = flask_app.test_client()
+    _tpage = adm.get("/settings/theme").get_data(as_text=True)
+    _tlogin0 = _anon.get("/login").get_data(as_text=True)
+    check('data-color="violet"' in _pd and "data-color-set" not in _pd and 'href="/settings/theme"' in _tpage and 'type="color"' in _tpage
+          and 'name="theme_accent" value="#6D28D9"' in _tpage and 'data-color="violet"' in _tlogin0
+          and st.get("/settings/theme").status_code in (302, 403) and st.get("/settings/theme/preview").status_code in (302, 403)
+          and st.post("/settings/theme", data={"_csrf": "ci", "theme_accent": "#000000"}).status_code in (302, 403),
+          "Theme Settings: a page of Settings for the administrator only; violet is the default; no colour buttons on the dashboard")
+    _tprev = adm.get("/settings/theme/preview?theme_accent=%2300AEEF").get_json()
+    _tsave(theme_accent="00aeef", theme_side="custom", theme_side_hex="#123", theme_back="plain", theme_font="inter", theme_corners="round", theme_mode="dark")
+    _tset = {k: one("SELECT svalue FROM settings WHERE skey = %s", (k,))["svalue"] for k in _th.DEFAULTS}
+    _tpages = [adm.get("/").get_data(as_text=True), _anon.get("/login").get_data(as_text=True), adm.get("/settings/theme").get_data(as_text=True)]
+    _tsave(theme_accent="red;}</style>")
+    _tsave(theme_font="Comic Sans")
+    _tkept = one("SELECT svalue FROM settings WHERE skey = 'theme_accent'")["svalue"], one("SELECT svalue FROM settings WHERE skey = 'theme_font'")["svalue"]
+    run("UPDATE settings SET svalue = 'x</style>' WHERE skey IN ('theme_accent', 'theme_font', 'theme_mode')")
+    _tbad = _anon.get("/login").get_data(as_text=True)
+    adm.post("/settings/theme", data={"_csrf": "ci", "reset": "1"})
+    _treset = adm.get("/").get_data(as_text=True)
+    check(_tprev["name"] == "custom" and "background: #00AEEF" in _tprev["css"]
+          and _tset == {"theme_accent": "#00AEEF", "theme_side": "custom", "theme_side_hex": "#112233", "theme_back": "plain", "theme_font": "inter",
+                        "theme_corners": "round", "theme_mode": "dark"}
+          and all('data-color="custom"' in p and "background: #00AEEF" in p and "--side-bg: #112233" in p and '--font-name: "Inter"' in p
+                  and 'm="dark"' in p for p in _tpages)
+          and _tkept == ("#00AEEF", "inter") and "x</style>" not in _tbad and 'data-color="violet"' in _tbad and 'data-color="violet"' in _treset,
+          "Theme Settings: a hex colour, side menu, background, font, corners and mode reach the panel and the sign-in page; a wrong value is "
+          "not saved and never printed; Back to default " + repr((_tset, _tkept)))
+    _tcolours = ["#%02X%02X%02X" % (r, g_, b) for r in (0, 90, 180, 255) for g_ in (0, 90, 180, 255) for b in (0, 90, 180, 255)]
+    _tlow = [h for h in _tcolours for _l, _d in [_th._colour(h)] if min(_th.contrast(_l["accent"], "#FFFFFF"), _th.contrast(_l["text"], _l["bg"]),
+             _th.contrast(_d["accent"], _d["surface"]), _th.contrast(_d["on-accent"], _d["accent"]), _th.contrast(_th.ink_on(h), h)) < 4.5]
+    check(not _tlow, "Theme Settings: text, links and buttons stay readable (4.5:1) with any colour, light and dark " + repr(_tlow))
     run("DELETE FROM radacct WHERE acctuniqueid LIKE 'ci-pf%%-u'")
     run("DELETE FROM ip_pools WHERE name = 'ci-pool-full'")
     # ---- Bulk jobs: a bulk action is logged with what worked and the sessions it could not disconnect (queue again)
@@ -3901,11 +3940,13 @@ def check_rules(flask_app, ids):
           "bKash SMS: a mistyped ID (RM / NR / EN / RN- for RN) waits under Needs a match with the customer filled in, is never "
           "booked by itself, and one click books it; Rs / Tk amounts and plain words are not taken for IDs "
           + repr((_near_cases, _rt, (_rowt or {}).get("message"), _rt_none)))
-    # a reseller's customer: the reseller is credited with the money and pays their own package cost from it
+    # a reseller's customer (owner's rule, 2026-12-25): the money goes into the customer's account only; the reseller gets
+    # what is left of the price after their package cost, as profit
     _rsub = one("SELECT s.* FROM subscribers s JOIN user_plans up ON up.plan_id = s.plan_id AND up.user_id = %s "
                 "WHERE s.created_by = %s AND s.status = 'active' ORDER BY s.id LIMIT 1", (ids["reseller"], _res_name))
     _rbal0 = float(one("SELECT balance FROM panel_admins WHERE id = %s", (ids["reseller"],))["balance"])
     _cost = float(one("SELECT price FROM user_plans WHERE user_id = %s AND plan_id = %s", (ids["reseller"], _rsub["plan_id"]))["price"])
+    _rs_price = float(one("SELECT " + __import__("db").CUSTOMER_PRICE + " AS p FROM subscribers s WHERE s.id = %s", (_rsub["id"],))["p"])
     _r5 = _sms(_t1.replace("CIBK000001", "CIBK000005") % ("Rn%02d bill" % _rsub["id"])).get_json()   # words around it are fine
     _rbal1 = float(one("SELECT balance FROM panel_admins WHERE id = %s", (ids["reseller"],))["balance"])
     _res_page = client(ids["reseller"]).get("/settings/bkash-sms").status_code
@@ -3924,7 +3965,7 @@ def check_rules(flask_app, ids):
           and "RN999999" in _row4["message"]
           and _ap.status_code == 302 and abs(float(_b3["balance"]) - 30) < 0.01
           and one("SELECT status FROM sms_payments WHERE id = %s", (_row4["id"],))["status"] == "balance"
-          and _r5.get("status") == "renewed" and abs((_rbal1 - _rbal0) - (5000 - _cost)) < 0.01
+          and _r5.get("status") == "renewed" and abs((_rbal1 - _rbal0) - (_rs_price - _cost)) < 0.01
           and _res_page == 403 and 'href="/settings/bkash-sms"' in _bs_html
           and one("SELECT username FROM sms_payments WHERE trx_id = 'CIBK000001'")["username"] == _a["username"]
           and ('Subscriber ID</dt><dd class="mono sid">RN%02d<' % ids["portal_sub"]) in _portal_html

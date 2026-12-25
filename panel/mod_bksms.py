@@ -21,8 +21,9 @@ masked number is only a suggestion and waits for one click).
 
 Then, when the money plus the customer's balance covers the package price, the package is renewed (extra goes into
 their balance, a shortfall comes out of it, as in the Activation window); otherwise the money goes into their balance.
-A reseller's customer: the money is credited to the reseller first, and the reseller's package cost is taken from it,
-as with a portal bKash payment. Suspended customers are never switched back on by a payment: it goes to the balance.
+A reseller's customer: the money goes into the customer's account only, never into the reseller's balance. When it renews
+the package (now, by hand or by auto renew) the company keeps the reseller's package price and the rest goes to the
+reseller as profit (owner's rule, 2026-12-25; mod_subs.charge_seller). Suspended customers are never switched back on by a payment: it goes to the balance.
 Nothing else in the SMS is stored; other SMS the phone forwards are dropped."""
 import re
 import secrets
@@ -169,27 +170,13 @@ def find(p):
 
 
 # --------------------------------------------------------------------------------------------- crediting
-def _credit_seller(cur, sub, amount, trx, by, sms_id=None):
-    owner = q("SELECT id, username, role FROM panel_admins WHERE username = %s", (sub.get("created_by") or "",), one=True)
-    if not owner or owner["role"] not in core.SELLER_ROLES:
-        return None
-    cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s", (amount, owner["id"]))
-    cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (owner["id"],))
-    after = cur.fetchone()["balance"]
-    cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by, sms_id) "
-                "VALUES (%s, %s, %s, 'bkash', %s, %s, %s)",
-                (owner["id"], amount, after, ("Customer %s paid by bKash (SMS), %s" % (sub["username"], trx))[:255], by[:64], sms_id))
-    return cur.lastrowid
-
-
 def _to_balance(sub, amount, trx, by, why, sms_id=None):
     with get_db().cursor() as cur:
-        _credit_seller(cur, sub, amount, trx, by, sms_id)
         cur.execute("UPDATE subscribers SET balance = balance + %s WHERE id = %s", (amount, sub["id"]))
         cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sub["id"],))
         after = float(cur.fetchone()["balance"])
-        cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, sms_id) VALUES (%s, %s, %s, %s, %s, 'topup', %s)",
-                    (sub["id"], amount, after, ("bKash %s (SMS)" % trx)[:255], by[:64], sms_id))
+        cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, sms_id, seller_part, direct_part) VALUES (%s, %s, %s, %s, %s, 'topup', %s, %s, %s)",
+                    (sub["id"], amount, after, ("bKash %s (SMS)" % trx)[:255], by[:64], sms_id, amount, amount))
         try:
             import appnotify
             appnotify.balance(cur, sub["id"], amount, after, cfg().get("currency"), "bksms-" + trx, by)
@@ -227,12 +214,8 @@ def settle(row, sub, by):
             have = round(float(sub["balance"] or 0), 2)
             why = "%.2f + balance %.2f is less than the package price %.2f" % (amount, have, price)
             if price > 0 and amount + have >= price - 0.001:
-                with get_db().cursor() as cur:
-                    credit_id = _credit_seller(cur, sub, amount, trx, by)
                 res = mod_subs.activate_one(sub, plan, int(plan["validity_days"] or 30), False, "bKash", amount,
-                                            user_note=("bKash %s (SMS)" % trx), label="bKash SMS")
-                if res["ok"] and credit_id and g.get("last_payment"):
-                    core.x("UPDATE user_ledger SET payment_id = %s WHERE id = %s", (g.last_payment, credit_id))    # S6: a revert takes exactly this back
+                                            user_note=("bKash %s (SMS)" % trx), label="bKash SMS", held=True)
                 if res["ok"]:
                     status = "renewed"
                     msg = "Renewed until %s, %.2f paid%s" % (res["expiry"].strftime("%d %b %Y"), res["price"],
@@ -244,9 +227,10 @@ def settle(row, sub, by):
         if not status:
             status, msg = _to_balance(sub, amount, trx, by, why, row["id"])
         core.x("UPDATE sms_payments SET status = %s, message = %s, subscriber_id = %s, username = %s, payment_id = %s, "
-               "done_by = %s WHERE id = %s",
+               "done_by = %s, held_at = NOW(), seller_id = (SELECT a.id FROM panel_admins a WHERE a.username = %s AND a.role IN ("
+               + ",".join(["%s"] * len(core.SELLER_ROLES)) + ")) WHERE id = %s",
                (status, msg[:255], sub["id"], sub["username"], g.get("last_payment") if status == "renewed" else None,
-                by[:64], row["id"]))
+                by[:64], sub.get("created_by") or "") + tuple(core.SELLER_ROLES) + (row["id"],))
         audit("bkash_sms_" + status, sub["username"], "%.2f TrxID %s: %s" % (amount, trx, msg), who=by[:64])
         commit()
         return status, msg

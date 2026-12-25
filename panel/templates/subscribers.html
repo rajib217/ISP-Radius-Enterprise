@@ -273,7 +273,7 @@
         <p><b>1. Subscriber Balance:</b> activates only customers whose balance covers the package price (paid from the balance). Others are skipped.</p>
         <p><b>2. Cash received:</b> activates everyone and records the package price as cash received.</p>
         <p><b>3. Smart Payment:</b> uses the customer's balance when it covers the price, otherwise records cash received.</p>
-        {% if me.role in ('reseller', 'subreseller', 'retailer') %}<p>Your own package cost for each customer comes out of your balance, as with Activation.</p>{% endif %}
+        {% if me.role in ('reseller', 'subreseller', 'retailer') %}<p>Your own package cost for each customer comes out of your balance, as with Activation. What you already paid as a customer's balance is not taken again.</p>{% endif %}
         <p><b>Package:</b> "Current Package" renews each customer on their own package; pick a package to switch them all to it.</p></div></div>
       <div class="grid2">
         <div class="field"><label class="lbl" for="ma-plan">Packages <b class="req">*</b></label>

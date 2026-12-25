@@ -2824,6 +2824,493 @@ def t_s6_balance():
     f.done()
 
 
+def _act(sid, who=None, **kw):
+    """The Activation window: paid from the customer's balance unless method / amount say otherwise."""
+    name = one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+    return client(who or admin_id()).post("/subscribers/activate", data=dict(
+        {"_csrf": "ci", "username": name, "plan_id": str(X["plan"]["id"]), "payment": "on", "method": "balance", "cover_ok": "9999"}, **kw))
+
+
+@test("OWN.balance_paid_once", "owner's rule 2026-12-25 (a renewal from a balance the reseller already paid is not taken from the reseller again; money the reseller already holds still costs them; a void puts it all back)")
+def t_balance_paid_once():
+    f = Failures()
+    me, name = mk_reseller(1000)                                  # package cost 400, the customer pays 500
+
+    def state(sid):
+        return round(balance_of("panel_admins", me), 2), round(balance_of("subscribers", sid), 2)
+
+    def is_(label, sid, want):
+        f.expect(state(sid) == want, "%s: reseller, customer = %s, expected %s" % (label, state(sid), want))
+
+    def last(sid):
+        return one("SELECT id, cost, cost_paid, payer_id FROM payments WHERE subscriber_id=%s AND days_added>0 ORDER BY id DESC LIMIT 1", (sid,))
+
+    def topup(sid, amount, who=None):
+        client(who or admin_id()).post("/subscribers/%d/balance" % sid, data={"_csrf": "ci", "amount": str(amount)})
+
+    def reset(balance):
+        run("UPDATE panel_admins SET balance=%s WHERE id=%s", (balance, me))
+
+    # every way of renewing by hand from the balance: 500 paid in, then only the 100 profit comes back
+    ways = (("Renew", lambda s: _renew(s, amount="500", from_balance="1")), ("Activation", _act), ("Activation by the reseller", lambda s: _act(s, me)),
+            ("Mass Activation", lambda s: client(admin_id()).post("/subscribers/mass-activate", data={"_csrf": "ci", "ids": [str(s)], "plan_id": "current", "method": "balance"})))
+    for label, go in ways:
+        reset(500)                                                # nothing is left after the top-up: the renewal must still work
+        sid = cust("po", created_by=name)
+        topup(sid, 500, me if "reseller" in label else None)
+        is_(label + ", top-up", sid, (0, 500))
+        go(sid)
+        is_(label, sid, (100, 0))
+        p = last(sid)
+        f.expect(p and p["payer_id"] == me and float(p["cost"] or 0) == 400 and p["cost_paid"] == 0, "%s: payment row %s" % (label, p))
+        v = _void(p["id"]) if p else ("none", "")
+        f.expect(v[0] == "ok", "%s: void refused %s" % (label, v))
+        is_(label + ", void", sid, (0, 500))
+        go(sid)                                                   # the money given back by the void is still the reseller's
+        is_(label + ", again after the void", sid, (100, 0))
+        f.expect(_ledger_ok("user_ledger", "user_id", me) or label != "Renew", "the reseller's ledger chain is broken")
+
+    # part in cash: 300 in hand, 200 from the balance the reseller paid: 400 - 200 = 200 more
+    reset(1000)
+    s2 = cust("po", created_by=name)
+    topup(s2, 200)
+    _act(s2, method="cash", amount="300")
+    is_("part cash", s2, (600, 0))
+    _void(last(s2)["id"])
+    is_("part cash, void", s2, (800, 200))
+    # not enough for the rest: refused, nothing changes
+    reset(150)
+    _act(s2, method="cash", amount="300")
+    is_("the rest is not covered", s2, (150, 200))
+
+    # money the reseller did not pay in: the package cost is taken as before
+    reset(1000)
+    s3 = cust("po", created_by=name)
+    _act(s3, method="cash", amount="1000")                        # 500 extra in cash goes to the balance
+    is_("extra cash", s3, (100, 500))                             # 400 for the package, 500 paid in
+    p1 = last(s3)
+    _act(s3)
+    is_("renewal from extra cash", s3, (200, 0))
+    p3 = last(s3)
+    _void(p3["id"])
+    is_("renewal from extra cash, void", s3, (100, 500))
+    _void(p1["id"])
+    is_("extra cash, void", s3, (1000, 0))
+    reset(1000)
+    s4 = cust("po", created_by=name)
+    run("UPDATE subscribers SET balance=500 WHERE id=%s", (s4,))
+    run("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, sms_id) VALUES (%s,500,500,'bKash (SMS)','sms','topup',1)", (s4,))
+    _act(s4)
+    is_("renewal from an SMS booking of before this rule (the reseller has that money)", s4, (600, 0))
+    s5 = cust("po", created_by=name)
+    run("UPDATE subscribers SET balance=500 WHERE id=%s", (s5,))
+    run("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind) VALUES (%s,500,500,'old','admin','topup')", (s5,))
+    _act(s5)
+    is_("renewal from an old top-up by the administrator", s5, (700, 0))
+    # a mix: 300 from the reseller, 200 of extra cash the reseller already holds
+    reset(1000)
+    s6 = cust("po", created_by=name)
+    run("UPDATE subscribers SET balance=200 WHERE id=%s", (s6,))
+    run("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind) VALUES (%s,200,200,'Extra from activation payment (received 700.00, package 500.00)','admin','')", (s6,))
+    topup(s6, 300)
+    _act(s6)
+    is_("a mixed balance", s6, (600, 0))
+    # paid in cash with the reseller's money waiting: the balance is not used, so the cost is taken as before
+    reset(1000)
+    s7 = cust("po", created_by=name)
+    topup(s7, 500)
+    _act(s7, method="cash", amount="500")
+    is_("paid in cash", s7, (100, 500))
+    topup(s7, -500)                                                # taken back: nothing of the reseller's is left in it
+    is_("withdrawn", s7, (600, 0))
+    # a company customer: nobody is charged, as before
+    s8 = cust("po")
+    topup(s8, 500)
+    _act(s8)
+    is_("company customer", s8, (600, 0))
+    info = client(me).get("/subscribers/charge-info", query_string={"u": one("SELECT username u FROM subscribers WHERE id=%s", (s6,))["u"], "plan": X["plan"]["id"]}).get_json()
+    f.expect(info["charge"]["given"] == 0 and info["charge"]["cost"] == 400, "charge-info: %s" % (info,))
+    f.done()
+
+
+@test("OWN.balance_paid_once_upline", "owner's rule 2026-12-25 (a sub-reseller's customer: the sub-reseller gets the profit, the reseller above the margin, as auto renew does; a void takes both back)")
+def t_balance_paid_once_upline():
+    f = Failures()
+    up, _ = mk_reseller(0, cost=400)
+    sub_id, sub_name = mk_reseller(500, cost=450, profit=50)
+    run("UPDATE panel_admins SET role='subreseller', parent_id=%s WHERE id=%s", (up, sub_id))
+    sid = cust("pu", created_by=sub_name)
+
+    def state():
+        return tuple(round(balance_of(t, i), 2) for t, i in (("panel_admins", up), ("panel_admins", sub_id), ("subscribers", sid)))
+    client(admin_id()).post("/subscribers/%d/balance" % sid, data={"_csrf": "ci", "amount": "500"})
+    f.expect(state() == (0, 0, 500), "top-up: %s" % (state(),))
+    _act(sid)
+    f.expect(state() == (50, 50, 0), "renewal: %s" % (state(),))
+    pid = one("SELECT id FROM payments WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (sid,))["id"]
+    f.expect(_void(pid)[0] == "ok" and state() == (0, 0, 500), "void: %s" % (state(),))
+    f.done()
+
+
+@test("OWN.auto_renew_paid_once", "owner's rule 2026-12-25 (auto renew: the reseller's price is taken only when the balance is money they already hold: extra cash, or an SMS from before this rule)")
+def t_auto_renew_paid_once():
+    import maintenance
+    f = Failures()
+    me, name = mk_reseller(1000)                                  # package cost 400, the customer pays 500
+
+    def auto():
+        c = X["db"].connect()
+        try:
+            with c.cursor() as cur:
+                maintenance.subscriber_automation(c, cur)
+            c.commit()
+        finally:
+            c.close()
+
+    def state(sid):
+        return round(balance_of("panel_admins", me), 2), round(balance_of("subscribers", sid), 2)
+
+    def line(sid, amount, after, note, by="admin", kind="", sms=None):
+        run("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, sms_id) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+            (sid, amount, after, note, by, kind, sms))
+
+    def case(label, fill, start, want, paid, void=True):
+        run("UPDATE panel_admins SET balance=%s WHERE id=%s", (start, me))
+        sid = cust("ar", created_by=name)
+        fill(sid)
+        before = state(sid)
+        f.expect(before[1] == 500, "%s: set-up %s" % (label, before))
+        run("UPDATE subscribers SET auto_renew=1, status='active', expiry_date=CURDATE()-INTERVAL 1 DAY WHERE id=%s", (sid,))
+        auto()
+        f.expect(state(sid) == want, "%s: reseller, customer = %s, expected %s" % (label, state(sid), want))
+        p = one("SELECT id, cost, cost_paid FROM payments WHERE subscriber_id=%s AND note='Auto renew' ORDER BY id DESC LIMIT 1", (sid,))
+        if paid is None:
+            f.expect(p is None, "%s: it was renewed" % label)
+            f.expect(one("SELECT COUNT(*) c FROM audit_log WHERE action='auto_renew_failed' AND target=(SELECT username FROM subscribers WHERE id=%s)", (sid,))["c"] == 1,
+                     "%s: the reason is not in the audit log" % label)
+            run("UPDATE subscribers SET auto_renew=0 WHERE id=%s", (sid,))
+            return
+        f.expect(p and float(p["cost"]) == 400 and p["cost_paid"] == paid, "%s: payment %s" % (label, p))
+        run("UPDATE subscribers SET auto_renew=0 WHERE id=%s", (sid,))
+        f.expect(p and _void(p["id"])[0] == "ok" and state(sid) == before, "%s, void: %s, expected %s" % (label, state(sid), before))
+        run("UPDATE subscribers SET auto_renew=1, expiry_date=CURDATE()-INTERVAL 1 DAY WHERE id=%s", (sid,))
+        auto()                                                     # the money given back keeps what it was
+        f.expect(state(sid) == want, "%s, again after the void: %s, expected %s" % (label, state(sid), want))
+        run("UPDATE subscribers SET auto_renew=0 WHERE id=%s", (sid,))
+
+    def topup(sid):
+        client(admin_id()).post("/subscribers/%d/balance" % sid, data={"_csrf": "ci", "amount": "500"})
+
+    def sms(sid):
+        run("UPDATE subscribers SET balance=500 WHERE id=%s", (sid,))
+        line(sid, 500, 500, "bKash ABC1234567 (SMS)", "sms", "topup", 1)
+
+    def sms_old(sid):                                              # before sms_id and kind
+        run("UPDATE subscribers SET balance=500 WHERE id=%s", (sid,))
+        line(sid, 500, 500, "bKash ABC1234568 (SMS)", "sms")
+
+    def extra(sid):
+        _act(sid, method="cash", amount="1000")
+
+    def half(sid):                                                 # 200 by SMS, 300 from the reseller
+        run("UPDATE subscribers SET balance=200 WHERE id=%s", (sid,))
+        line(sid, 200, 200, "bKash ABC1234569 (SMS)", "sms", "topup", 1)
+        client(admin_id()).post("/subscribers/%d/balance" % sid, data={"_csrf": "ci", "amount": "300"})
+
+    def old_admin(sid):
+        run("UPDATE subscribers SET balance=500 WHERE id=%s", (sid,))
+        line(sid, 500, 500, "old", "admin", "topup")
+
+    def no_line(sid):
+        run("UPDATE subscribers SET balance=500 WHERE id=%s", (sid,))
+
+    case("the reseller's own money", topup, 500, (100, 0), 0)
+    case("an SMS booking", sms, 1000, (600, 0), 1)
+    case("an old SMS booking", sms_old, 1000, (600, 0), 1)
+    case("extra cash", extra, 1000, (200, 0), 0)                   # 400 and 500 with the first activation, 100 profit now
+    case("a mix", half, 1000, (600, 0), 0)                         # 300 paid in, 100 more now
+    case("an old top-up by the administrator", old_admin, 0, (100, 0), 0)
+    case("a balance with no ledger line", no_line, 0, (100, 0), 0)
+    case("an SMS booking, the reseller is short", sms, 399, (399, 500), None)
+    # by hand the answer is the same as by auto renew, for every kind of old balance
+    for label, by, note, want in (("old top-up by the reseller", name, "", 100), ("old extra cash taken by the reseller", name, "Extra from activation payment (received 1000.00, package 500.00)", 0)):
+        run("UPDATE panel_admins SET balance=%s WHERE id=%s", (0 if want else 400, me))
+        sid = cust("ar", created_by=name)
+        run("UPDATE subscribers SET balance=500 WHERE id=%s", (sid,))
+        line(sid, 500, 500, note, by)
+        _act(sid)
+        f.expect(state(sid) == (want, 0), "%s: %s" % (label, state(sid)))
+    for label, fill in (("an old top-up by the administrator, by hand", old_admin), ("a balance with no ledger line, by hand", no_line)):
+        run("UPDATE panel_admins SET balance=0 WHERE id=%s", (me,))
+        sid = cust("ar", created_by=name)
+        fill(sid)
+        _act(sid)
+        f.expect(state(sid) == (100, 0), "%s: %s" % (label, state(sid)))
+    f.done()
+
+
+@test("OWN.balance_short_from_seller", "owner's rule 2026-12-25 (a renewal by hand from a balance that is too low: the rest comes from the balance of the seller the customer belongs to; too little there, or a company customer: refused; a void puts it back)")
+def t_balance_short():
+    f = Failures()
+    me, name = mk_reseller(1000)                                  # package cost 400, the customer pays 500
+
+    def state(sid):
+        return round(balance_of("panel_admins", me), 2), round(balance_of("subscribers", sid), 2)
+
+    def renews(sid):
+        return one("SELECT COUNT(*) c FROM payments WHERE subscriber_id=%s AND days_added>0 AND voided_at IS NULL", (sid,))["c"]
+
+    def renew(sid):
+        client(admin_id()).post("/subscribers/%d/renew" % sid, data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash", "from_balance": "1", "cover_ok": "500"})
+
+    for label, go in (("Renew", renew), ("Activation", _act), ("Payment off", lambda s: _act(s, payment="")),
+                      ("by the reseller", lambda s: _act(s, me))):
+        for have, by, start, want in ((300, "reseller", 1000, 600),      # 300 + 200 put in = 500, 100 profit back
+                                      (300, "sms", 1000, 600),            # 200 put in, 200 more for the package cost
+                                      (0, "", 1000, 600), (0, "", 400, 0)):
+            tag = "%s, %s from %s" % (label, have, by or "nobody")
+            run("UPDATE panel_admins SET balance=%s WHERE id=%s", (start, me))
+            sid = cust("sh", created_by=name)
+            if by == "reseller":
+                client(admin_id()).post("/subscribers/%d/balance" % sid, data={"_csrf": "ci", "amount": "300"})
+            elif by:
+                run("UPDATE subscribers SET balance=300 WHERE id=%s", (sid,))
+                run("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, sms_id) VALUES (%s,300,300,'bKash A (SMS)','sms','topup',1)", (sid,))
+            before = state(sid)
+            top = one("SELECT COALESCE(MAX(id),0) m FROM user_ledger")["m"]
+            go(sid)
+            f.expect(state(sid) == (want, 0) and renews(sid) == 1, "%s: %s, expected %s" % (tag, state(sid), want))
+            lines = allq("SELECT amount, balance_after FROM user_ledger WHERE user_id=%s AND id>%s ORDER BY id", (me, top))
+            f.expect(lines and float(lines[-1]["amount"]) == have - 500 and float(lines[-1]["balance_after"]) == want
+                     and abs(before[0] + sum(float(r["amount"]) for r in lines) - want) < 0.01
+                     and all(float(r["balance_after"]) >= 0 for r in lines), "%s: the reseller's ledger %s" % (tag, lines))
+            f.expect(_ledger_ok("sub_ledger", "subscriber_id", sid), "%s: the customer's ledger chain" % tag)
+            p = one("SELECT id, amount, from_balance, method, cost FROM payments WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (sid,))
+            f.expect(p and float(p["amount"]) == 500 and float(p["from_balance"]) == have and p["method"] == "balance" and float(p["cost"]) == 400, "%s: payment %s" % (tag, p))
+            f.expect(p and _void(p["id"])[0] == "ok" and state(sid) == before, "%s, void: %s, expected %s" % (tag, state(sid), before))
+        # the reseller cannot cover it: nothing changes
+        run("UPDATE panel_admins SET balance=399 WHERE id=%s", (me,))
+        s2 = cust("sh", created_by=name)
+        go(s2)
+        f.expect(state(s2) == (399, 0) and renews(s2) == 0, "%s, reseller short: %s" % (label, state(s2)))
+        if "reseller" not in label:                                # a company customer has nobody to cover it
+            s3 = cust("sh", balance=300)
+            go(s3)
+            f.expect(renews(s3) == 0 and balance_of("subscribers", s3) == 300, "%s: a company customer with a low balance was renewed" % label)
+    # money received by hand that is too little is still refused (nothing is taken from the reseller silently)
+    run("UPDATE panel_admins SET balance=1000 WHERE id=%s", (me,))
+    s4 = cust("sh", created_by=name)
+    _act(s4, method="cash", amount="300")
+    f.expect(state(s4) == (1000, 0) and renews(s4) == 0, "part cash: %s" % (state(s4),))
+    # Mass Activation from the balance still skips customers whose balance is too low
+    client(admin_id()).post("/subscribers/mass-activate", data={"_csrf": "ci", "ids": [str(s4)], "plan_id": "current", "method": "balance"})
+    f.expect(state(s4) == (1000, 0) and renews(s4) == 0, "mass: %s" % (state(s4),))
+    f.done()
+
+
+@test("OWN.extra_cash_paid_in", "owner's rule 2026-12-25 (cash beyond the price goes into the customer's balance and is taken from the reseller at once, in Activation and in a collection: a reseller cannot make balance out of cash that never came; too little there: refused; voids put it back)")
+def t_extra_cash():
+    f = Failures()
+    me, name = mk_reseller(6000)                                  # package cost 400, the customer pays 500
+
+    def is_(label, sid, want):
+        got = (round(balance_of("panel_admins", me), 2), round(balance_of("subscribers", sid), 2))
+        f.expect(got == want, "%s: reseller, customer = %s, expected %s" % (label, got, want))
+        f.expect(_ledger_ok("sub_ledger", "subscriber_id", sid) and _ledger_ok("user_ledger", "user_id", me), "%s: a ledger chain is broken" % label)
+
+    # the way it could be misused: 5500 "received", then 5000 taken off the balance again
+    s1 = cust("ex", created_by=name)
+    _act(s1, me, method="cash", amount="5500")
+    is_("5500 typed by the reseller", s1, (600, 5000))
+    client(me).post("/subscribers/%d/balance" % s1, data={"_csrf": "ci", "amount": "-5000"})
+    is_("taken off again", s1, (5600, 0))
+    # too little for the extra: nothing changes, not even the package cost
+    me, name = mk_reseller(600)
+    s2 = cust("ex", created_by=name)
+    _act(s2, method="cash", amount="800")
+    is_("the reseller cannot pay the extra in", s2, (600, 0))
+    f.expect(days_left(s2) < 0, "it was renewed all the same")
+    # old extra cash (the reseller was never debited): taking it off gives them nothing
+    s3 = cust("ex", created_by=name)
+    run("UPDATE subscribers SET balance=700 WHERE id=%s", (s3,))
+    run("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s,700,700,'Extra from activation payment (received 1200.00, package 500.00)',%s)", (s3, name))
+    client(me).post("/subscribers/%d/balance" % s3, data={"_csrf": "ci", "amount": "-700"})
+    is_("old extra cash taken off", s3, (600, 0))
+    # a collection that does not cover the package: the money waits in the balance, paid in by the reseller
+    s4 = cust("ex", created_by=name)
+    client(admin_id()).post("/collect/%d" % s4, data={"_csrf": "ci", "form_token": uniq("ex"), "method": "cash", "amount": "300"})
+    is_("collection of 300", s4, (300, 300))
+    v = _fn_void("void_collection", one("SELECT id FROM collections WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (s4,))["id"], "typed by mistake")
+    f.expect(v[0] == "ok", "the receipt could not be voided: %s" % (v,))
+    is_("collection of 300, void", s4, (600, 0))
+    # a company customer: nobody is debited
+    s5 = cust("ex")
+    _act(s5, method="cash", amount="700")
+    is_("a company customer", s5, (600, 200))
+    f.done()
+
+
+@test("OWN.sms_withdraw", "owner's rule 2026-12-25 (bKash money the customer sent to the company, by SMS or online, never goes into a reseller's balance: a reseller cannot take it off, the administrator can; what the reseller paid in still goes back)")
+def t_sms_withdraw():
+    f = Failures()
+    me, name = mk_reseller(1000)
+
+    def is_(label, sid, want):
+        got = (round(balance_of("panel_admins", me), 2), round(balance_of("subscribers", sid), 2))
+        f.expect(got == want, "%s: reseller, customer = %s, expected %s" % (label, got, want))
+
+    def move(who, sid, amount):
+        client(who).post("/subscribers/%d/balance" % sid, data={"_csrf": "ci", "amount": str(amount)})
+
+    s1 = cust("wd", created_by=name)
+    _sms_pay(s1, new_trx(), 300)
+    move(me, s1, -300)
+    is_("the reseller takes the SMS money", s1, (1000, 300))
+    move(me, s1, 200)
+    is_("200 paid in", s1, (800, 500))
+    move(me, s1, -201)
+    is_("the reseller takes 201", s1, (800, 500))
+    move(me, s1, -150)
+    is_("the reseller takes 150 of their own", s1, (950, 350))
+    move(admin_id(), s1, -250)                                    # 50 is the reseller's, 200 is bKash money
+    is_("the administrator takes 250", s1, (1000, 100))
+    move(admin_id(), s1, -100)
+    is_("the administrator takes the rest", s1, (1000, 0))
+    # a renewal uses the bKash money first; what is left is the reseller's own; a void puts both back
+    s2 = cust("wd", created_by=name)
+    _sms_pay(s2, new_trx(), 300)
+    move(me, s2, 400)
+    _act(s2)
+    is_("renewed from both", s2, (700, 200))                      # 600 + 100 profit
+    move(me, s2, -200)
+    is_("the reseller takes what is left", s2, (900, 0))
+    move(me, s2, 200)
+    _void(one("SELECT id FROM payments WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (s2,))["id"])
+    is_("void", s2, (600, 700))
+    move(me, s2, -500)
+    is_("after the void the reseller cannot take the SMS money", s2, (600, 700))
+    move(me, s2, -400)
+    is_("after the void the reseller takes 400", s2, (1000, 300))
+    f.done()
+
+
+@test("OWN.portal_profit_only", "owner's rule 2026-12-25 (a customer's online bKash payment: the reseller gets one line, the profit, not the money and then the cost; income still counts it; a void puts it back, the money becomes the customer's and is still the company's)")
+def t_portal_profit():
+    f = Failures()
+    db = X["db"]
+    me, name = mk_reseller(1000)
+
+    def is_(label, sid, want):
+        got = (round(balance_of("panel_admins", me), 2), round(balance_of("subscribers", sid), 2))
+        f.expect(got == want, "%s: reseller, customer = %s, expected %s" % (label, got, want))
+
+    def direct():
+        return round(float(one("SELECT COALESCE(SUM(sp.amount),0) t " + db.DIRECT_INCOME_FROM)["t"]), 2)
+
+    inc = direct()
+    s1 = cust("pp", created_by=name)
+    row = _portal_pay(s1, new_trx())
+    is_("paid online", s1, (1100, 0))
+    lines = [(float(r["amount"]), r["method"]) for r in allq("SELECT amount, method FROM user_ledger WHERE user_id=%s ORDER BY id", (me,))]
+    f.expect(lines == [(100.0, "profit")], "the reseller's ledger: %s" % lines)
+    f.expect(direct() == inc + 500, "income moved by %s" % (direct() - inc))
+    page = client(admin_id()).get("/cashflow")
+    f.expect(page.status_code == 200 and "online bKash from customer" in page.get_data(as_text=True), "Cashflow does not list it (HTTP %s)" % page.status_code)
+    f.expect(_void(row["payment_ref"])[0] == "ok", "void refused")
+    is_("void", s1, (1000, 500))
+    f.expect(direct() == inc + 500, "the money is still the company's: income moved by %s" % (direct() - inc))
+    client(me).post("/subscribers/%d/balance" % s1, data={"_csrf": "ci", "amount": "-500"})
+    is_("the reseller cannot take it", s1, (1000, 500))
+    _act(s1)
+    is_("renewed from it", s1, (1100, 0))
+    s2 = cust("pp", created_by=name)
+    row = _portal_pay(s2, new_trx())
+    f.expect(_void(row["payment_ref"], refund_outside=True)[0] == "ok", "void with a refund outside refused")
+    is_("repaid outside", s2, (1100, 0))
+    f.expect(direct() == inc + 500, "money repaid outside is still income")
+    # the seller's price is above what was paid and their balance is empty: the customer who paid is renewed all the same
+    run("UPDATE user_plans SET price=600 WHERE user_id=%s", (me,))
+    run("UPDATE panel_admins SET balance=0 WHERE id=%s", (me,))
+    s3 = cust("pp", created_by=name)
+    _portal_pay(s3, new_trx())
+    f.expect(days_left(s3) > 0, "a customer who paid was not renewed")
+    is_("price above the payment", s3, (0, 0))
+    f.done()
+
+
+@test("OWN.customer_baki", "owner's request 2026-12-25 (what a seller puts in for a customer is written as Customer Baki, only after it was confirmed; received in parts, by its own seller or the administrator only; a void closes it)")
+def t_customer_baki():
+    f = Failures()
+    me, name = mk_reseller(1000)
+    other, _n = mk_reseller(1000)
+    s1 = cust("bk", created_by=name)
+    due = lambda sid: one("SELECT * FROM seller_dues WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (sid,))
+    # not confirmed, or another amount confirmed: nothing happens
+    for ok in ("", "499"):
+        _act(s1, cover_ok=ok)
+        client(admin_id()).post("/subscribers/%d/renew" % s1, data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash", "from_balance": "1", "cover_ok": ok})
+    f.expect(balance_of("panel_admins", me) == 1000 and days_left(s1) < 0 and not due(s1), "renewed without the confirmation")
+    client(admin_id()).post("/subscribers/%d/balance" % s1, data={"_csrf": "ci", "amount": "200"})
+    _act(s1, cover_ok="300")
+    d = due(s1)
+    f.expect(d and d["seller_id"] == me and float(d["amount"]) == 300 and balance_of("panel_admins", me) == 600, "the baki: %s, reseller %s" % (d, balance_of("panel_admins", me)))
+    page = client(me).get("/baki").get_data(as_text=True)
+    f.expect(d["username"] in page and d["username"] in client(admin_id()).get("/baki").get_data(as_text=True), "it is not in the list")
+    f.expect(d["username"] not in client(other).get("/baki").get_data(as_text=True), "another reseller sees it")
+    f.expect("Customer Baki" in client(me).get("/subscribers/%d" % s1).get_data(as_text=True), "the customer's page does not say it")
+    pay = lambda who, amount: client(who).post("/baki/%d/received" % d["id"], data={"_csrf": "ci", "amount": str(amount)}).status_code
+    f.expect(pay(other, 100) == 403, "another reseller could close it")
+    pay(me, 301)
+    f.expect(float(due(s1)["received"]) == 0, "more than owed was accepted")
+    pay(me, 100)
+    f.expect(float(due(s1)["received"]) == 100 and not due(s1)["closed_at"], "part payment: %s" % due(s1))
+    pay(admin_id(), 200)
+    pay(me, 50)
+    f.expect(float(due(s1)["received"]) == 300 and due(s1)["closed_at"] and balance_of("panel_admins", me) == 600, "closing it: %s" % due(s1))
+    s2 = cust("bk", created_by=name)
+    client(admin_id()).post("/subscribers/%d/renew" % s2, data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash", "from_balance": "1", "cover_ok": "500"})
+    f.expect(due(s2) and float(due(s2)["amount"]) == 500, "Renew wrote no baki")
+    _void(due(s2)["payment_id"])
+    f.expect(due(s2)["voided_at"] and due(s2)["username"] not in client(me).get("/baki").get_data(as_text=True), "a voided renewal is still owed")
+    f.done()
+
+
+@test("OWN.double_charge_list", "owner's request 2026-12-25 (the list of renewals taken from a reseller twice under the old rule: right rows and amounts, administrator only, changes nothing)")
+def t_double_list():
+    f = Failures()
+    me, name = mk_reseller(1000)
+
+    def old(sid, lines, have):
+        """lines of the ledger as the old release wrote them, then its renewal: the full cost taken, cost_paid = 1."""
+        bal = 0
+        for amount, note, by, kind, seller in lines:
+            bal += amount
+            run("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, seller_id, created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,NOW()-INTERVAL 2 DAY)", (sid, amount, bal, note, by, kind, seller))
+        run("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s,%s,%s,'Activation +30 days','admin')", (sid, -have, bal - have))
+        return run("INSERT INTO payments (subscriber_id, username, amount, days_added, method, received_by, payer_id, cost, from_balance, cost_paid) "
+                   "VALUES (%s,(SELECT username FROM subscribers WHERE id=%s),500,30,'balance','admin',%s,400,%s,1)", (sid, sid, me, have))
+
+    paid = old(cust("db", created_by=name), [(500, "", name, "topup", None)], 500)
+    rule = old(cust("db", created_by=name), [(700, "", "admin", "topup", me)], 500)
+    mix = old(cust("db", created_by=name), [(200, "", name, "topup", me), (300, "bKash X (SMS)", "sms", "topup", None)], 500)
+    old(cust("db", created_by=name), [(500, "", "admin", "topup", 0)], 500)                # nobody paid it in
+    old(cust("db", created_by=name), [(500, "Extra from activation payment (received 1000.00, package 500.00)", name, "", None)], 500)
+    now = cust("db", created_by=name)                                                      # today's rule: not a double charge
+    client(admin_id()).post("/subscribers/%d/balance" % now, data={"_csrf": "ci", "amount": "500"})
+    _act(now)
+    before = (balance_of("panel_admins", me), one("SELECT COUNT(*) c FROM user_ledger")["c"])
+    import csv as _csv
+    import io as _io
+    r = client(admin_id()).get("/double-charges.csv?seller=" + name)
+    got = {int(x["payment"]): float(x["to_give_back"]) for x in _csv.DictReader(_io.StringIO(r.get_data(as_text=True).lstrip("\ufeff")))}
+    f.expect(got == {paid: 500.0, rule: 500.0, mix: 200.0}, "the list: %s, expected %s" % (got, {paid: 500.0, rule: 500.0, mix: 200.0}))
+    page = client(admin_id()).get("/double-charges")
+    f.expect(page.status_code == 200 and name in page.get_data(as_text=True), "the page: HTTP %s" % page.status_code)
+    f.expect(client(me).get("/double-charges").status_code == 403 and client(me).get("/double-charges.csv").status_code == 403, "a reseller can open it")
+    f.expect(before == (balance_of("panel_admins", me), one("SELECT COUNT(*) c FROM user_ledger")["c"]), "opening the list moved money")
+    f.done()
+
+
 @test("S6.void_refusals", "S6 part 2 / D-S6-3 (every unsafe void is refused and changes nothing: not the last payment, expiry changed since, balance spent, no revert data, a collection's payment, a gateway payment, a short reason)")
 def t_s6_refusals():
     f = Failures()
@@ -2900,6 +3387,114 @@ def t_profile_transfer():
     f.expect(one("SELECT seller s FROM tickets WHERE id=%s", (tk,))["s"] == b_name, "the open ticket did not follow the customer")
     f.expect(one("SELECT COUNT(*) n FROM payments")["n"] == pays, "a transfer wrote a payment")
     f.expect(one("SELECT COUNT(*) n FROM audit_log WHERE action='subscribers_transferred' AND target=%s", (b_name,))["n"] >= 1, "no audit line")
+    f.done()
+
+
+@test("OWN.transfer_profit", "owner's rule 2026-12-25 (a customer moved to another reseller: the profit of the running period goes along, all of it in the first 3 days, half later; asked first; never the package price; none for the office, an ended period or an open baki; a void gives it back)")
+def t_transfer_profit():
+    from datetime import date, timedelta
+    f = Failures()
+    adm = client(admin_id())
+    a, an = mk_reseller(5000)
+    b, bn = mk_reseller(5000)
+    c, cn = mk_reseller(5000)
+    bal = lambda: (balance_of("panel_admins", a), balance_of("panel_admins", b), balance_of("panel_admins", c))
+    owner = lambda sid: one("SELECT created_by o FROM subscribers WHERE id=%s", (sid,))["o"]
+    last = lambda sid: one("SELECT id FROM payments WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (sid,))["id"]
+
+    def post(sid, to, **kw):
+        return adm.post("/subscribers/%d/transfer" % sid, data=dict({"_csrf": "ci", "to_user": to}, **kw))
+
+    def aged(sid, days):
+        run("UPDATE payments SET period_to=period_to-INTERVAL %s DAY, paid_at=paid_at-INTERVAL %s DAY WHERE id=%s", (days, days, last(sid)))
+        run("UPDATE subscribers SET expiry_date=expiry_date-INTERVAL %s DAY WHERE id=%s", (days, sid))
+
+    def paid(days=0, by=an):
+        sid = cust("tp", created_by=by)
+        _act(sid, method="cash", amount="500")
+        f.expect(days_left(sid) >= 27, "set-up: not renewed")
+        aged(sid, days)
+        return sid
+
+    def moved(what, before, da, db_, dc=0):
+        now = bal()
+        got = tuple(round(n - o, 2) for n, o in zip(now, before))
+        f.expect(got == (da, db_, dc), "%s: balances moved by %s, expected %s" % (what, got, (da, db_, dc)))
+
+    # asked first; a wrong total is asked again; then all of it up to day 3
+    for days, share in ((0, 100), (3, 100), (4, 50), (20, 50)):
+        sid = paid(days)
+        was = bal()
+        page = post(sid, bn).get_data(as_text=True)
+        f.expect('name="share"' in page and 'value="%.2f"' % share in page and owner(sid) == an, "day %d: not asked with %s" % (days, share))
+        post(sid, bn, share="yes", share_ok="1.00")
+        moved("day %d before the answer" % days, was, 0, 0)
+        f.expect(owner(sid) == an, "moved with a total the person did not see")
+        r = post(sid, bn, share="yes", share_ok="%.2f" % share)
+        moved("day %d" % days, was, -share, share)
+        f.expect(r.status_code == 302 and owner(sid) == bn, "day %d: not transferred" % days)
+        post(sid, bn, share="yes", share_ok="%.2f" % share)
+        moved("day %d, sent twice" % days, was, -share, share)
+    for uid in (a, b):
+        rows = allq("SELECT amount, balance_after FROM user_ledger WHERE user_id=%s ORDER BY id", (uid,))
+        run_bal = balance_of("panel_admins", uid)
+        f.expect(rows and abs(float(rows[-1]["balance_after"]) - run_bal) < 0.01, "the ledger does not end at the balance")
+    # moved on: half of what the present seller holds; a void puts everything back
+    was = bal()
+    post(sid, cn, share="yes", share_ok="25.00")
+    moved("moved on", was, 0, -25, 25)
+    r = _void(last(sid))
+    f.expect(r[0] == "ok", "void refused: %s" % (r,))
+    moved("void after two transfers", was, 400 + 50, -50, 0)
+    # a wrong transfer undone the same day
+    sid = paid(20)
+    was = bal()
+    post(sid, bn, share="yes", share_ok="50.00")
+    post(sid, an, share="yes", share_ok="50.00")
+    moved("there and back the same day", was, 0, 0)
+    # without the profit, to the office, an ended period, an open baki: only the customer moves
+    was = bal()
+    post(sid, bn, share="no")
+    f.expect(owner(sid) == bn, "not transferred without the profit")
+    sid = paid(1)
+    was2 = bal()
+    office = one("SELECT username u FROM panel_admins WHERE id=%s", (admin_id(),))["u"]
+    post(sid, office)
+    f.expect(owner(sid) == office, "not transferred to the office")
+    moved("to the office", was2, 0, 0)
+    sid = paid(1)
+    run("UPDATE subscribers SET expiry_date=CURDATE()-INTERVAL 1 DAY WHERE id=%s", (sid,))
+    was2 = bal()
+    post(sid, bn)
+    f.expect(owner(sid) == bn, "an ended customer was not transferred")
+    moved("ended period", was2, 0, 0)
+    sid = cust("tp", created_by=an)
+    _act(sid)
+    was2 = bal()
+    post(sid, bn)
+    f.expect(owner(sid) == bn and one("SELECT 1 x FROM seller_dues WHERE subscriber_id=%s", (sid,)), "the customer with baki was not transferred")
+    moved("open baki", was2, 0, 0)
+    # the giver's balance is too low: nothing moves
+    d, dn = mk_reseller(400)
+    sid = paid(1, dn)
+    post(sid, bn, share="yes", share_ok="100.00")
+    f.expect(owner(sid) == dn and balance_of("panel_admins", d) == 0, "transferred although the balance is too low")
+    # several at once from the list: the same question and the same amounts
+    s1, s2 = paid(1), paid(9)
+    was = bal()
+    many = {"_csrf": "ci", "action": "transfer", "to_user": bn, "ids": [str(s1), str(s2)]}
+    page = adm.post("/subscribers/bulk", data=many).get_data(as_text=True)
+    f.expect('value="150.00"' in page and page.count('name="ids"') == 2 and owner(s1) == an, "the list did not ask")
+    adm.post("/subscribers/bulk", data=dict(many, share="yes", share_ok="150.00"))
+    moved("two from the list", was, -150, 150)
+    f.expect(owner(s1) == bn and owner(s2) == bn, "the list did not transfer both")
+    # the profit report follows
+    import mod_reports
+    with X["app"].test_request_context("/"):
+        X["core"].g.me = {"id": admin_id(), "username": office, "role": "admin"}
+        today = date.today()
+        got = {r["id"]: r["below"] for r in mod_reports._credit_rows((today - timedelta(days=60), today))}
+    f.expect(got.get(a, 0) < 0 < got.get(b, 0), "the profit report does not show the moved profit: %s, %s" % (got.get(a), got.get(b)))
     f.done()
 
 
@@ -3290,13 +3885,27 @@ def t_s6_e3():
     s2 = cust("e3b", created_by=rname)
     bal_r = balance_of("panel_admins", rid)
     row2 = portal(s2, new_trx())
-    link = one("SELECT id, user_id, amount FROM user_ledger WHERE payment_id=%s AND amount>0", (row2["payment_ref"],))
-    f.expect(link is not None and link["user_id"] == rid, "set-up: the seller's credit does not name the renewal: %s" % (link,))
+    f.expect(abs(balance_of("panel_admins", rid) - bal_r - 100) < 0.01, "set-up: the seller did not get just the profit")      # owner's rule 2026-12-25
+
+    def as_before(row):
+        """The same renewal as the release before 2026-12-25 wrote it: the seller credited with 500 (named by its link), then charged 400."""
+        run("UPDATE portal_payments SET held_at=NULL, seller_id=NULL WHERE id=%s", (row["id"],))
+        run("UPDATE payments SET cost_paid=1 WHERE id=%s", (row["payment_ref"],))
+        run("DELETE FROM payment_credits WHERE payment_id=%s", (row["payment_ref"],))
+        run("UPDATE user_ledger SET amount=500, balance_after=balance_after+400, method='bkash', payment_id=%s WHERE user_id=%s ORDER BY id DESC LIMIT 1", (row["payment_ref"], rid))
+        run("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) VALUES (%s,-400,%s,'activation','old','portal')", (rid, balance_of("panel_admins", rid)))
     r2 = _void(row2["payment_ref"], "seller customer refund")
     f.expect(r2[0] == "ok", "void refused: %s" % (r2,))
     f.expect(abs(balance_of("panel_admins", rid) - bal_r) < 0.01, "the seller's credit and cost were not both undone (%.2f, was %.2f)" % (balance_of("panel_admins", rid), bal_r))
+    s4 = cust("e3d", created_by=rname)
+    row4 = portal(s4, new_trx())
+    as_before(row4)
+    r4 = _void(row4["payment_ref"], "a renewal of the release before")
+    f.expect(r4[0] == "ok" and abs(balance_of("panel_admins", rid) - bal_r) < 0.01 and abs(balance_of("subscribers", s4) - 500) < 0.01,
+             "a renewal of the release before: %s, seller %.2f (was %.2f)" % (r4, balance_of("panel_admins", rid), bal_r))
     s3 = cust("e3c", created_by=rname)
     row3 = portal(s3, new_trx())
+    as_before(row3)
     run("UPDATE user_ledger SET payment_id=NULL WHERE payment_id=%s", (row3["payment_ref"],))      # made before the links
     st = _void_state2()
     r3 = _void(row3["payment_ref"], "old gateway renewal")
@@ -3431,6 +4040,7 @@ def t_s6_sms_renewal():
     f.expect(row is not None and row["status"] == "renewed" and days_left(wrong) >= 27, "set-up: the SMS did not renew the customer (%s)" % (row and row["status"],))
     r = _fn_void("void_sms", row["id"], "booked for the wrong customer")
     f.expect(r[0] == "ok", "void refused: %s" % (r,))
+    f.expect(abs(balance_of("subscribers", wrong)) < 0.01, "the wrong customer kept the money (%.2f) although the SMS can be booked again" % balance_of("subscribers", wrong))
     back = one("SELECT status, subscriber_id, payment_id FROM sms_payments WHERE id=%s", (row["id"],))
     f.expect(back["status"] == "unmatched" and back["subscriber_id"] is None and back["payment_id"] is None, "the SMS is not back under 'Needs a match': %s" % (back,))
     f.expect(days_left(wrong) < 0, "the wrong customer is still renewed")
@@ -3439,6 +4049,107 @@ def t_s6_sms_renewal():
     client(admin_id()).post("/settings/bkash-sms/%d/apply" % row["id"], data={"_csrf": "ci", "username": uname})
     f.expect(days_left(right) >= 27 and one("SELECT status FROM sms_payments WHERE id=%s", (row["id"],))["status"] == "renewed", "the SMS could not be booked for the right customer")
     f.expect(one("SELECT COUNT(*) c FROM trx_claims WHERE trx_norm=%s", (trx,))["c"] == 1, "the TrxID has not exactly one claim")
+    f.done()
+
+
+@test("OWN.sms_customer_only", "owner's rule 2026-12-25 (a bKash SMS goes to the customer's account only: the seller gets just the profit when it renews; a void puts it back; the company's income still counts it, and never a seller's profit)")
+def t_sms_customer_only():
+    import dailyreport
+    import maintenance
+    f = Failures()
+    db = X["db"]
+    me, name = mk_reseller(1000)                                  # package cost 400, the customer pays 500
+    adm = client(admin_id())
+
+    def state(sid):
+        return round(balance_of("panel_admins", me), 2), round(balance_of("subscribers", sid), 2)
+
+    def is_(label, sid, want):
+        f.expect(state(sid) == want, "%s: reseller, customer = %s, expected %s" % (label, state(sid), want))
+
+    def lines():
+        return [(float(r["amount"]), r["method"]) for r in allq("SELECT amount, method FROM user_ledger WHERE user_id=%s ORDER BY id", (me,))]
+
+    def income():
+        return round(float(one("SELECT COALESCE(SUM(p.amount),0) t FROM payments_live p WHERE " + db.OWN_PAYMENT)["t"])
+                     + float(one("SELECT COALESCE(SUM(" + db.TOPUP_AMOUNT + "),0) t " + db.TOPUP_FROM)["t"])
+                     + float(one("SELECT COALESCE(SUM(sp.amount),0) t " + db.DIRECT_INCOME_FROM)["t"]), 2)
+
+    def daily():
+        c = db.connect()
+        try:
+            with c.cursor() as cur:
+                import datetime
+                return round(float(dailyreport.build(cur, datetime.date.today())["income"]["total"]), 2)
+        finally:
+            c.close()
+
+    # the whole price by SMS: renewed at once, only the 100 profit reaches the reseller
+    inc0, day0 = income(), daily()
+    s1 = cust("so", created_by=name)
+    row = _sms_pay(s1, new_trx(), 500)
+    is_("the whole price", s1, (1100, 0))
+    f.expect(row["status"] == "renewed" and lines() == [(100.0, "profit")], "the reseller's ledger: %s" % (lines(),))
+    f.expect(income() == inc0 + 500 and daily() == day0 + 500, "company income moved by %s / %s (should be 500)" % (income() - inc0, daily() - day0))
+    for page in ("/cashflow", "/cashflow.csv", "/accounting/summary", "/reports/daily"):
+        r = adm.get(page)
+        f.expect(r.status_code == 200 and ("cashflow" not in page or "bKash SMS from customer" in r.get_data(as_text=True)), "%s: HTTP %s, or the SMS is not listed" % (page, r.status_code))
+    v = _fn_void("void_sms", row["id"], "wrong customer")
+    f.expect(v[0] == "ok" and days_left(s1) < 0, "void: %s" % (v,))
+    is_("the whole price, void", s1, (1000, 0))
+    f.expect(income() == inc0, "the voided SMS is still income")
+    # in two parts: the first waits in the customer's account and the reseller sees nothing
+    s2 = cust("so", created_by=name)
+    r1 = _sms_pay(s2, new_trx(), 300)
+    is_("300 waiting", s2, (1000, 300))
+    f.expect(r1["status"] == "balance", "the first part is %s" % r1["status"])
+    r2 = _sms_pay(s2, new_trx(), 200)
+    is_("the rest", s2, (1100, 0))
+    f.expect(_fn_void("void_sms", r2["id"], "second part")[0] == "ok", "the second part could not be voided")
+    is_("the rest, void", s2, (1000, 300))
+    f.expect(_fn_void("void_sms", r1["id"], "first part")[0] == "ok", "the first part could not be voided")
+    is_("300, void", s2, (1000, 0))
+    # more than the price: the extra stays with the customer and pays the next renewal the same way, by hand and by auto renew
+    for label, go in (("by hand", _act), ("auto renew", None)):
+        run("UPDATE panel_admins SET balance=0 WHERE id=%s", (me,))
+        s3 = cust("so", created_by=name)
+        _sms_pay(s3, new_trx(), 1000)
+        is_(label + ", 1000 received", s3, (100, 500))
+        if go:
+            go(s3)
+        else:
+            run("UPDATE subscribers SET auto_renew=1, status='active', expiry_date=CURDATE()-INTERVAL 1 DAY WHERE id=%s", (s3,))
+            c = db.connect()
+            try:
+                with c.cursor() as cur:
+                    maintenance.subscriber_automation(c, cur)
+                c.commit()
+            finally:
+                c.close()
+            run("UPDATE subscribers SET auto_renew=0 WHERE id=%s", (s3,))
+        is_(label + ", the next renewal", s3, (200, 0))
+        pid = one("SELECT id FROM payments WHERE subscriber_id=%s AND voided_at IS NULL ORDER BY id DESC LIMIT 1", (s3,))["id"]
+        f.expect(_void(pid)[0] == "ok", label + ": void refused")
+        is_(label + ", the next renewal, void", s3, (100, 500))
+    # 300 by SMS, renewed by hand: the missing 200 comes from the reseller, who gets the 100 profit
+    run("UPDATE panel_admins SET balance=1000 WHERE id=%s", (me,))
+    s4 = cust("so", created_by=name)
+    _sms_pay(s4, new_trx(), 300)
+    _act(s4)
+    is_("300 by SMS, by hand", s4, (900, 0))
+    # an SMS booked before this rule (the seller was credited, the line says nothing): still voided with its credit
+    s5, trx5 = cust("so", created_by=name), new_trx()
+    row5 = _sms_pay(s5, trx5, 100)
+    run("UPDATE sub_ledger SET seller_part=NULL WHERE sms_id=%s", (row5["id"],))
+    run("UPDATE sms_payments SET held_at=NULL, seller_id=NULL WHERE id=%s", (row5["id"],))
+    run("UPDATE panel_admins SET balance=balance+100 WHERE id=%s", (me,))
+    run("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by, sms_id) VALUES (%s,100,1000,'bkash','old','sms',%s)", (me, row5["id"]))
+    f.expect(_fn_void("void_sms", row5["id"], "an old booking")[0] == "ok", "an old booking could not be voided")
+    is_("an old booking, void", s5, (900, 0))
+    # a company customer: as before, nobody else's balance moves
+    s6 = cust("so")
+    inc1 = income()
+    f.expect(_sms_pay(s6, new_trx(), 500)["status"] == "renewed" and state(s6) == (900, 0) and income() == inc1 + 500, "company customer: %s" % (state(s6),))
     f.done()
 
 

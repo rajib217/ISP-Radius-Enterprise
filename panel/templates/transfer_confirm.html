@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Transfer to {{ to_user }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Transfer to {{ to_user }}</h1><p class="sub">Nothing has been changed yet</p></div></div>
+{% if changed %}<div class="note warn">The amounts changed since you saw them. Check them again.</div>{% endif %}
+<section class="panel"><div class="panel-body stack">
+  {% for name, amount in givers.items() %}<p><b>{{ currency }} {{ amount|money }}</b> will be taken from <b>{{ name }}</b>'s balance and given to <b>{{ to_user }}</b>.{% if name in low %} <span class="badge bad">{{ name }}'s balance is too low</span>{% endif %}</p>{% endfor %}
+  <p class="muted">This is the profit of the period the customer has already paid for: all of it up to {{ full_days }} days after the period began, half of it later. The package price itself does not move.</p>
+</div>
+<div class="tbl-wrap"><table class="tbl">
+  <thead><tr><th>Customer</th><th>From</th><th class="num">Days used</th><th class="num">Profit</th><th class="num">Goes to {{ to_user }}</th></tr></thead>
+  <tbody>{% for m in moves %}<tr><td>{{ m.sub.username }}</td><td>{{ m.giver }}</td><td class="num">{{ m.days }}</td><td class="num">{{ m.profit|money }}</td><td class="num"><b>{{ m.share|money }}</b></td></tr>{% endfor %}</tbody>
+</table></div>
+<form method="post" action="{{ request.path }}" class="panel-body" style="display:flex;flex-wrap:wrap;gap:8px">{{ csrf_input() }}
+  {% for k, v in keep %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+  <input type="hidden" name="share_ok" value="{{ '%.2f' % total }}">
+  <button class="btn primary" type="submit" name="share" value="yes"{{ ' disabled' if low }}>Transfer and move {{ currency }} {{ total|money }}</button>
+  <button class="btn" type="submit" name="share" value="no">Transfer without moving profit</button>
+  <a class="btn" href="{{ back }}">Cancel</a>
+</form></section>
+{% endblock %}

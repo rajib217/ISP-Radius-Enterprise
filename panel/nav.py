@@ -59,6 +59,7 @@ STRUCTURE = [
         _i("MAC Binded", "subscribers", args={"status": "mac"}, fn="sub.reset_mac"),
         _i("Grace Period On", "subscribers", args={"status": "grace"}, fn="sub.grace"),
         _i("Recent Auto Renew", "subscribers", args={"status": "renewed"}, fn=("sub.activation", "sub.mass_activation")),
+        _i("Customer Baki", "baki", ["baki"], allow="baki"),
         _i("Extra Service Fees", "charges", ["charges", "charge_save", "charge_paid", "charge_delete"], fn="sub.fee_module"),
         _i("Suspended", "subscribers", args={"status": "suspended"}, fn=("sub.profile_on", "sub.profile_off")),
         _i("Follow-ups", "follow_ups", ["follow_ups"], fn="sub.note"),
@@ -74,6 +75,7 @@ STRUCTURE = [
         _i("Dues", "dues"),
         _i("Monthly statement", "statements", ["statements"], office=True),
         _i("Ledger Reports", "ledger", ["ledger", "ledger_csv", "ledger_xlsx"], own="led.module"),
+        _i("Double Charges", "double_charge_list", ["double_charge_list"], admin=True),
         _i("bKash Payments", "bkash_payments", ["bkash_payments", "bkash_payments_csv", "bkash_payments_xlsx"], own="bkp.module"),
         _i("bKash SMS Payments", "bksms_payments", ["bksms_payments", "bksms_payments_csv", "bksms_payments_xlsx"], own="bks.module"),
     ]),
@@ -156,7 +158,7 @@ STRUCTURE = [
     _g("docs", "Documents", "folder", endpoint="documents", module="documents"),
     _g("zones", "Department/Zone", "briefcase", endpoint="org", module="zones"),
     _g("settings", "Settings", "sliders", endpoint="settings", admin=True,
-       match=["settings", "settings_email", "settings_sms", "settings_automation", "settings_software", "settings_logs", "settings_modules", "settings_gateway", "settings_subscriber", "settings_subscriber_portal", "settings_user", "settings_partners", "settings_backup", "settings_expired"]),
+       match=["settings", "settings_email", "settings_sms", "settings_automation", "settings_software", "settings_logs", "settings_modules", "settings_gateway", "settings_subscriber", "settings_subscriber_portal", "settings_user", "settings_partners", "settings_backup", "settings_expired", "settings_theme"]),
 ]
 
 
@@ -192,6 +194,8 @@ def _allowed(key):
         return g.me["role"] not in core.SELLER_ROLES and g.me["role"] != "collector" and core.can("tickets")
     if key == "collector":                # the bill collector's own pages
         return g.me["role"] == "collector" and core.can_fn("col.module")
+    if key == "baki":                     # what customers owe a seller: the sellers themselves and the administrator
+        return g.me["role"] == "admin" or g.me["role"] in core.SELLER_ROLES
     if key == "collections":              # whoever hires collectors: administrators, resellers / sub-resellers / retailers
         return g.me["role"] == "admin" or g.me["role"] in core.SELLER_ROLES
     return False

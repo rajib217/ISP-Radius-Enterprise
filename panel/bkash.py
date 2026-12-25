@@ -326,11 +326,9 @@ def _book_portal(row, data, trx_raw, from_status, by=None):
     old_me = getattr(g, "me", None)
     g.me = {"username": "portal:" + sub["username"], "role": "staff", "id": 0}     # "received by"; never a seller
     try:
-        credit_id = _credit_seller(sub, row, trx)
+        _pay_seller(sub, row)
         mod_subs.do_renew(sub, int(row["days"]), float(row["amount"]), "bkash", ("bKash %s" % trx)[:255])
         core.x("UPDATE portal_payments SET payment_ref = %s WHERE id = %s", (g.get("last_payment"), row["id"]))
-        if credit_id and g.get("last_payment"):
-            core.x("UPDATE user_ledger SET payment_id = %s WHERE id = %s", (g.last_payment, credit_id))    # S6: a revert takes exactly this back
         core.audit("portal_payment", sub["username"], "%.2f bKash %s" % (float(row["amount"]), trx), who=sub["username"])
         _reconciled("portal_payments", row["id"], by, trx)
     finally:
@@ -360,29 +358,20 @@ def settle_portal(row, data):
         return False
 
 
-def _credit_seller(sub, row, trx):
-    """A reseller's customer paid in the portal: the money (without the bKash fee) goes into the seller's balance,
-    then the seller's own package price is taken from it, as when the seller activates the customer themself.
-    If the seller's price is above what is in their balance even after the credit, the customer is still renewed
-    (they paid) and the shortfall is written in the audit log for the office."""
+def _pay_seller(sub, row):
+    """A customer paid in the portal: the money is the company's (without the bKash fee). A seller's customer: the company
+    keeps the seller's package price and the rest goes to the seller as profit, as for a bKash SMS (owner's rule, 2026-12-25;
+    before, the whole amount was credited and the price then taken). If the seller's price is above what the customer paid and
+    their balance does not cover the rest, the customer is still renewed (they paid) and it is written in the audit log."""
     import mod_subs
     owner = core.q("SELECT id, username, role FROM panel_admins WHERE username = %s", (sub.get("created_by") or "",), one=True)
     if not owner or owner["role"] not in core.SELLER_ROLES:
-        return None
-    amount = float(row["amount"])
-    with core.get_db().cursor() as cur:
-        cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s", (amount, owner["id"]))
-        cur.execute("SELECT balance FROM panel_admins WHERE id = %s", (owner["id"],))
-        after = cur.fetchone()["balance"]
-        cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) "
-                    "VALUES (%s, %s, %s, 'bkash', %s, %s)",
-                    (owner["id"], amount, after, ("Customer %s paid in the portal, bKash %s" % (sub["username"], trx))[:255],
-                     "portal:" + sub["username"][:56]))
-        credit_id = cur.lastrowid
-    why = mod_subs.charge_me(sub, "Portal bKash renewal %s +%d days" % (sub["username"], int(row["days"])), int(row["days"]))
+        return
+    core.x("UPDATE portal_payments SET held_at = NOW(), seller_id = %s WHERE id = %s", (owner["id"], row["id"]))
+    why = mod_subs.charge_me(sub, "Portal bKash renewal %s +%d days" % (sub["username"], int(row["days"])), int(row["days"]),
+                             held=float(row["amount"]))
     if why:
         core.audit("portal_seller_short", sub["username"], why[:500], who="bkash")
-    return credit_id
 
 
 def _book_topup(row, data, trx_raw, from_status, by=None):

@@ -102,7 +102,7 @@
       var w = window.open("", "_blank"); if (!w) { window.print(); return; }
       w.document.write("<!doctype html><html><head><meta charset='utf-8'><title>" + esc(title) + "</title><style>" +
         "@font-face{font-family:'IBM Plex Sans';font-weight:100 700;src:url('" + location.origin + "/static/fonts/ibmplexsans-latin.woff2') format('woff2')}" +
-        "body{font:13px 'IBM Plex Sans',system-ui,sans-serif;margin:24px;color:#111}h1{font-size:18px;margin:0 0 4px}p{color:#666;margin:0 0 14px}" +
+        "body{font:13px " + (getComputedStyle(document.documentElement).getPropertyValue("--font-name").trim() || "'IBM Plex Sans'").replace(/"/g, "'") + ",system-ui,sans-serif;margin:24px;color:#111}h1{font-size:18px;margin:0 0 4px}p{color:#666;margin:0 0 14px}" +
         "table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:6px 8px;text-align:left}th{background:#f1f5f9}" +
         "</style></head><body><h1>" + esc(title) + "</h1><p>" + esc(new Date().toLocaleString()) +
         (asPdf ? " · choose “Save as PDF” as the printer" : "") + "</p>" + htmlTable(grid()) + "</body></html>");

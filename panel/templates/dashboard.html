@@ -92,6 +92,7 @@
     <li>
       <span class="grow"><a href="{{ url_for('subscriber_view', sid=s.id) }}"><b class="mono">{{ s.username }}</b></a>
         <small>{{ s.full_name or '—' }}{% if s.phone %} · {{ s.phone }}{% endif %}{% if s.plan_label %} · {{ s.plan_label }}{% endif %}{% if s.created_by != me.username %} · by {{ s.created_by }}{% endif %}</small></span>
+      <span class="exp-at">{{ s.ends_at|dt('%d %b %Y') }}<small>{{ s.ends_at|dt('%I:%M %p') }}</small></span>
       <span class="badge {{ 'bad' if left <= 1 else 'warn' }}" title="Expires {{ s.expiry_date|d }}">{{ 'Today' if left == 0 else ('Tomorrow' if left == 1 else 'In ' ~ left ~ ' days') }}</span>
       {% if can('subscribers', 'edit') %}<a class="btn sm" href="{{ url_for('subscriber_activation', username=s.username) }}">Renew</a>{% endif %}
     </li>
@@ -215,10 +216,6 @@
   {% endif %}
 </div>
 {% endif %}
-<div class="color-pick" role="group" aria-label="Panel colour">
-  <b>Panel colour</b>
-  {% for key, label in [('violet', 'Violet'), ('blue', 'Blue'), ('teal', 'Teal'), ('orange', 'Orange'), ('crimson', 'Crimson')] %}<button type="button" data-color-set="{{ key }}" aria-pressed="false"><i aria-hidden="true"></i>{{ label }}</button>{% endfor %}
-</div>
 {% include "_export_dialog.html" %}
 </div>
 {% endblock %}

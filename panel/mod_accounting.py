@@ -317,8 +317,8 @@ def _categories(kind=None):
 
 SELLER_TYPES = [("reseller", "Resellers"), ("subreseller", "Subresellers"), ("retailer", "Retailers")]
 # a balance topup the company received: money in for a reseller / sub-reseller / retailer (bKash, or added by staff),
-# not one seller passing balance to another, not a package cost and not a correction (corrections hang on their topup)
-TOPUP_WHERE = ("ul.amount > 0 AND ul.method NOT IN ('activation', 'correction', 'transfer') AND a.role IN ('reseller', 'subreseller', 'retailer') "
+# not one seller passing balance to another, not a package cost, not a seller's profit on a renewal and not a correction (corrections hang on their topup)
+TOPUP_WHERE = ("ul.amount > 0 AND ul.method NOT IN ('activation', 'correction', 'transfer', 'profit') AND a.role IN ('reseller', 'subreseller', 'retailer') "
                "AND (ul.method = 'bkash' OR ul.created_by NOT IN (" + SELLERS_SQL + "))")
 # what each topup comes to after its corrections
 CORRECTIONS = ("LEFT JOIN (SELECT ref_id, SUM(amount) AS adj, COUNT(*) AS n FROM user_ledger WHERE method = 'correction' "
@@ -338,6 +338,11 @@ def _cf_filters(args):
     owner = (args.get("owner") or "").strip()[:64] if ptype else ""
     return {"from": start, "to": end, "type": kind, "src": src, "category": (args.get("category") or "").strip()[:64],
             "q": (args.get("q") or "").strip()[:64], "today": today, "ptype": ptype, "owner": owner}
+
+
+def _u8(expr):
+    """One collation for a text column of a UNION: the tables were not all made with the same one."""
+    return "CONVERT(" + expr + " USING utf8mb4) COLLATE utf8mb4_unicode_ci"
 
 
 def _cf_parts(f):
@@ -396,6 +401,27 @@ def _cf_parts(f):
             sql += " AND (a.username LIKE %s OR ul.created_by LIKE %s OR ul.note LIKE %s)"
             args += [like] * 3
         parts.append((sql, args))
+    if f["src"] in ("", "auto") and f["type"] in ("", "income") and f["category"] in ("", TOPUP_CATEGORY) and not f["ptype"]:
+        # a seller's customer paid the company's own bKash (SMS, or online in the portal): no seller was recharged
+        for src, text, table, name, by in (
+                ("S", "bKash SMS", db.SMS_INCOME, "sp.username", "sp.done_by"),
+                ("P", "online bKash", db.PORTAL_INCOME, "COALESCE(s.username, '?')", "'portal'")):
+            joins = " JOIN panel_admins a ON a.id = sp.seller_id" + (" LEFT JOIN subscribers s ON s.id = sp.subscriber_id" if src == "P" else "")
+            sql = ("SELECT '" + src + "' AS src, sp.id AS rid, 'income' AS kind, sp.amount AS amount, NULL AS orig, '" + TOPUP_CATEGORY + "' AS category, "
+                   "'' AS paid_to, " + _u8("CONCAT('" + text + " from customer ', " + name + ", ' (', a.username, ')')") + " AS note, 'bkash' AS method, "
+                   + _u8(name) + " AS profile, 'subscriber' AS prole, NULL AS pbalance, " + _u8(by) + " AS created_by, sp.held_at AS at, DATE(sp.held_at) AS day "
+                   "FROM " + table.replace(" sp WHERE", " sp" + joins + " WHERE"))
+            args = []
+            if f["from"]:
+                sql += " AND sp.held_at >= %s"
+                args.append(f["from"])
+            if f["to"]:
+                sql += " AND sp.held_at < %s + INTERVAL 1 DAY"
+                args.append(f["to"])
+            if like:
+                sql += " AND (a.username LIKE %s OR " + name + " LIKE %s OR sp.trx_id LIKE %s OR " + by + " LIKE %s)"
+                args += [like] * 4
+            parts.append((sql, args))
     if not parts:
         return None, []
     return " UNION ALL ".join("(%s)" % s for s, _ in parts), [a for _, args in parts for a in args]
@@ -577,10 +603,10 @@ def _cf_export():
     sql, params = _cf_parts(f)
     rows = q("SELECT * FROM (" + sql + ") t ORDER BY at DESC, rid DESC LIMIT 100000", params) if sql else []
     head = ["ID", "Date", "Type", "Category", "Amount", "Profile", "Paid to / from", "Method", "Description", "Created by", "Source"]
-    data = [["%s%d" % ("CF" if r["src"] == "M" else "TOP", r["rid"]), r["at"].strftime("%Y-%m-%d %H:%M") if r["at"] else "",
+    data = [["%s%d" % ({"M": "CF", "S": "SMS", "P": "WEB"}.get(r["src"], "TOP"), r["rid"]), r["at"].strftime("%Y-%m-%d %H:%M") if r["at"] else "",
              r["kind"].capitalize(), r["category"], float(r["amount"]), r["profile"] or "", r["paid_to"] or "", r["method"] or "",
              (r["note"] or "") + (" (corrected, was %.2f)" % float(r["orig"]) if r.get("orig") is not None else ""),
-             r["created_by"] or "", "Written" if r["src"] == "M" else "Balance topup"] for r in rows]
+             r["created_by"] or "", {"M": "Written", "S": "Customer bKash SMS", "P": "Customer online bKash"}.get(r["src"], "Balance topup")] for r in rows]
     audit("export", "cashflow", "%d rows" % len(rows))
     commit()
     return head, data
@@ -695,6 +721,8 @@ def acct_summary():
     for r in q("SELECT DATE_FORMAT(ul.created_at, '%%Y-%%m') AS ym, SUM(" + db.TOPUP_AMOUNT + ") AS t " + db.TOPUP_FROM +
                " AND ul.created_at >= %s GROUP BY ym", (first,)):
         inc[r["ym"]] = inc.get(r["ym"], 0) + float(r["t"] or 0)
+    for r in q("SELECT DATE_FORMAT(sp.held_at, '%%Y-%%m') AS ym, SUM(sp.amount) AS t " + db.DIRECT_INCOME_FROM + " AND sp.held_at >= %s GROUP BY ym", (first,)):
+        inc[r["ym"]] = inc.get(r["ym"], 0) + float(r["t"] or 0)
     exp = {r["ym"]: float(r["t"] or 0) for r in q(
         "SELECT DATE_FORMAT(spent_on, '%%Y-%%m') AS ym, SUM(amount) AS t FROM expenses WHERE kind = 'expense' AND spent_on >= %s "
         "GROUP BY ym", (first,))}
@@ -714,6 +742,9 @@ def acct_summary():
             "AND p.paid_at < %s + INTERVAL 1 DAY AND " + db.OWN_PAYMENT, span, one=True)
     tops = q("SELECT COALESCE(SUM(" + db.TOPUP_AMOUNT + "), 0) AS total, COUNT(*) AS c " + db.TOPUP_FROM +
              " AND ul.created_at >= %s AND ul.created_at < %s + INTERVAL 1 DAY", span, one=True)
+    sms = q("SELECT COALESCE(SUM(sp.amount), 0) AS total, COUNT(*) AS c " + db.DIRECT_INCOME_FROM +
+            " AND sp.held_at >= %s AND sp.held_at < %s + INTERVAL 1 DAY", span, one=True)
+    tops = {"total": float(tops["total"] or 0) + float(sms["total"] or 0), "c": tops["c"] + sms["c"]}
     other = q("SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS c FROM expenses WHERE kind = 'income' AND spent_on >= %s "
               "AND spent_on <= %s", span, one=True)
     income = {"total": float(own["total"] or 0) + float(tops["total"] or 0) + float(other["total"] or 0),

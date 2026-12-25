@@ -11,6 +11,7 @@
 {% set vd = (sub.validity_days or 0)|int %}{% set dl = sub.days_left %}
 {% set pct = (([100, ([0, dl * 100 / vd]|max)]|min) if vd else (100 if dl > 0 else 0)) if dl is not none else 100 %}
 {% if app_cfg.nas_mismatch_notify == '1' and online and sub.nas_ip and sessions[0].nasipaddress != sub.nas_ip %}<div class="state-banner warn" style="margin-bottom:14px">NAS mismatch: this customer is connected to {{ sessions[0].nasipaddress }}, but is registered on {{ sub.nas_ip }}.{% if app_cfg.nas_auto_update == '1' %} The registered NAS updates at the next 5-minute check.{% endif %}</div>{% endif %}
+{% if x.baki %}<div class="state-banner warn" style="margin-bottom:14px">This customer owes {{ currency }} {{ '%.2f' % x.baki }} {{ 'to the reseller' if me.role == 'admin' else 'to you' }} for a renewal. <a href="{{ url_for('baki', q=sub.username) }}">Customer Baki</a></div>{% endif %}
 <section class="ph-hero sv2-hero {{ sub.state }}" aria-label="Subscriber summary">
   <div class="ph-hero-main">
     <div class="avatar-wrap ph-avatar">
@@ -352,8 +353,8 @@
   {% if t.tickets %}<ul class="list">{% for k in t.tickets %}<li><a href="{{ url_for('ticket_view', tid=k.id) }}">#{{ k.id }} {{ k.subject }}</a><span class="grow"></span><span class="badge {{ {'open': 'warn', 'pending': 'info', 'resolved': 'ok', 'closed': 'mute'}.get(k.status, 'mute') }}">{{ k.status|capitalize }}</span></li>{% endfor %}</ul>{% else %}<div class="empty"><p>No tickets for this customer.</p></div>{% endif %}</section></div>{% endif %}
 
 <dialog class="modal" id="renew-dlg" aria-labelledby="renew-title">
-  <form method="post" action="{{ url_for('subscriber_renew', sid=sub.id) }}">
-    {{ csrf_input() }}<input type="hidden" name="seen_expiry" value="{{ sub.expiry_date.isoformat() if sub.expiry_date else '' }}">
+  <form method="post" id="renew-form" action="{{ url_for('subscriber_renew', sid=sub.id) }}"{% if charge %} data-bal="{{ '%.2f' % sub.balance|float }}" data-cost="{{ '%.2f' % charge.cost }}" data-given="{{ '%.2f' % charge.given }}" data-who="{{ 'your' if charge.mine else charge.who ~ "'s" }}" data-cur="{{ currency }}"{% endif %}>
+    {{ csrf_input() }}<input type="hidden" name="cover_ok" value=""><input type="hidden" name="seen_expiry" value="{{ sub.expiry_date.isoformat() if sub.expiry_date else '' }}">
     <div class="modal-head"><h2 id="renew-title">Renew {{ sub.username }}</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
     <div class="modal-body">
       <p class="muted">The package length is added to the current expiry, or to today if it has already passed (months and years are real calendar months and years). Change the days to add a custom period. The account is activated. The amount includes active taxes and extra fees.</p>
@@ -366,7 +367,8 @@
         <div class="field"><label class="lbl" for="r-note">Note</label><input id="r-note" name="note" maxlength="255"></div>
       </div>
       {% if charge %}<p class="help" style="margin-top:10px">This takes <b>{{ currency }} {{ '%.2f' % charge.cost }}</b> (the package price) from {{ 'your balance' if charge.mine else (charge.who ~ "'s balance") }}, which is {{ currency }} {{ '%.2f' % charge.balance }}.{% if charge.low %} <b>{{ 'Your' if charge.mine else 'That' }} balance is too low. Add balance first.</b>{% endif %}</p>{% endif %}
-      {% if sub.balance|float > 0 %}<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" name="from_balance" value="1"> Take the amount from the balance ({{ currency }} {{ '%.2f' % sub.balance|float }})</label>{% endif %}
+      {% if charge and charge.given > 0 %}<p class="help">{{ currency }} {{ '%.2f' % charge.given }} of this customer's balance is already paid to the company (top-ups, bKash SMS). When you take the amount from the balance, that part is not taken again.</p>{% endif %}
+      {% if sub.balance|float > 0 or charge %}<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" name="from_balance" value="1"> Take the amount from the balance ({{ currency }} {{ '%.2f' % sub.balance|float }})</label>{% if charge %}<p class="help">If the balance is too low, the rest comes from {{ 'your' if charge.mine else (charge.who ~ "'s") }} balance after you confirm, and the customer owes it (Customer Baki).</p>{% endif %}{% endif %}
     </div>
     <div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Renew and record payment</button></div>
   </form>
@@ -404,14 +406,15 @@
   <div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Migrate</button></div></form></dialog>
 {% if transfer_to %}<dialog class="modal" id="transfer-dlg" aria-labelledby="tr-title"><form method="post" action="{{ url_for('subscriber_transfer', sid=sub.id) }}">{{ csrf_input() }}
   <div class="modal-head"><h2 id="tr-title">Transfer to another reseller</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
-  <div class="modal-body stack"><p class="muted">{{ sub.username }} now belongs to <b>{{ sub.created_by or 'the office' }}</b>. After the transfer the customer, their open tickets and every later renewal belong to the new owner. Balance, payments and ledger stay as they are.</p>
+  <div class="modal-body stack"><p class="muted">{{ sub.username }} now belongs to <b>{{ sub.created_by or 'the office' }}</b>. After the transfer the customer, their open tickets and every later renewal belong to the new owner. The customer's balance goes with them; payments and ledger stay as they are.</p>
+    <p class="muted">Between two resellers the profit of the running period moves too: all of it in the first 3 days, half of it later. The next page shows the amount before anything happens. No profit moves while the customer still owes for that renewal (Customer Baki).</p>
     <div class="field"><label class="lbl" for="tr-to">New owner</label><select id="tr-to" name="to_user" required>{% for t in transfer_to %}<option value="{{ t.username }}">{{ t.username }}{% if t.full_name %} ({{ t.full_name }}){% endif %} &middot; {{ 'Office' if t.role == 'admin' else t.role }}</option>{% endfor %}</select>
       <div class="help">Their package list and balance decide later renewals: give them this customer's package first.</div></div></div>
   <div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Transfer</button></div></form></dialog>{% endif %}
 <dialog class="modal" id="balance-dlg" aria-labelledby="bl-title"><form method="post" action="{{ url_for('subscriber_balance', sid=sub.id) }}">{{ csrf_input() }}
   <div class="modal-head"><h2 id="bl-title">Add balance</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
   <div class="modal-body stack"><p class="muted">Current balance: {{ currency }} {{ '%.2f' % sub.balance|float }}</p>
-    <div class="field"><label class="lbl" for="bl-amt">Amount ({{ currency }})</label><input id="bl-amt" name="amount" type="number" inputmode="decimal" step="0.01" required><div class="help">Use a minus sign to take money off.{% if me.role in ('reseller', 'subreseller', 'retailer') %} The amount is taken from your own balance ({{ currency }} {{ '%.2f' % me.balance|float }}); taking money off returns it to you.{% else %} For a reseller's customer it is taken from that reseller's balance; taking money off returns it to them.{% endif %}</div></div>
+    <div class="field"><label class="lbl" for="bl-amt">Amount ({{ currency }})</label><input id="bl-amt" name="amount" type="number" inputmode="decimal" step="0.01" required><div class="help">Use a minus sign to take money off.{% if me.role in ('reseller', 'subreseller', 'retailer') %} The amount is taken from your own balance ({{ currency }} {{ '%.2f' % me.balance|float }}); taking money off returns what you paid in. bKash money the customer sent to the company can only be given back by the administrator.{% else %} For a reseller's customer it is taken from that reseller's balance; taking money off returns what they paid in. bKash money the customer sent to the company does not go to the reseller.{% endif %}</div></div>
     <div class="field"><label class="lbl" for="bl-note">Note</label><input id="bl-note" name="note" maxlength="255"></div></div>
   <div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div></form></dialog>
 <dialog class="modal" id="svc-dlg" aria-labelledby="sv-title"><form method="post" action="{{ url_for('subscriber_settings', sid=sub.id) }}">{{ csrf_input() }}
@@ -455,6 +458,24 @@
 {% block scripts %}
 <script src="{{ asset('js/live-rate.js') }}"></script>
 <script src="{{ asset('js/loc-picker.js') }}"></script>
+<script>
+/* Renew from a balance that is too low: a seller puts in the rest, so ask first and send the amount that was agreed to */
+(function () {
+  var f = document.getElementById("renew-form");
+  if (!f || !f.dataset.who || !f.elements.from_balance) return;
+  function n(v) { return Math.max(0, Number(v) || 0); }
+  f.addEventListener("submit", function () {
+    var a = n(f.elements.amount.value), used = Math.min(a, n(f.dataset.bal)), short = Math.round((a - used) * 100) / 100;
+    var leaves = n(f.dataset.cost) - Math.min(used, n(f.dataset.given)), cur = f.dataset.cur + " ";
+    f.elements.cover_ok.value = "";
+    delete f.dataset.confirm;
+    if (!f.elements.from_balance.checked || short < 0.01) return;
+    f.elements.cover_ok.value = short.toFixed(2);
+    f.dataset.confirm = "The balance is " + cur + short.toFixed(2) + " short. The rest is taken from " + f.dataset.who + " balance" +
+      (leaves > 0 ? ": " + cur + leaves.toFixed(2) + " leaves it in all (after the profit)" : "") + ". The customer will owe " + cur + short.toFixed(2) + " (Customer Baki). Continue?";
+  });
+})();
+</script>
 <script>
 (function () {
   var tabs = document.querySelectorAll("[data-tab]"), panes = document.querySelectorAll(".sv-pane");

@@ -15,20 +15,6 @@
     });
   });
 
-  /* panel colour: the buttons at the bottom of the dashboard */
-  function markColor() {
-    $$("[data-color-set]").forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.colorSet === document.documentElement.dataset.color)); });
-  }
-  $$("[data-color-set]").forEach(function (b) {
-    b.addEventListener("click", function () {
-      document.documentElement.dataset.color = b.dataset.colorSet;
-      store("isp-color", b.dataset.colorSet);
-      markColor();
-      document.dispatchEvent(new Event("themechange"));
-    });
-  });
-  markColor();
-
   /* desktop: hide the menu for a full-width page (remembered) */
   $$("[data-side-toggle]").forEach(function (b) {
     b.addEventListener("click", function () {
@@ -110,12 +96,18 @@
     return true;
   }
   window.panelAlert = function (msg) { pendingSubmit = null; if (!openConfirm(msg, true)) window.alert(msg); };
+  /* ask first, then run the function (forms that send themselves: the Activation window) */
+  window.panelConfirm = function (msg, run) {
+    if (openConfirm(msg, false)) pendingSubmit = { run: run };
+    else if (window.confirm(msg)) run();
+  };
   /* Cancel, the X and Esc all close the dialog: forget the form, so a later "OK" can never submit it */
   if (confirmDlg) confirmDlg.addEventListener("close", function () { pendingSubmit = null; });
   if (confirmDlg) $("[data-confirm-yes]", confirmDlg).addEventListener("click", function () {
     var p = pendingSubmit;
     confirmDlg.close();
-    if (p) {
+    if (p && p.run) p.run();
+    else if (p) {
       p.form.dataset.confirmed = "1";
       if (p.form.requestSubmit) p.form.requestSubmit(p.submitter || undefined); else p.form.submit();
     }

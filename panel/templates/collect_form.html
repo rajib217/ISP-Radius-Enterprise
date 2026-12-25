@@ -65,7 +65,7 @@
       {% if due.total > 0 and methods %}
       <form class="cl-pad" method="post" autocomplete="off" data-cl-pay data-package="{{ '%.2f' % due.package }}" data-price="{{ '%.2f' % due.price }}"
             data-balance="{{ '%.2f' % bal }}" data-plan="{{ plan_label }}" data-charges='{{ charges|map(attribute="amount")|map("float")|list|tojson }}'
-            data-names='{{ charges|map(attribute="name")|list|tojson }}' data-tk="{{ tk }}" data-who="{{ sub.full_name or sub.username }}"
+            data-names='{{ charges|map(attribute="name")|list|tojson }}' data-tk="{{ tk }}" data-payer="{{ payer }}" data-who="{{ sub.full_name or sub.username }}"
             data-confirm="Receive this payment?">
         {{ csrf_input() }}<input type="hidden" name="form_token" value="{{ token }}">
         <div class="cl-amt">
@@ -137,7 +137,7 @@
     fees.forEach(function (f, i) {
       if (f > 0 && left + spare + 0.001 >= f) { items.push("Pays <b>" + esc(names[i]) + "</b>"); plain.push("Pays " + names[i]); var fromBal = Math.max(f - left, 0); left = Math.max(left - f, 0); spare -= fromBal; }
     });
-    if (left > 0.004) { items.push("<b>" + tk + " " + money(left) + "</b> goes into the balance" + (pkg > 0 && a + 0.001 < pkg ? " (not enough to renew yet)" : "")); plain.push(tk + " " + money(left) + " goes into the balance" + (pkg > 0 && a + 0.001 < pkg ? " (not enough to renew yet)" : "")); }
+    if (left > 0.004) { var from = form.dataset.payer ? ", taken from " + form.dataset.payer + "'s balance" : ""; items.push("<b>" + tk + " " + money(left) + "</b> goes into the balance" + esc(from) + (pkg > 0 && a + 0.001 < pkg ? " (not enough to renew yet)" : "")); plain.push(tk + " " + money(left) + " goes into the balance" + from + (pkg > 0 && a + 0.001 < pkg ? " (not enough to renew yet)" : "")); }
     out.className = "cl-effect";
     out.innerHTML = "<b>This payment:</b><ul><li>" + items.join("</li><li>") + "</li></ul>";
     form.dataset.confirm = confirmMsg();

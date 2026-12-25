@@ -24,6 +24,7 @@ import radius
 from core import audit, commit, get_db, insert, q, route, x
 
 REVERT_HOURS = 48           # a renewal can be reverted for this long after it was made
+FULL_SHARE_DAYS = 3         # a customer transferred this soon after the paid period began: the new seller gets the whole profit
 LINK_HOURS = 24             # a login link works this long (and only once)
 
 
@@ -61,16 +62,92 @@ def transfer_targets():
         return []
     names = core.my_downline()
     if names is None:
-        return q("SELECT username, full_name, role FROM panel_admins WHERE is_active = 1 AND role IN "
+        return q("SELECT id, username, full_name, role FROM panel_admins WHERE is_active = 1 AND role IN "
                  "('admin', 'reseller', 'subreseller', 'retailer') ORDER BY role = 'admin' DESC, role, username")
     # the seller and the resellers below them; never their own technicians / bill collectors (they own no customers)
-    return q("SELECT username, full_name, role FROM panel_admins WHERE is_active = 1 AND username IN (%s) "
+    return q("SELECT id, username, full_name, role FROM panel_admins WHERE is_active = 1 AND username IN (%s) "
              "AND role IN ('reseller', 'subreseller', 'retailer') ORDER BY role, username"
              % ",".join(["%s"] * len(names)), list(names))
 
 
+def running_profit(subs, target):
+    """What of the profit of the running period moves with each of these customers to `target` (a panel_admins row). Owner's rule,
+    2026-12-25: transferred within FULL_SHARE_DAYS days of the start of the paid period, the new seller gets the whole profit; later
+    the two share it equally. Only the profit moves (what the customer paid less the seller's package price): the price itself is
+    already with the company. Nothing moves to or from the office, for a period that has ended, for a renewal without profit, or
+    while the customer still owes the seller for it (Customer Baki). A customer moved on once more takes along what the present seller
+    holds of it; moved back within a day, a transfer is undone exactly.
+    Returns [{sub, pid, giver, giver_id, days, profit, share}]."""
+    if target["role"] not in core.SELLER_ROLES:
+        return []
+    today, out, sellers = date.today(), [], {}
+    for s in subs:
+        name = s["created_by"]
+        if name == target["username"] or not s["expiry_date"] or s["expiry_date"] < today:
+            continue
+        if name not in sellers:
+            sellers[name] = q("SELECT id, role FROM panel_admins WHERE username = %s", (name,), one=True)
+        giver = sellers[name]
+        if not giver or giver["role"] not in core.SELLER_ROLES:
+            continue
+        for p in q("SELECT id, payer_id, amount, cost, period_to, days_added FROM payments_live WHERE subscriber_id = %s AND days_added > 0 "
+                   "AND period_to >= %s AND NOT EXISTS (SELECT 1 FROM seller_dues d WHERE d.payment_id = payments_live.id AND d.closed_at IS NULL "
+                   "AND d.voided_at IS NULL) ORDER BY id", (s["id"], today)):
+            moves = q("SELECT user_id, amount, created_at FROM payment_credits_live WHERE payment_id = %s AND kind = 'transfer' ORDER BY id", (p["id"],))
+            net = lambda uid: round(sum(float(m["amount"]) for m in moves if m["user_id"] == uid), 2)
+            held = net(giver["id"])
+            if p["payer_id"] == giver["id"] and p["cost"] is not None:
+                held = round(held + float(p["amount"]) - float(p["cost"]), 2)
+            days = max((today - (p["period_to"] - timedelta(days=int(p["days_added"])))).days, 0)
+            share = held if days <= FULL_SHARE_DAYS else round(held / 2, 2)
+            gave = -net(target["id"])
+            if gave > 0 and moves[-1]["user_id"] == giver["id"] and moves[-1]["created_at"] > datetime.now() - timedelta(days=1):
+                share = min(held, gave)
+            if share > 0:
+                out.append({"sub": s, "pid": p["id"], "giver": name, "giver_id": giver["id"], "days": days, "profit": held, "share": share})
+    return out
+
+
+def transfer_question(subs, to_user):
+    """The page that asks before any profit moves, or None when nothing would move or it was answered (form: share = yes / no, and with yes
+    share_ok = the total the person saw, which must still be right). Everything the form sent is sent again with the answer."""
+    answer, f = request.form.get("share"), request.form
+    target = next((t for t in transfer_targets() if t["username"] == to_user), None)
+    if not target or answer == "no":
+        return None
+    moves = running_profit(subs, target)
+    total = round(sum(m["share"] for m in moves), 2)
+    if not moves or (answer == "yes" and f.get("share_ok") == "%.2f" % total):
+        return None
+    givers = {}
+    for m in moves:
+        givers[m["giver"]] = round(givers.get(m["giver"], 0) + m["share"], 2)
+    low = [r["username"] for r in q("SELECT username, balance FROM panel_admins WHERE username IN (%s)" % ",".join(["%s"] * len(givers)), list(givers))
+           if float(r["balance"] or 0) < givers[r["username"]]]
+    keep = [(k, v) for k in f for v in f.getlist(k) if k not in ("_csrf", "share", "share_ok")]
+    return render_template("transfer_confirm.html", moves=moves, total=total, givers=givers, low=low, keep=keep, to_user=to_user, changed=answer == "yes",
+                           full_days=FULL_SHARE_DAYS, back=core.safe_next(f.get("next")) or (url_for("subscriber_view", sid=subs[0]["id"]) if len(subs) == 1 else url_for("subscribers")))
+
+
+def _move_profit(moves, target):
+    """Write running_profit(): one line in each seller's ledger and two payment_credits rows per renewal. Returns '' or whose balance is too low."""
+    core.lock_people([m["giver_id"] for m in moves] + [target["id"]])
+    for m in moves:
+        note = "Transfer of %s from %s to %s: %s of the profit of the running period (%.2f)" % (
+            m["sub"]["username"], m["giver"], target["username"], "all" if m["share"] == m["profit"] else "a share", m["profit"])
+        for uid, amount in ((m["giver_id"], -m["share"]), (target["id"], m["share"])):
+            if not x("UPDATE panel_admins SET balance = balance + %s WHERE id = %s AND (%s >= 0 OR balance + %s >= 0)", (amount, uid, amount, amount)):
+                return m["giver"]
+            after = q("SELECT balance FROM panel_admins WHERE id = %s", (uid,), one=True)["balance"]
+            x("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) VALUES (%s, %s, %s, 'profit', %s, %s)",
+              (uid, amount, after, note[:255], g.me["username"]))
+            x("INSERT INTO payment_credits (payment_id, user_id, amount, kind) VALUES (%s, %s, %s, 'transfer')", (m["pid"], uid, amount))
+    return ""
+
+
 def transfer(subs, to_user):
-    """Move these customers (already limited to the signed-in person's own) to another owner. Returns (moved, error)."""
+    """Move these customers (already limited to the signed-in person's own, and locked) to another owner; with share = yes in the form
+    (transfer_question) also the profit of their running period. Returns (moved, error); on an error the caller rolls back."""
     if not core.can_fn("usr.transfer"):
         abort(403)
     target = next((t for t in transfer_targets() if t["username"] == to_user), None)
@@ -83,11 +160,17 @@ def transfer(subs, to_user):
     if full:
         return 0, "Not moved. " + full
     seller = to_user if target["role"] in core.SELLER_ROLES else ""
+    moves = running_profit(moving, target) if request.form.get("share") == "yes" else []
+    low = _move_profit(moves, target) if moves else ""
+    if low:
+        return 0, "Not moved: %s's balance is too low to give the profit to %s. Add balance first, or transfer without moving the profit." % (low, to_user)
     for s in moving:
         x("UPDATE subscribers SET created_by = %s WHERE id = %s", (to_user, s["id"]))
         # open tickets follow the customer to the new reseller
         x("UPDATE tickets SET seller = %s WHERE subscriber_id = %s AND status IN ('open', 'pending')", (seller, s["id"]))
-    audit("subscribers_transferred", to_user, ", ".join(s["username"] for s in moving)[:250])
+    audit("subscribers_transferred", to_user, (("profit moved %.2f; " % sum(m["share"] for m in moves) if moves else "") + ", ".join(s["username"] for s in moving))[:250])
+    if moves:
+        flash("Profit of the running period moved to %s: %.2f." % (to_user, sum(m["share"] for m in moves)), "success")
     return len(moving), ""
 
 

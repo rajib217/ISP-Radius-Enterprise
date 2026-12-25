@@ -313,6 +313,7 @@ def inject():
         "secrets_warning": db.secrets_unprotected() if getattr(g, "me", None) and g.me["role"] == "admin" else "",
         "isp_name": cfg()["isp_name"] if "uid" in session else "ISP Panel",
         "brand": mod_settings.brand_urls(),
+        "theme": mod_settings.theme_view(),
         "gateways": mod_settings.GATEWAYS,
         "ptype_of": mod_people._ptype,
         "app_cfg": cfg() if "uid" in session else {},
@@ -691,9 +692,9 @@ def dashboard():
         page = min(max(request.args.get("page", 1, type=int) or 1, 1), pages)
         exp_pg = {"page": page, "per": per, "pages": pages, "total": total, "offset": (page - 1) * per,
                   "first": (page - 1) * per + 1 if total else 0, "last": min(page * per, total)}
-        my_expiring = q("SELECT s.id, s.username, s.full_name, s.phone, s.expiry_date, s.created_by, "
+        my_expiring = q("SELECT s.id, s.username, s.full_name, s.phone, s.expiry_date, s.created_by, " + db.PKG_END + " AS ends_at, "
                         "COALESCE(p.label, p.name) AS plan_label FROM subscribers s LEFT JOIN plans p ON p.id = s.plan_id "
-                        + where + "ORDER BY s.expiry_date, s.username LIMIT %s OFFSET %s",
+                        + where + "ORDER BY ends_at, s.username LIMIT %s OFFSET %s",
                         names + [per, exp_pg["offset"]]) if names else []
         return render_template("dashboard.html", seller=True, tabs=tabs, tab=tab, td=tabdata,
                                notices=_notices(), my_expiring=my_expiring, exp_pg=exp_pg,
@@ -1250,15 +1251,31 @@ def subscriber_renew(sid):
             return redirect(back)
         if trx:
             note = ("bKash TrxID %s. %s" % (trx, note)).strip()
-    why = mod_subs.charge_me(sub, "Renewal %s +%d days" % (sub["username"], days), days)
+    # paid from the balance and it is too low: the seller the customer belongs to puts in the rest (owner's rule, 2026-12-25)
+    from_bal, short, who = bool(request.form.get("from_balance")), 0.0, None
+    if from_bal:
+        who = mod_subs.payer_for(sub)
+        if who:
+            short = round(max(amount - max(float(sub["balance"] or 0), 0.0), 0.0), 2)
+        if short and not mod_subs.cover_ok(short):
+            get_db().rollback()
+            flash("Not renewed: %s's balance (%.2f) is %.2f short. Confirm that the rest is taken from %s balance, or add balance to the customer. Nothing was changed."
+                  % (sub["username"], float(sub["balance"] or 0), short, "your" if who["mine"] else who["username"] + "'s"), "error")
+            return redirect(back)
+    why = mod_subs.charge_me(sub, "Renewal %s +%d days" % (sub["username"], days), days,
+                             used=amount - short if from_bal else 0, short=short)
     if why:
         flash("Not renewed: %s. Add balance first. Nothing was changed." % why, "error")
         return redirect(back)
-    if request.form.get("from_balance"):
+    taken = round(amount - short, 2)
+    if from_bal and short:
+        note = "; ".join(t for t in (note, "%.2f paid from the customer's balance, %.2f from %s's balance" % (taken, short, who["username"])) if t)
+        method = "balance"
+    if from_bal and (taken or not short):
         have = float(sub["balance"] or 0)
         # taken from the balance in the database (guarded, relative), never "the balance I read earlier minus the amount" (audit E4)
         with get_db().cursor() as cur:
-            cur.execute("UPDATE subscribers SET balance = balance - %s WHERE id = %s AND balance >= %s", (amount, sid, amount))
+            cur.execute("UPDATE subscribers SET balance = balance - %s WHERE id = %s AND balance >= %s", (taken, sid, taken))
             if cur.rowcount != 1:
                 get_db().rollback()
                 flash("The balance (%.2f) is lower than the amount (%.2f). Nothing was changed." % (have, amount), "error")
@@ -1266,10 +1283,11 @@ def subscriber_renew(sid):
             cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sid,))
             left = round(float(cur.fetchone()["balance"]), 2)
         insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, %s)",
-               (sid, -amount, left, "Renewal +%d days" % days, g.me["username"]))
+               (sid, -taken, left, "Renewal +%d days" % days, g.me["username"]))
         method = "balance"
     new_expiry = mod_subs.do_renew(sub, days, amount, method, note,
-                                   from_balance=amount if method == "balance" else 0)
+                                   from_balance=taken if from_bal else 0)
+    mod_subs.add_due(sub, who, short)
     try:
         core.bkash_bind(trx, "payment", g.get("last_payment") or 0, amount)
     except core.TrxRefused as e:
@@ -1278,7 +1296,7 @@ def subscriber_renew(sid):
         return redirect(back)
     audit("renewed", sub["username"], "+%d days, %s" % (days, amount))
     commit()
-    flash("Renewed until %s." % new_expiry.strftime("%d %b %Y"), "success")
+    flash("Renewed until %s." % new_expiry.strftime("%d %b %Y") + mod_subs.short_text(short, who), "success")
     return redirect(back)
 
 
@@ -1449,6 +1467,13 @@ def subscribers_bulk():
         subs = [s for s in subs if s["created_by"] in names]
     if action == "transfer":                 # Users > Roles > User Profile > Transfer Subscribers
         import mod_extras
+        mine = {s["id"] for s in subs}
+        core.lock_customers(mine)            # a payment being booked finishes first; then the rows as they are now
+        subs = [s for s in q("SELECT * FROM subscribers WHERE id IN (%s)" % marks, ids) if s["id"] in mine and (names is None or s["created_by"] in names)]
+        ask = mod_extras.transfer_question(subs, request.form.get("to_user", ""))
+        if ask:
+            get_db().rollback()
+            return ask
         moved, why = mod_extras.transfer(subs, request.form.get("to_user", ""))
         if why:
             flash(why, "error")
@@ -2180,6 +2205,7 @@ import mod_support  # noqa: E402,F401
 import mod_staffpush  # noqa: E402,F401
 import mod_extras  # noqa: E402,F401
 import mod_collect  # noqa: E402,F401
+import mod_baki  # noqa: E402,F401
 import mod_pontraffic  # noqa: E402,F401
 import mod_alarms  # noqa: E402,F401
 import mod_bulkjobs  # noqa: E402,F401

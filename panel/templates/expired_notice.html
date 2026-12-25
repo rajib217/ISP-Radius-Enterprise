@@ -23,7 +23,7 @@
     html { -webkit-text-size-adjust: 100%; }
     body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; align-items: center;
       padding: 0 0 28px; background: var(--bg); color: var(--ink);
-      font: 16px/1.6 "IBM Plex Sans", "Noto Sans Bengali", "Hind Siliguri", "Nirmala UI", "Vrinda", system-ui, -apple-system, "Segoe UI", sans-serif; }
+      font: 16px/1.6 {{ theme.font|safe }}, "Noto Sans Bengali", "Hind Siliguri", "Nirmala UI", "Vrinda", system-ui, -apple-system, "Segoe UI", sans-serif; }
     .sky { position: fixed; inset: 0 0 auto; height: 300px; z-index: 0; pointer-events: none;
       background: radial-gradient(120% 90% at 10% 0%, #f43f5e 0%, transparent 55%),
                   radial-gradient(100% 90% at 95% 10%, #7c3aed 0%, transparent 60%),

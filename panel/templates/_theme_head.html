@@ -1,0 +1,5 @@
+{# Every page head: light or dark (this browser's own choice first, else Settings > Theme Settings), the stylesheet, and the
+   chosen colours and font after it. theme.css is built only from checked values (themelib.py). #}
+<script>try{var t=localStorage.getItem("isp-theme"),m="{{ theme.mode }}";if(!t)t=m==="device"?(window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches?"dark":""):m;if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+  <link rel="stylesheet" href="{{ asset('css/app.css') }}">
+  <style id="theme-css">{{ theme.css|safe }}</style>

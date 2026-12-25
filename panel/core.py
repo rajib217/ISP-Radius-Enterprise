@@ -671,6 +671,7 @@ def seller_pays(amount, note, method="transfer", uid=None):
         cur.execute("INSERT INTO user_ledger (user_id, amount, balance_after, method, note, created_by) "
                     "VALUES (%s, %s, %s, %s, %s, %s)",
                     (uid, -amount, list(after.values())[0] if after else 0, method[:32], note[:255], g.me["username"]))
+        g.seller_line = cur.lastrowid            # the caller may link it (mod_subs.deposit_extra)
     return True, 0
 
 
