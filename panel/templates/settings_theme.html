@@ -22,6 +22,9 @@
     <hr class="wide">
     {{ choice('theme_font', 'Font', font_names, 'Bangla text keeps its Bangla font.') }}
     {{ choice('theme_corners', 'Corners', corner_names) }}
+    {{ choice('theme_font_size', 'Font size', size_names) }}
+    {{ choice('theme_density', 'Table density', densities.items(), 'Compact fits more rows on the screen, such as in the subscribers list.') }}
+    {{ choice('theme_sidebar', 'Side menu at first', sidebars.items(), 'Until someone uses the collapse button; after that their own choice stays in that browser.') }}
     {{ choice('theme_mode', 'Light or dark at first', modes.items(), 'Until someone uses the sun button; after that their own choice stays in that browser.') }}
     <p class="help wide" role="status" data-th-say>Changes show on this page at once. Everyone else sees them after Save.</p>
   </div>

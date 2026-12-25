@@ -2584,23 +2584,33 @@ def check_rules(flask_app, ids):
           and st.post("/settings/theme", data={"_csrf": "ci", "theme_accent": "#000000"}).status_code in (302, 403),
           "Theme Settings: a page of Settings for the administrator only; violet is the default; no colour buttons on the dashboard")
     _tprev = adm.get("/settings/theme/preview?theme_accent=%2300AEEF").get_json()
-    _tsave(theme_accent="00aeef", theme_side="custom", theme_side_hex="#123", theme_back="plain", theme_font="inter", theme_corners="round", theme_mode="dark")
+    _tsave(theme_accent="00aeef", theme_side="custom", theme_side_hex="#123", theme_back="plain", theme_font="inter", theme_corners="round", theme_mode="dark",
+           theme_font_size="large", theme_density="compact", theme_sidebar="collapsed")
     _tset = {k: one("SELECT svalue FROM settings WHERE skey = %s", (k,))["svalue"] for k in _th.DEFAULTS}
     _tpages = [adm.get("/").get_data(as_text=True), _anon.get("/login").get_data(as_text=True), adm.get("/settings/theme").get_data(as_text=True)]
     _tsave(theme_accent="red;}</style>")
     _tsave(theme_font="Comic Sans")
-    _tkept = one("SELECT svalue FROM settings WHERE skey = 'theme_accent'")["svalue"], one("SELECT svalue FROM settings WHERE skey = 'theme_font'")["svalue"]
+    _tsave(theme_font_size="huge", theme_density="tight", theme_sidebar="gone")
+    _tkept = (one("SELECT svalue FROM settings WHERE skey = 'theme_accent'")["svalue"], one("SELECT svalue FROM settings WHERE skey = 'theme_font'")["svalue"],
+              one("SELECT svalue FROM settings WHERE skey = 'theme_font_size'")["svalue"], one("SELECT svalue FROM settings WHERE skey = 'theme_density'")["svalue"],
+              one("SELECT svalue FROM settings WHERE skey = 'theme_sidebar'")["svalue"])
     run("UPDATE settings SET svalue = 'x</style>' WHERE skey IN ('theme_accent', 'theme_font', 'theme_mode')")
     _tbad = _anon.get("/login").get_data(as_text=True)
     adm.post("/settings/theme", data={"_csrf": "ci", "reset": "1"})
     _treset = adm.get("/").get_data(as_text=True)
     check(_tprev["name"] == "custom" and "background: #00AEEF" in _tprev["css"]
           and _tset == {"theme_accent": "#00AEEF", "theme_side": "custom", "theme_side_hex": "#112233", "theme_back": "plain", "theme_font": "inter",
-                        "theme_corners": "round", "theme_mode": "dark"}
+                        "theme_corners": "round", "theme_mode": "dark", "theme_font_size": "large",
+                        "theme_density": "compact", "theme_sidebar": "collapsed"}
           and all('data-color="custom"' in p and "background: #00AEEF" in p and "--side-bg: #112233" in p and '--font-name: "Inter"' in p
                   and 'm="dark"' in p for p in _tpages)
-          and _tkept == ("#00AEEF", "inter") and "x</style>" not in _tbad and 'data-color="violet"' in _tbad and 'data-color="violet"' in _treset,
-          "Theme Settings: a hex colour, side menu, background, font, corners and mode reach the panel and the sign-in page; a wrong value is "
+          and "--text-base: 15px" in _tpages[0] and "--fs-d: 1px" in _tpages[0]
+          and ".tbl.subs:not(.compact) td, .avp-pk .tbl td, .usr-tbl .tbl td { padding-top: 6px" in _tpages[0]
+          and '"collapsed"==="collapsed"' in _tpages[0] and '"expanded"==="collapsed"' in _treset and 'name="theme_font_size" value="large" checked' in _tpages[2]
+          and 'name="theme_density" value="compact" checked' in _tpages[2]
+          and _tkept == ("#00AEEF", "inter", "large", "compact", "collapsed") and "x</style>" not in _tbad and 'data-color="violet"' in _tbad and 'data-color="violet"' in _treset
+          and "--fs-d" not in _treset and "--text-base: 15px" not in _treset and "padding-top: 6px" not in _treset,
+          "Theme Settings: a hex colour, side menu, background, font, corners, mode, font size, table density and sidebar reach the panel and the sign-in page; a wrong value is "
           "not saved and never printed; Back to default " + repr((_tset, _tkept)))
     _tcolours = ["#%02X%02X%02X" % (r, g_, b) for r in (0, 90, 180, 255) for g_ in (0, 90, 180, 255) for b in (0, 90, 180, 255)]
     _tlow = [h for h in _tcolours for _l, _d in [_th._colour(h)] if min(_th.contrast(_l["accent"], "#FFFFFF"), _th.contrast(_l["text"], _l["bg"]),

@@ -13,9 +13,15 @@ SIDES = {"light": "White", "dark": "Dark", "accent": "Main colour", "custom": "O
 BACKS = {"tint": "Light shade of the main colour", "plain": "Plain grey"}
 CORNERS = {"square": ("Square", (2, 3, 4)), "normal": ("Normal", (6, 8, 12)), "round": ("Round", (10, 14, 20))}
 MODES = {"device": "Same as the device", "light": "Light", "dark": "Dark"}
+SIZES = {"small": ("Small", (10, 12, 13, 15, 18, 25)), "medium": ("Medium", (11, 13, 14, 16, 20, 28)),
+         "large": ("Large", (12, 14, 15, 17, 22, 30))}
+DENSITIES = {"comfortable": "Comfortable", "compact": "Compact"}
+SIDEBARS = {"expanded": "Expanded", "collapsed": "Collapsed (icons only)"}
 DEFAULTS = {"theme_accent": READY["violet"], "theme_side": "light", "theme_side_hex": "#1E1B4B", "theme_back": "tint",
-            "theme_font": "plex", "theme_corners": "normal", "theme_mode": "device"}
-LISTS = {"theme_side": SIDES, "theme_back": BACKS, "theme_font": FONTS, "theme_corners": CORNERS, "theme_mode": MODES}
+            "theme_font": "plex", "theme_corners": "normal", "theme_mode": "device",
+            "theme_font_size": "medium", "theme_density": "comfortable", "theme_sidebar": "expanded"}
+LISTS = {"theme_side": SIDES, "theme_back": BACKS, "theme_font": FONTS, "theme_corners": CORNERS, "theme_mode": MODES,
+         "theme_font_size": SIZES, "theme_density": DENSITIES, "theme_sidebar": SIDEBARS}
 
 
 def hex_of(value):
@@ -140,6 +146,16 @@ def css(t):
         sm, md, lg = CORNERS[t["theme_corners"]][1]
         out.append("%s { --r-sm: %dpx; --r-md: %dpx; --r-lg: %dpx; }" % (root, sm, md, lg))
         out.append(".side .nav-link, .side .nav-group > summary, .side .nav-logout button, .side .nav-sub a, .dash-v .panel, .dash-v .kcard, .dash-v .stat { border-radius: var(--r-md); }")
+    if t["theme_font_size"] != "medium":
+        xs, sm, base, lg, xl, xxl = SIZES[t["theme_font_size"]][1]
+        out.append("%s { --text-xs: %dpx; --text-sm: %dpx; --text-base: %dpx; --text-lg: %dpx; --text-xl: %dpx; --text-2xl: %dpx; }"
+                   % (root, xs, sm, base, lg, xl, xxl))
+        # the sizes app.css writes in px (menu, buttons, profile...) follow by the same step
+        out.append("%s { --fs-d: %dpx; }" % (root, base - SIZES["medium"][1][2]))
+    if t["theme_density"] == "compact":
+        # not on phones, where a row is a card; the selectors are as strong as those of app.css they replace
+        out.append("@media (min-width: 768px) { .tbl td, .tbl.subs:not(.compact) td, .avp-pk .tbl td, .usr-tbl .tbl td { padding-top: 6px; padding-bottom: 6px; }"
+                   " .tbl th { padding-top: 7px; padding-bottom: 7px; } }")
     return "\n".join(out)
 
 
@@ -151,4 +167,5 @@ def name(t):
 def view(settings):
     """What the page heads need."""
     t, _wrong = clean(settings)
-    return {"name": name(t), "css": css(t), "mode": t["theme_mode"], "font": FONTS[t["theme_font"]][1]}
+    return {"name": name(t), "css": css(t), "mode": t["theme_mode"], "font": FONTS[t["theme_font"]][1],
+            "sidebar": t["theme_sidebar"]}

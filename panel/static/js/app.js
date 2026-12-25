@@ -385,6 +385,7 @@
   applyMode();
   document.documentElement.classList.add("menu-ready");
   $$("[data-side-toggle]").forEach(function (b) { b.addEventListener("click", function () { setTimeout(applyMode, 0); }); });
+  document.addEventListener("sidechange", applyMode);          /* Settings > Theme Settings shows the choice at once */
   if (railWidth && railWidth.addEventListener) railWidth.addEventListener("change", applyMode);
   if (wideScreen && wideScreen.addEventListener) wideScreen.addEventListener("change", applyMode);
   /* icons-only menu on a touch screen (a phone in desktop view): a tap anywhere outside the open flyout closes it */

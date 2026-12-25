@@ -372,7 +372,9 @@ def settings_theme():
         return redirect(url_for("settings_theme"))
     return render_template("settings_theme.html", t=themelib.clean(cfg())[0], tab="theme", ready=themelib.READY, sides=themelib.SIDES,
                            backs=themelib.BACKS, modes=themelib.MODES, font_names=[(k, v[0]) for k, v in themelib.FONTS.items()],
-                           corner_names=[(k, v[0]) for k, v in themelib.CORNERS.items()])
+                           corner_names=[(k, v[0]) for k, v in themelib.CORNERS.items()],
+                           size_names=[(k, v[0]) for k, v in themelib.SIZES.items()],
+                           densities=themelib.DENSITIES, sidebars=themelib.SIDEBARS)
 
 
 @route("/settings/theme/preview")

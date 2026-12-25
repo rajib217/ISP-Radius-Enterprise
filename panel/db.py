@@ -57,6 +57,7 @@ DEFAULT_SETTINGS = {
     # Settings > Theme Settings (allowed values: themelib.py)
     "theme_accent": "#6D28D9", "theme_side": "light", "theme_side_hex": "#1E1B4B", "theme_back": "tint",
     "theme_font": "plex", "theme_corners": "normal", "theme_mode": "device",
+    "theme_font_size": "medium", "theme_density": "comfortable", "theme_sidebar": "expanded",
     "modules_off": "notices",           # comma list of modules switched off for everyone
     # NOC service (noc.py): router health every 30 s, Telegram on router down / high CPU, auto-disconnect of expired
     "noc_snmp_community": "", "noc_cpu_alert": "85", "al_noc": "1", "auto_kick_expired": "1",

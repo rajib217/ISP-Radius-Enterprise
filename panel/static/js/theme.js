@@ -36,5 +36,12 @@
   });
   form.querySelectorAll("[data-th-ready]").forEach(function (b) { b.addEventListener("click", function () { set("theme_accent", b.dataset.thReady); }); });
   form.addEventListener("change", function (e) { if (e.target.type === "radio") preview(); });
+  /* the side menu moves only when its own choice is clicked: a colour must not undo what the collapse button did in this browser */
+  form.querySelectorAll('[name="theme_sidebar"]').forEach(function (r) {
+    r.addEventListener("change", function () {
+      root.classList.toggle("side-off", r.value === "collapsed");
+      document.dispatchEvent(new Event("sidechange"));
+    });
+  });
   sideOwn();
 })();
