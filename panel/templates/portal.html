@@ -213,7 +213,7 @@
   <section class="panel">
     <div class="panel-head"><h2>{{ icon('card') }}Payments</h2></div>
     {% if payments %}<div class="tbl-wrap"><table class="tbl pp-tbl" data-cards="off"><thead><tr><th>Date</th><th>Method</th><th>For</th><th class="num">Amount</th><th></th></tr></thead><tbody>
-      {% for p in payments %}<tr><td data-l="Date" class="nowrap">{{ p.paid_at|dt }}</td><td data-l="Method">{{ p.method }}</td><td data-l="For">{% if p.days_added %}Package +{{ p.days_added }} days{% if p.period_to %} (until {{ p.period_to|d }}){% endif %}{% else %}Payment{% endif %}</td><td data-l="Amount" class="num">{{ cur }} {{ p.amount|money }}</td><td data-l="">{% if p.days_added %}<a class="btn sm" href="{{ url_for('portal_invoice', pid=p.id) }}">{{ icon('printer') }}Receipt</a>{% endif %}</td></tr>{% endfor %}
+      {% for p in payments %}<tr><td data-l="Date" class="nowrap">{{ p.paid_at|dt }}</td><td data-l="Method">{{ p.method }}</td><td data-l="For">{% if p.swap_days %}Package change, {{ p.swap_days }} days left{% elif p.days_added %}Package +{{ p.days_added }} days{% if p.period_to %} (until {{ p.period_to|d }}){% endif %}{% else %}Payment{% endif %}</td><td data-l="Amount" class="num">{{ cur }} {{ p.amount|money }}</td><td data-l="">{% if p.days_added %}<a class="btn sm" href="{{ url_for('portal_invoice', pid=p.id) }}">{{ icon('printer') }}Receipt</a>{% endif %}</td></tr>{% endfor %}
     </tbody></table></div>{% else %}<div class="empty"><h3>No payments yet</h3><p>Your payment history will appear here after your first payment.</p></div>{% endif %}
   </section>
   {% if tries %}

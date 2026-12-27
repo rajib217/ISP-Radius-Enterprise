@@ -207,6 +207,7 @@ def my_users():
 
 @route("/my-users/balance", methods=["POST"])
 @core.money_retry
+@core.idempotent("user_transfer", immediate=True)
 def user_transfer():
     """A seller gives balance to one of the people directly below them: it is taken from the seller's own balance."""
     if g.me["role"] not in core.SELLER_ROLES:
@@ -532,6 +533,8 @@ def my_user_delete(aid):
         flash("%s cannot be deleted: %s. Move or remove them first, or disable the account instead." % (
             row["username"], " and ".join(t for t in ("%d user%s below" % (n_kids, "" if n_kids == 1 else "s") if n_kids else "",
                                                       "%d subscriber%s" % (n_subs, "" if n_subs == 1 else "s") if n_subs else "") if t)), "error")
+    elif _left_behind(row):
+        flash("%s cannot be deleted: they still have %s." % (row["username"], _left_behind(row)), "error")
     elif float(row.get("balance") or 0) != 0:
         flash("%s still has a balance of %.2f. Take it back first, then delete." % (row["username"], float(row["balance"])), "error")
     else:
@@ -1411,6 +1414,18 @@ def switch_back():
 
 
 
+def _left_behind(row):
+    """What a seller about to be deleted would leave behind, or "": customers (they would count as the office's and renew without
+    anyone paying the package cost) and open Customer Baki (nobody could receive it)."""
+    if row["role"] not in core.SELLER_ROLES:
+        return ""
+    subs = q("SELECT COUNT(*) AS n FROM subscribers WHERE created_by = %s", (row["username"],), one=True)["n"]
+    baki = q("SELECT COALESCE(SUM(amount - received), 0) AS t FROM seller_dues WHERE seller_id = %s AND closed_at IS NULL AND voided_at IS NULL",
+             (row["id"],), one=True)["t"]
+    return " and ".join(t for t in ("%d customer%s" % (subs, "" if subs == 1 else "s") if subs else "",
+                                    "%.2f Customer Baki" % float(baki) if baki else "") if t)
+
+
 @route("/admins/<int:aid>/delete", methods=["POST"])
 @_users_gate("usr.delete")
 def admin_delete(aid):
@@ -1423,6 +1438,9 @@ def admin_delete(aid):
     elif float(row.get("balance") or 0) != 0:
         # a person with a balance cannot be deleted: their renewals could no longer be reverted (audit E15), as for my_user_delete
         flash("%s still has a balance of %.2f. Take it back first, then delete, or disable the account instead." % (row["username"], float(row["balance"])), "error")
+    elif _left_behind(row):
+        flash("%s cannot be deleted: they still have %s. Transfer the customers and settle the Baki first, or disable the account "
+              "instead." % (row["username"], _left_behind(row)), "error")
     elif sellers_below:
         flash("%s cannot be deleted: %d user%s below them would be left without a parent. Move them first, or disable "
               "the account instead." % (row["username"], sellers_below, "" if sellers_below == 1 else "s"), "error")

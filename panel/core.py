@@ -652,6 +652,20 @@ def balance_payer(sub):
     return owner if owner and owner["role"] in SELLER_ROLES else None
 
 
+def company_bkash(sub, trx):
+    """The seller ({id, username}) whose customer paid a bKash the Administrator books by hand, or None. That money is on the
+    company's bKash, not with the seller, so it follows the rule of a bKash SMS: it pays the package cost, the rest is the
+    seller's profit, and it is company income (db.PAY_INCOME, db.COLLECT_INCOME). A seller who types a bKash TrxID got it on
+    their own number: that is like cash. (Review of 2026-12-26, no. 16.)"""
+    return balance_payer(sub) if trx and g.me["role"] == "admin" else None
+
+
+def hold_payment(pid, amount):
+    """Mark payment `pid`: `amount` of it came to the company itself for a seller's customer (company_bkash)."""
+    if pid and amount and amount > 0:
+        x("UPDATE payments SET held_at = NOW(), held_amount = %s WHERE id = %s", (amount, pid))
+
+
 def seller_pays(amount, note, method="transfer", uid=None):
     """A reseller / sub-reseller / retailer (the signed-in one, or `uid`) gives `amount` of their own balance to someone
     below them (a negative amount takes it back). Writes their ledger line. Returns (True, 0) or (False, their balance)

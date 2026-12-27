@@ -77,7 +77,9 @@ def _compose(channel):
                     elif not num:
                         skipped += 1
             elif form["audience"] == "single":
-                row = q("SELECT " + SUB_COLS + BASE_FROM + " WHERE s.username = %s", (form["username"],), one=True)
+                where, params = core.sub_filters({})             # a seller writes only to their own customers
+                row = q("SELECT " + SUB_COLS + BASE_FROM + (where + " AND " if where else " WHERE ") + "s.username = %s",
+                        params + [form["username"]], one=True)
                 if not row:
                     errors.append("No subscriber has that username.")
                 else:
@@ -200,6 +202,11 @@ def template_delete(tid):
 def _log_scope(src, edit=False):
     allowed = [c for c in ("sms", "email") if core.can(c, "edit" if edit else "view")]
     where, params = ["o.channel IN (%s)" % ",".join(["%s"] * len(allowed))], list(allowed)
+    names = core.my_downline()
+    if names is not None:                 # a seller and their staff: messages of their own customers, or written by their people
+        marks = ",".join(["%s"] * len(names)) or "NULL"
+        where.append("(o.created_by IN (%s) OR o.subscriber_id IN (SELECT id FROM subscribers WHERE created_by IN (%s)))" % (marks, marks))
+        params += list(names) * 2
     if src.get("channel") in allowed:
         where.append("o.channel = %s")
         params.append(src["channel"])

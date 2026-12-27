@@ -86,7 +86,7 @@ TABS = [
            I("sub.custom_expiry_nt", "Custom Expiry - Disable Time", "Hide Time Selection, Show Date Only (Requires Custom Expiry Permission)", "no"),
            I("sub.expiry", "Expiration Date", "Allow To Change Subscriber Expiration Date"),
            I("sub.grace", "Grace Period", "Allow To Set Grace Period For Subscribers"),
-           I("sub.mid_change", "Mid-Period Package Change", "Allow Changing Subscriber Package Before Current Expiry (Use Migration Otherwise)", "o"),
+           I("sub.mid_change", "Mid-Period Package Change", "Allow Changing A Running Package In Activation: The Price Difference For The Days Left Is Charged, The Expiry Stays", "o"),
            I("sub.monthly_renew", "Monthly Renew", "Resellers: A 30-Day Package Renews To The Same Date Next Month (31 Or 28 Days Alike) For One Month's Price", "no"),
            I("sub.balance", "Manage/Add Balance", "Allow To Add/Withdraw Subscriber Balance/Payment"),
            I("sub.mass_payment", "Mass Payment", "Allow To Add Payment To Multiple Subscribers", "n"),
@@ -325,7 +325,10 @@ SELLER_NEVER = frozenset(k for k in KEYS if k.startswith(("cf.", "cfc.", "col.")
     "usr.photo", "usr.role", "usr.note", "usr.settings", "usr.inv_module", "usr.inv_settings", "usr.ptype",
     "usr.sublimit", "usr.subreslimit", "usr.switch", "usr.pkg_module", "usr.pkg_delete",
     # package ticks for the office's package pages (sellers never open them; My Packages > Delete is the admin's)
-    "pkg.assign", "pkg.delete"))
+    "pkg.assign", "pkg.delete",
+    # time, grace or a dearer package without a payment: nothing would be taken from the seller's balance (owner's decision,
+    # 2026-12-26). They renew and change the package with Activation, which charges the package cost
+    "sub.expiry", "sub.grace", "sub.migration", "svc.packages"))
 # ...and ticks that need a tier below this one: a sub-reseller's retailers create nobody (so no retailer limit). A
 # retailer has nobody below them but their own technicians / bill collectors (managed with Add Technicians / Add Bill
 # Collectors, and Delete): no one to add, give balance or packages / profit to, edit, set a password for or move

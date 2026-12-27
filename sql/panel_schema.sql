@@ -1497,6 +1497,23 @@ ALTER TABLE collections ADD COLUMN IF NOT EXISTS links_exact TINYINT(1) NOT NULL
 ALTER TABLE user_ledger ADD COLUMN IF NOT EXISTS payment_id INT UNSIGNED NULL;
 ALTER TABLE user_ledger ADD KEY IF NOT EXISTS idx_payment (payment_id);
 
+-- whose customer it was when the money came (panel_admins.id; 0 = the office's own), so moving or deleting the customer later never changes
+-- past company income (db.OWN_PAYMENT). held_at / held_amount: bKash of a seller's customer that came to the company's own number and
+-- was booked by hand: the seller gets only the profit, the company counts it as income (db.PAY_INCOME, core.company_bkash). A
+-- collection receipt says the same for its whole amount. The backfill touches only rows without a value (safe to repeat).
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS seller_id INT UNSIGNED NULL;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS held_at DATETIME NULL;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS held_amount DECIMAL(10,2) NOT NULL DEFAULT 0;
+ALTER TABLE payments ADD KEY IF NOT EXISTS idx_held (held_at);
+-- the days left that a package change was paid for (mod_subs.plan_switch); days_added is 0 then, the expiry did not move
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS swap_days INT UNSIGNED NULL;
+ALTER TABLE collections ADD COLUMN IF NOT EXISTS seller_id INT UNSIGNED NULL;
+ALTER TABLE collections ADD COLUMN IF NOT EXISTS held_at DATETIME NULL;
+ALTER TABLE collections ADD KEY IF NOT EXISTS idx_held (held_at);
+UPDATE payments p LEFT JOIN subscribers s ON s.id = p.subscriber_id
+  LEFT JOIN panel_admins a ON a.username = s.created_by AND a.role IN ('reseller', 'subreseller', 'retailer')
+  SET p.seller_id = COALESCE(p.payer_id, a.id, 0) WHERE p.seller_id IS NULL;
+
 -- S6: the live rows. Totals, lists and reports read these views, so a voided payment (marked, never deleted) is not counted. INVOKER: no
 -- definer account is needed after a restore on another server. Re-created on every apply, so they always match the table's columns.
 CREATE OR REPLACE SQL SECURITY INVOKER VIEW payments_live AS SELECT * FROM payments WHERE voided_at IS NULL;

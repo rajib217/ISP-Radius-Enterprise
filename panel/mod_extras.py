@@ -90,7 +90,7 @@ def running_profit(subs, target):
         giver = sellers[name]
         if not giver or giver["role"] not in core.SELLER_ROLES:
             continue
-        for p in q("SELECT id, payer_id, amount, cost, period_to, days_added FROM payments_live WHERE subscriber_id = %s AND days_added > 0 "
+        for p in q("SELECT id, payer_id, amount, cost, period_to, days_added, swap_days, paid_at FROM payments_live WHERE subscriber_id = %s AND (days_added > 0 OR swap_days > 0) "
                    "AND period_to >= %s AND NOT EXISTS (SELECT 1 FROM seller_dues d WHERE d.payment_id = payments_live.id AND d.closed_at IS NULL "
                    "AND d.voided_at IS NULL) ORDER BY id", (s["id"], today)):
             moves = q("SELECT user_id, amount, created_at FROM payment_credits_live WHERE payment_id = %s AND kind = 'transfer' ORDER BY id", (p["id"],))
@@ -98,7 +98,8 @@ def running_profit(subs, target):
             held = net(giver["id"])
             if p["payer_id"] == giver["id"] and p["cost"] is not None:
                 held = round(held + float(p["amount"]) - float(p["cost"]), 2)
-            days = max((today - (p["period_to"] - timedelta(days=int(p["days_added"])))).days, 0)
+            start = p["paid_at"].date() if p["swap_days"] else p["period_to"] - timedelta(days=int(p["days_added"]))     # a package change pays from its own day
+            days = max((today - start).days, 0)
             share = held if days <= FULL_SHARE_DAYS else round(held / 2, 2)
             gave = -net(target["id"])
             if gave > 0 and moves[-1]["user_id"] == giver["id"] and moves[-1]["created_at"] > datetime.now() - timedelta(days=1):
@@ -229,7 +230,7 @@ def revertable(sid, admin=None):
     """The customer's last payment that is not void, when it is a renewal, with the reason it cannot be voided in ['why'] ('' = it can). The Administrator has
     no time limit (decision D-S6-4); everybody else keeps REVERT_HOURS. None when the customer has no such renewal."""
     p = q("SELECT * FROM payments_live WHERE subscriber_id = %s ORDER BY id DESC LIMIT 1", (sid,), one=True)
-    if not p or not p["days_added"]:
+    if not p or not (p["days_added"] or p["swap_days"]):
         return None
     if admin is None:
         admin = g.me["role"] == "admin"
@@ -268,13 +269,14 @@ def subscriber_revert(sid):
     reason = (request.form.get("reason") or "").strip() or "Revert Last Invoice"
     try:
         voidlib.void_payment(p["id"], reason, max_age_hours=None if g.me["role"] == "admin" else REVERT_HOURS,
-                             refund_outside=request.form.get("refund_outside") == "1")
+                             refund_outside=g.me["role"] == "admin" and request.form.get("refund_outside") == "1")   # only the office repays bKash
     except voidlib.VoidRefused as e:
         get_db().rollback()
         flash("Not reverted: %s" % e, "error")
         return back
     commit()
-    flash("Renewal reverted: expiry back to %s. Nothing was deleted: the payment is marked void." % (
+    flash("%s %s. Nothing was deleted: the payment is marked void." % (
+        "Package change reverted: the old package is back, expiry" if p["swap_days"] else "Renewal reverted: expiry back to",
         p["prev_expiry"].strftime("%d %b %Y") if p["prev_expiry"] else "none"), "success")
     return back
 
@@ -403,9 +405,9 @@ def charges_bulk():
         if act == "paid" and not r["paid"]:
             if x("UPDATE sub_charges SET paid = 1, paid_at = NOW() WHERE id = %s AND paid = 0", (r["id"],)) != 1:
                 continue                   # another request already marked it paid: no second payment (audit C4)
-            insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by, charge_id) "
-                   "VALUES (%s, %s, %s, 0, 'cash', %s, %s, %s)", (r["subscriber_id"], r["username"], r["amount"],
-                                                                "Extra fee: " + r["name"], g.me["username"], r["id"]))
+            insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by, charge_id, seller_id) "
+                   "VALUES (%s, %s, %s, 0, 'cash', %s, %s, %s, " + db.PAY_SELLER + ")",
+                   (r["subscriber_id"], r["username"], r["amount"], "Extra fee: " + r["name"], g.me["username"], r["id"], r["subscriber_id"]))
             n += 1
         elif act == "unpaid" and r["paid"]:
             if q("SELECT 1 AS x FROM payments_live WHERE subscriber_id = %s AND days_added = 0 AND note LIKE %s AND note LIKE %s LIMIT 1",

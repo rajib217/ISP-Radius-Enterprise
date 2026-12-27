@@ -1172,6 +1172,26 @@ small.pfdanger { font-weight: 500; }
 @media (max-width: 720px) { .actinfo { grid-template-columns: 1fr; } .actpay { grid-template-columns: 1fr; } }
 @media (max-width: 560px) { .actbox.grid2 { grid-template-columns: 1fr; } }
 
+/* the Activation page: three columns side by side (Activation, Payment, Profile + Package), each with a line on top.
+   Every colour is the panel colour (--accent), so Settings > Theme Settings changes this page too. */
+.actform:not(.act-in-modal) { display: flex; flex-wrap: wrap; align-items: stretch; gap: 16px; max-width: 1240px; }
+.actform:not(.act-in-modal) > .actcard, .actform:not(.act-in-modal) > .actinfo { flex: 1 1 300px; min-width: 0; }
+.actform:not(.act-in-modal) > .actfoot { flex: 1 0 100%; flex-wrap: wrap; }
+.actform:not(.act-in-modal) .actcard { background: var(--surface); border-top: 4px solid var(--accent); border-radius: 12px; padding: 16px; min-width: 0; }
+.actform:not(.act-in-modal) .acthead h2 { font-size: calc(17px + var(--fs-d)); overflow-wrap: anywhere; }
+.actform:not(.act-in-modal) .acttile { background: var(--accent-soft); color: var(--accent); }
+.actform:not(.act-in-modal) .actbox { background: none; padding: 0; }
+.actform:not(.act-in-modal) .acttoggles { flex-direction: column; flex-wrap: nowrap; gap: 14px; }
+.actform:not(.act-in-modal) .acttoggles .field { display: grid; grid-template-columns: 1fr auto; align-items: center; }
+.actform:not(.act-in-modal) .acttoggles .lbl { margin: 0; }
+.actform:not(.act-in-modal) .acttoggles .help { grid-column: 1 / -1; }
+.actform:not(.act-in-modal) .actbox.grid2, .actform:not(.act-in-modal) .actpay { grid-template-columns: minmax(0, 1fr); }
+/* the Subscriber box has the same line on top as the cards */
+.actform:not(.act-in-modal) .actbox.grid2 > .field:first-child { border: 1px solid var(--rule); border-top: 4px solid var(--accent); border-radius: 12px; padding: 10px 12px 12px; }
+.actform:not(.act-in-modal) .actinfo { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 16px; border-top: 0; padding-top: 0; }
+.actform:not(.act-in-modal) .actrow { background: none; padding: 0; }
+.actform:not(.act-in-modal) .actpill:not(.ok) { background: var(--accent-soft); color: var(--accent); }
+
 .combo { position: relative; }
 .combo-list { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none; max-height: 300px; overflow: auto;
   background: var(--surface); border: 1px solid var(--rule-strong); border-radius: 11px; box-shadow: var(--shadow-2); }

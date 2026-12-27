@@ -169,16 +169,22 @@ def _f(v):
     return round(float(v or 0), 2)
 
 
+def bought(p):
+    """'Package +30 days', or 'Package change (20 days left)' when only the package was changed (mod_subs.plan_switch)."""
+    n = p.get("swap_days") or p["days_added"]
+    return ("Package change (%d day%s left)" if p.get("swap_days") else "Package +%d day%s") % (n, "" if n == 1 else "s")
+
+
 def invoices(payments, charges):
     """Every bill of the customer, newest first: each package activation / renewal (a payment row with days) and each
     extra service charge."""
     out = []
     for p in payments:
-        if not p["days_added"]:
+        if not (p["days_added"] or p.get("swap_days")):
             continue
         paid_by = "customer balance" if p["method"] == "balance" else p["method"]
         out.append({"no": "INV-%d" % p["id"], "at": p["paid_at"], "kind": "package",
-                    "text": "Package +%d day%s" % (p["days_added"], "" if p["days_added"] == 1 else "s")
+                    "text": bought(p)
                             + (" (until %s)" % p["period_to"].strftime("%d %b %Y") if p["period_to"] else ""),
                     "amount": _f(p["amount"]), "paid": True, "via": paid_by, "note": p["note"] or "",
                     "receipt": p["id"], "charge": None, "by": p["received_by"]})
@@ -201,9 +207,9 @@ def ledger(sub, payments, charges, balance_rows):
     rows = []
     for p in payments:
         amt = _f(p["amount"])
-        if p["days_added"]:
+        if p["days_added"] or p.get("swap_days"):
             rows.append({"at": p["paid_at"], "seq": 1, "kind": "Invoice", "no": "INV-%d" % p["id"],
-                         "text": "Package +%d days%s%s" % (p["days_added"],
+                         "text": "%s%s%s" % (bought(p),
                                                           " until %s" % p["period_to"].strftime("%d %b %Y") if p["period_to"] else "",
                                                           ", paid from the balance" if p["method"] == "balance" else ""),
                          "debit": amt, "credit": 0.0, "by": p["received_by"]})
@@ -388,12 +394,16 @@ def subscriber_balance(sid):
 
 
 @route("/subscribers/<int:sid>/ledger/<int:lid>/reverse", module="subscribers", methods=["POST"])
+@core.money_retry
 def subscriber_ledger_reverse(sid, lid):
     """Ledger > Reverse (administrator only): undo a balance top-up made by mistake. The amount comes off the customer's
     balance, and when it was taken from a reseller / sub-reseller / retailer's balance it goes back to them. A
-    top-up is undone once, and never when the money is already spent (revert that invoice first)."""
+    top-up is undone once, and never when the money is already spent (revert that invoice first). A bKash top-up's TrxID is
+    released, so the money can be booked for the right customer."""
+    import mod_subs
     if g.me["role"] != "admin":
         abort(403)
+    core.lock_customer(sid)               # the customer first (one order everywhere: audit B6)
     sub = _sub(sid)
     with get_db().cursor() as cur:
         cur.execute("SELECT * FROM sub_ledger WHERE id = %s AND subscriber_id = %s FOR UPDATE", (lid, sid))
@@ -407,6 +417,21 @@ def subscriber_ledger_reverse(sid, lid):
             flash("This line cannot be reversed: only a balance top-up made by hand, and only once.", "error")
             return _back(sid, "ledgers")
         amount = round(float(row["amount"]), 2)
+        # who gets it back: the line says who paid (0: nobody); lines written before it did (NULL) were paid only when a seller made them
+        if row.get("seller_id") is None:
+            cur.execute("SELECT id, username, role FROM panel_admins WHERE username = %s", (row["created_by"],))
+        else:
+            cur.execute("SELECT id, username, role FROM panel_admins WHERE id = %s", (row["seller_id"],))
+        giver = cur.fetchone()
+        if giver and giver["role"] in core.SELLER_ROLES:
+            # the bKash money the customer sent to the company is never paid out to a seller (owner's rule, 2026-12-25)
+            direct = mod_subs.money_parts(cur, sid)["direct"]
+            if direct and amount > round(float(sub["balance"] or 0) - direct, 2) + 0.001:
+                get_db().rollback()
+                flash("%.2f of this balance is bKash money the customer sent to the company, so this top-up of %.2f by %s is already used. "
+                      "Revert that invoice first (Revert Last Invoice), then reverse the top-up. Nothing was changed."
+                      % (direct, amount, giver["username"]), "error")
+                return _back(sid, "ledgers")
         cur.execute("UPDATE subscribers SET balance = balance - %s WHERE id = %s AND balance >= %s", (amount, sid, amount))
         if cur.rowcount != 1:
             get_db().rollback()
@@ -421,13 +446,9 @@ def subscriber_ledger_reverse(sid, lid):
                     "VALUES (%s, %s, %s, %s, %s, 'reversal')",
                     (sid, -amount, left, ("Reversed top-up of %s (by %s)" % (when, row["created_by"] or "?"))[:255],
                      g.me["username"]))
-        # the money taken from a seller's balance goes back to them, with a line in their own ledger. The line says who
-        # paid (0: nobody); lines written before it did (NULL) were paid only when a seller made them
-        if row.get("seller_id") is None:
-            cur.execute("SELECT id, username, role FROM panel_admins WHERE username = %s", (row["created_by"],))
-        else:
-            cur.execute("SELECT id, username, role FROM panel_admins WHERE id = %s", (row["seller_id"],))
-        giver = cur.fetchone()
+        # its bKash TrxID (if any) is free again, as after a void
+        cur.execute("UPDATE trx_claims SET state = 'released' WHERE source = 'subledger' AND source_id = %s", (lid,))
+        # the money taken from a seller's balance goes back to them, with a line in their own ledger
         refunded = ""
         if giver and giver["role"] in core.SELLER_ROLES:
             cur.execute("UPDATE panel_admins SET balance = balance + %s WHERE id = %s", (amount, giver["id"]))

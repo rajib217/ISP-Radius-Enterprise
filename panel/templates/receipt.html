@@ -21,7 +21,7 @@
     {% if p.phone %}<tr><td>Phone</td><td>{{ p.phone }}</td></tr>{% endif %}
     {% if p.area or p.address %}<tr><td>Address</td><td>{{ p.address }}{% if p.area %}<br>{{ p.area }}{% endif %}</td></tr>{% endif %}
     {% if p.plan_label %}<tr><td>Package</td><td>{{ p.plan_label }}</td></tr>{% endif %}
-    {% if p.days_added %}<tr><td>Period</td><td>{{ p.days_added }} days{% if p.period_to %}, until {{ p.period_to|d }}{% endif %}</td></tr>{% endif %}
+    {% if p.swap_days %}<tr><td>For</td><td>Package change, {{ p.swap_days }} days left{% if p.period_to %} (until {{ p.period_to|d }}){% endif %}</td></tr>{% elif p.days_added %}<tr><td>Period</td><td>{{ p.days_added }} days{% if p.period_to %}, until {{ p.period_to|d }}{% endif %}</td></tr>{% endif %}
     <tr><td>Method</td><td>{{ p.method }}</td></tr>
     {% if p.note %}<tr><td>Note</td><td>{{ p.note }}</td></tr>{% endif %}
     <tr><td>Received by</td><td>{{ p.received_by or '—' }}</td></tr>

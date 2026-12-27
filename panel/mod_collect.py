@@ -444,11 +444,13 @@ def post(sub, d, amount, method, pos_ref, trx, token):
     import mod_subs
     me = g.me
     boss = core.seller_boss()
+    # bKash of a seller's customer on the company's number: the whole receipt is company income, never the seller's money
+    held = core.company_bkash(sub, trx if method == "bkash" else None)
     try:
         cid = insert("INSERT INTO collections (receipt_no, subscriber_id, username, collector_id, parent_id, amount, method, pos_ref, "
-                     "trx_id, form_token, links_exact) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1)",
+                     "trx_id, form_token, links_exact, held_at, seller_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, IF(%s, NOW(), NULL), %s)",
                      ("tmp-" + secrets.token_hex(8), sub["id"], sub["username"], me["id"], me.get("parent_id"), amount, method,
-                      pos_ref, trx, token or None))
+                      pos_ref, trx, token or None, 1 if held else 0, held["id"] if held else None))
     except pymysql.err.IntegrityError as e:
         # The caller checked the form token and the TrxID first, but a second submit at the same moment passed the
         # same checks: the UNIQUE KEY (uq_token / uq_trx) caught the race. The caller rolls back and shows this
@@ -476,7 +478,7 @@ def post(sub, d, amount, method, pos_ref, trx, token):
     # 1. the expired package, when the money (with what is in the balance) covers it
     if d["package"] > 0 and left + 0.001 >= d["package"] and d["plan"]:
         res = mod_subs.activate_one(sub, d["plan"], d["days"], False, label, d["package"], user_note=note,
-                                    label="Collection")
+                                    label="Collection", held=bool(held))
         if not res["ok"]:
             return {"ok": False, "error": res["error"]}
         if g.get("last_payment"):
@@ -500,22 +502,23 @@ def post(sub, d, amount, method, pos_ref, trx, token):
                             (sub["id"], -from_bal, float(cur.fetchone()["balance"]), ("Rest of %s from balance; %s" % (c["name"], note))[:255],
                              me["username"], cid))
         x("UPDATE sub_charges SET paid = 1, paid_at = NOW() WHERE id = %s AND paid = 0", (c["id"],))
-        insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by, charge_id, collection_id) "
-               "VALUES (%s, %s, %s, 0, %s, %s, %s, %s, %s)", (sub["id"], sub["username"], amt, label, ("Extra fee: %s; %s" % (c["name"], note))[:255],
-                                                              me["username"], c["id"], cid))
+        insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by, charge_id, collection_id, seller_id) "
+               "VALUES (%s, %s, %s, 0, %s, %s, %s, %s, %s, " + db.PAY_SELLER + ")",
+               (sub["id"], sub["username"], amt, label, ("Extra fee: %s; %s" % (c["name"], note))[:255], me["username"], c["id"], cid, sub["id"]))
         left = round(max(left - amt, 0), 2)
         done.append("paid %s" % c["name"])
     # 3. the rest waits in the customer's balance (Ledger)
     if left > 0:
-        paid_in, why = mod_subs.deposit_extra(sub, left, "receipt %s" % receipt)      # a seller's customer: the seller holds this cash
+        # a seller's customer: the seller holds this cash and pays it in; bKash on the company's number is the customer's own (direct_part)
+        paid_in, why = (0, None) if held else mod_subs.deposit_extra(sub, left, "receipt %s" % receipt)
         if why:
             return {"ok": False, "error": "Not saved: %s." % why}
         with get_db().cursor() as cur:
             cur.execute("UPDATE subscribers SET balance = balance + %s WHERE id = %s", (left, sub["id"]))
             cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sub["id"],))
             after = float(cur.fetchone()["balance"])
-            cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, collection_id, seller_part, seller_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-                        (sub["id"], left, after, note[:255], me["username"], cid, left if paid_in else None, paid_in or None))
+            cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, collection_id, seller_part, seller_id, direct_part) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        (sub["id"], left, after, note[:255], me["username"], cid, left if paid_in or held else None, paid_in or None, left if held else None))
         done.append("%.2f added to the balance" % left)
     result = "; ".join(done)
     x("UPDATE collections SET result = %s WHERE id = %s", (result[:255], cid))

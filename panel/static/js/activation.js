@@ -45,6 +45,8 @@
     e.value = chosen.expiry_iso; expAuto = true;
     if (t && chosen.expiry_time) t.value = chosen.expiry_time;
   }
+  // bKash the administrator books for a reseller's customer is on the company's number (server: core.company_bkash)
+  function companyBkash() { return form.dataset.adminFree === "1" && !fromBalance() && $("act-method").value === "bKash" && !!cost && !cost.mine; }
   function timeOnly() { return !!(quote && quote.timeOnly); }
   // the administrator's custom expiry with Payment off: only the date moves (server: mod_subs.subscriber_activate)
   function adminFree() { return form.dataset.adminFree === "1" && !!($("act-custom") && $("act-custom").checked) && !$("act-paytog").checked; }
@@ -54,8 +56,11 @@
     showCost();
     var box = $("act-money");
     box.classList.remove("bad");
+    if ($("act-end-help")) $("act-end-help").hidden = !!(quote && quote.sw);     // a package change keeps the expiry
     if (!quote || quote.price === null) { box.hidden = true; return; }
     var p = Number(quote.price), b = Number(quote.balance), txt, after;
+    // another package while the present one runs: only the difference for the days left (server: mod_subs.plan_switch)
+    var what = quote.sw ? "Price difference for the " + plural(quote.sw, "day") + " left " : "Package price ";
     if (timeOnly()) {
       box.textContent = "Same date: only the expiry time changes. Nothing is charged; the subscriber balance stays " + cur + " " + money(b) + ".";
       box.hidden = false; return;
@@ -66,21 +71,22 @@
     }
     if (fromBalance()) {
       after = b - p;
-      txt = "Package price " + cur + " " + money(p) + " is taken from the subscriber balance (" + cur + " " + money(b) + " → " + cur + " " + money(after) + ").";
+      txt = what + cur + " " + money(p) + " is taken from the subscriber balance (" + cur + " " + money(b) + " → " + cur + " " + money(after) + ").";
       if (quote.cover && after < -0.005) {      // the seller puts in what is missing (server: mod_subs.activate_one, cover)
         after = 0; b = Math.max(0, b);
-        txt = "Package price " + cur + " " + money(p) + ": " + cur + " " + money(b) + " from the subscriber balance, the missing " + cur + " " + money(p - b) + " from " +
+        txt = what + cur + " " + money(p) + ": " + cur + " " + money(b) + " from the subscriber balance, the missing " + cur + " " + money(p - b) + " from " +
           (cost && cost.mine ? "your" : quote.cover + "'s") + " balance.";
       }
     } else {
       var diff = Number(amt.value || 0) - p;
       after = b + diff;
-      if (Math.abs(diff) < 0.005) txt = "Package price " + cur + " " + money(p) + ". Subscriber balance stays " + cur + " " + money(b) + ".";
-      else if (diff > 0) txt = "Package price " + cur + " " + money(p) + ". The extra " + cur + " " + money(diff) + " goes to the subscriber balance (" + cur + " " + money(b) + " → " + cur + " " + money(after) + ")" +
-        (quote.extra ? " and is taken from " + (cost && cost.mine ? "your" : quote.extra + "'s") + " balance." : ".");
-      else txt = "Package price " + cur + " " + money(p) + ". The missing " + cur + " " + money(-diff) + " is taken from the subscriber balance (" + cur + " " + money(b) + " → " + cur + " " + money(after) + ").";
+      if (Math.abs(diff) < 0.005) txt = what + cur + " " + money(p) + ". Subscriber balance stays " + cur + " " + money(b) + ".";
+      else if (diff > 0) txt = what + cur + " " + money(p) + ". The extra " + cur + " " + money(diff) + " goes to the subscriber balance (" + cur + " " + money(b) + " → " + cur + " " + money(after) + ")" +
+        (quote.extra && !companyBkash() ? " and is taken from " + (cost && cost.mine ? "your" : quote.extra + "'s") + " balance." : ".");
+      else txt = what + cur + " " + money(p) + ". The missing " + cur + " " + money(-diff) + " is taken from the subscriber balance (" + cur + " " + money(b) + " → " + cur + " " + money(after) + ").";
     }
     if (after < -0.005) { txt += " The balance is too low: take more cash or add balance first."; box.classList.add("bad"); }
+    if (quote.sw) txt += " Only the package changes, the expiry stays." + (p ? "" : " Nothing is returned for a cheaper package.");
     box.textContent = txt;
     box.hidden = false;
   }
@@ -90,14 +96,15 @@
     if (!cost || !quote) return;
     var box = $("act-charge"), c = cost, p = Number(quote.price || 0), used = 0;
     if (!timeOnly() && !adminFree()) used = fromBalance() ? Math.min(p, Math.max(0, Number(quote.balance || 0))) : Math.max(0, p - Number(amt.value || 0));
-    var paid = Math.min(Number(c.given || 0), used), net = Math.round((paid - c.cost) * 100) / 100;
+    var held = !timeOnly() && companyBkash() ? Math.min(p, Number(amt.value || 0)) : 0;
+    var paid = Math.min(Number(c.given || 0), used) + held, net = Math.round((paid - c.cost) * 100) / 100;
     var bal = " (balance " + cur + " " + money(c.balance) + ").", low = net < 0 && c.balance < -net, txt;
     var short = quote.cover && fromBalance() && !timeOnly() && !adminFree() ? Math.max(0, p - used) : 0, gain = Math.round((net + short) * 100) / 100;
     if (short > 0.005 && net < 0) txt = "In all " + cur + " " + money(-net) + " leaves " + (c.mine ? "your" : c.who + "'s") + " balance: the missing " + cur + " " + money(short) +
       (gain > 0 ? " less " + cur + " " + money(gain) + " profit" : gain < 0 ? " and " + cur + " " + money(-gain) + " for the package cost" : "") + bal;
     else if (paid <= 0) txt = (c.mine ? "Takes " : c.who + " pays ") + cur + " " + money(c.cost) + (c.mine ? " from your balance" : " from their balance") + bal;
     else {
-      txt = cur + " " + money(paid) + " of the subscriber balance is already paid to the company (top-ups, bKash SMS), so the package cost (" +
+      txt = cur + " " + money(paid) + (held ? " is with the company (bKash)" : " of the subscriber balance is already paid to the company (top-ups, bKash SMS)") + ", so the package cost (" +
         cur + " " + money(c.cost) + ") is not taken again. ";
       if (net > 0) txt += (c.mine ? "You get " : c.who + " gets ") + cur + " " + money(net) + " back as profit" + bal;
       else if (net < 0) txt += (c.mine ? "You pay" : c.who + " pays") + " only the rest, " + cur + " " + money(-net) + bal;
@@ -150,7 +157,7 @@
     var customOn = !!($("act-custom") && $("act-custom").checked);
     if (!chosen) el.textContent = "Pick a subscriber";
     else if (customOn && !$("act-exp").value) el.textContent = "Pick the expiry date";
-    else el.textContent = ends ? ends.text + (ends.days === 0 ? " (only the time changes)" : " (" + plural(ends.days, "day") + ")") : "—";
+    else el.textContent = ends ? ends.text + (ends.sw ? " (stays the same)" : ends.days === 0 ? " (only the time changes)" : " (" + plural(ends.days, "day") + ")") : "—";
   }
   function showCharge() {
     var box = $("act-charge");
@@ -166,10 +173,10 @@
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (my !== seq) return;
-        ends = d.ends ? { text: d.ends, days: d.days } : null;
+        ends = d.ends ? { text: d.ends, days: d.days, sw: d["switch"] || 0 } : null;
         showEnds();
         if (d.price !== null && d.price !== undefined) {
-          quote = { price: d.price, balance: d.balance || 0, timeOnly: !!d.time_only, cover: d.cover || "", extra: d.extra || "" };
+          quote = { price: d.price, balance: d.balance || 0, timeOnly: !!d.time_only, sw: d["switch"] || 0, cover: d.cover || "", extra: d.extra || "" };
           if (!amt.disabled) amt.value = Number(d.price).toFixed(2);
           showMoney();
         }
@@ -193,6 +200,8 @@
     chosen = s;
     var seen = $("act-seen");       // the expiry this page showed for the chosen customer: the server refuses the form if it moved meanwhile
     if (seen) { seen.value = s ? (s.expiry_iso || "") : ""; seen.disabled = !s; }
+    var seenPlan = $("act-seen-plan");     // and the package, for the same reason
+    if (seenPlan) { seenPlan.value = s ? (s.plan_id || "") : ""; seenPlan.disabled = !s; }
     if (s && s.plan_id) {
       for (var i = 0; i < plan.options.length; i++) if (plan.options[i].value === String(s.plan_id)) { plan.selectedIndex = i; break; }
     }

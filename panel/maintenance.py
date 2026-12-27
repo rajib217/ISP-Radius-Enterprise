@@ -313,10 +313,10 @@ def subscriber_automation(conn, cur):
         # cost_paid = 0: the reseller's package price was not taken from them as such; what moved is in the credits (a void
         # takes those back and does not refund the price as well)
         cur.execute("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, period_to, received_by, "
-                    "payer_id, cost, prev_expiry, prev_expiry_time, prev_status, from_balance, prev_plan_id, cost_paid) "
-                    "VALUES (%s, %s, %s, %s, 'balance', 'Auto renew', %s, 'auto', %s, %s, %s, %s, %s, %s, %s, %s)",
+                    "payer_id, cost, prev_expiry, prev_expiry_time, prev_status, from_balance, prev_plan_id, cost_paid, seller_id) "
+                    "VALUES (%s, %s, %s, %s, 'balance', 'Auto renew', %s, 'auto', %s, %s, %s, %s, %s, %s, %s, %s, " + db.PAY_SELLER + ")",
                     (s["id"], s["username"], amount, (new_expiry - base).days, new_expiry, paid_by, cost if paid_by else None,
-                     s["expiry_date"], s.get("expiry_time"), s["status"], amount, s["plan_id"], 0 if paid else 1))
+                     s["expiry_date"], s.get("expiry_time"), s["status"], amount, s["plan_id"], 0 if paid else 1, s["id"]))
         if credits:
             mod_subs.save_credits(cur, cur.lastrowid, credits)
         cur.execute("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by) VALUES (%s, %s, %s, %s, 'auto')",

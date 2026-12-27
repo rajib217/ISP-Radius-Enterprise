@@ -51,8 +51,8 @@
     <select name="action" data-bulk-action aria-label="Bulk action">
       <option value="suspend">Suspend</option>
       <option value="activate">Activate</option>
-      <option value="plan">Change plan</option>
-      <option value="grace">Grace period</option>
+      {% if can_fn('svc.packages') %}<option value="plan">Change plan</option>{% endif %}
+      {% if can_fn('sub.grace') %}<option value="grace">Grace period</option>{% endif %}
       <option value="unbind">Remove MAC binding</option>
       {% if transfer_to %}<option value="transfer">Transfer to…</option>{% endif %}
     </select>
@@ -227,7 +227,7 @@
       </div>
       <hr class="mass-hr">
       <div class="grid2">
-        <div class="field"><label class="lbl" for="m-sp">Salespersons</label><select id="m-sp" name="salesperson"><option value="">Search Username Here...</option>{% for s in sales %}<option value="{{ s.username }}">{{ s.username }}{% if s.full_name %} ({{ s.full_name }}){% endif %}</option>{% endfor %}</select></div>
+        {% if can_fn('usr.transfer') %}<div class="field"><label class="lbl" for="m-sp">Salespersons</label><select id="m-sp" name="salesperson"><option value="">Search Username Here...</option>{% for s in sales %}<option value="{{ s.username }}">{{ s.username }}{% if s.full_name %} ({{ s.full_name }}){% endif %}</option>{% endfor %}</select></div>{% endif %}
         <div class="field"><label class="lbl" for="m-pk">Packages</label><select id="m-pk" name="plan_id"><option value="">Select A Package</option>{% for p in plans %}<option value="{{ p.id }}">{{ p.label }}</option>{% endfor %}</select></div>
         <div class="field"><label class="lbl" for="m-ex">Expiration Date</label><input id="m-ex" name="expiry" type="date" placeholder="Pick a Date"></div>
       </div>

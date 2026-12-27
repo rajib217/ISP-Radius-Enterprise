@@ -46,6 +46,7 @@
       </div>
       <div class="field {{ 'bad' if errors.expiry_date }}">
         <label class="lbl" for="expiry_date">Expiry date</label>
+        {% if seen %}{% for k, v in seen.items() %}<input type="hidden" name="seen_{{ k }}" value="{{ v }}">{% endfor %}{% endif %}
         {% if mode == 'edit' and me.role == 'admin' %}<div class="grid-2" style="gap:8px">
           <input id="expiry_date" name="expiry_date" type="date" value="{{ form.expiry_date or '' }}">
           <input id="expiry_time" name="expiry_time" type="time" value="{{ form.expiry_time or '' }}" aria-label="Expiry time">

@@ -279,8 +279,15 @@ OWED_SQL = "(CASE WHEN " + ENDED + " THEN " + DUE_SQL + " ELSE GREATEST(" + _CHA
 PKG_OWED_SQL = "(CASE WHEN " + ENDED + " THEN GREATEST(" + CUSTOMER_PRICE + " - " + _BAL + ", 0) ELSE 0 END)"
 # a payment that is the company's own income: from the office's own customers (a reseller's customer pays the reseller;
 # the company's income from them is the balance the reseller buys, counted from user_ledger)
-OWN_PAYMENT = ("(p.subscriber_id IS NULL OR p.subscriber_id NOT IN (SELECT id FROM subscribers WHERE created_by IN ("
-               + SELLERS_SQL + ")))")
+# payer_id names the seller whose balance paid the package cost: that sale stays the seller's after the customer is moved to the office
+# or deleted (review 2026-12-26)
+# seller_id is whose customer it was when the money came (0: the office's own), so moving or deleting the customer later changes
+# nothing (review no. 17). The second half is only for a row written before that column.
+OWN_PAYMENT = ("(p.seller_id = 0 OR (p.seller_id IS NULL AND p.payer_id IS NULL AND (p.subscriber_id IS NULL OR p.subscriber_id NOT IN "
+               "(SELECT id FROM subscribers WHERE created_by IN (" + SELLERS_SQL + ")))))")
+# the value of payments.seller_id for a customer (one parameter: subscribers.id)
+PAY_SELLER = ("COALESCE((SELECT os.id FROM subscribers oc JOIN panel_admins os ON os.username = oc.created_by "
+              "WHERE oc.id = %s AND os.role IN ('reseller', 'subreseller', 'retailer')), 0)")
 # money a reseller / sub-reseller / retailer paid the company for balance (bKash, or balance added by staff), after its
 # corrections; the same rule as Accounting > Cashflow "User Payment"
 TOPUP_FROM = ("FROM user_ledger ul JOIN panel_admins a ON a.id = ul.user_id LEFT JOIN (SELECT ref_id, SUM(amount) AS adj "
@@ -293,8 +300,12 @@ TOPUP_AMOUNT = "(ul.amount + COALESCE(cr.adj, 0))"
 # the company's any more (an SMS put back under 'Needs a match', an online payment repaid outside the panel).
 SMS_INCOME = "sms_payments sp WHERE sp.held_at IS NOT NULL AND sp.seller_id IS NOT NULL"
 PORTAL_INCOME = "portal_payments sp WHERE sp.held_at IS NOT NULL AND sp.seller_id IS NOT NULL"
-DIRECT_INCOME_FROM = ("FROM (SELECT sp.amount, sp.held_at FROM " + SMS_INCOME + " UNION ALL SELECT sp.amount, sp.held_at FROM "
-                      + PORTAL_INCOME + ") sp WHERE 1 = 1")
+# ...and the same money when the Administrator books it by hand: a payment, or a collection receipt as a whole (core.company_bkash)
+PAY_INCOME = ("(SELECT id, seller_id, username, received_by, held_amount AS amount, held_at, note AS trx_id FROM payments "
+              "WHERE held_at IS NOT NULL AND voided_at IS NULL) sp WHERE sp.seller_id > 0")
+COLLECT_INCOME = "collections sp WHERE sp.held_at IS NOT NULL AND sp.seller_id IS NOT NULL AND sp.status = 'posted'"
+DIRECT_INCOME_FROM = ("FROM (" + " UNION ALL ".join("SELECT sp.amount, sp.held_at FROM " + t for t in (
+    SMS_INCOME, PORTAL_INCOME, PAY_INCOME, COLLECT_INCOME)) + ") sp WHERE 1 = 1")
 
 
 def tiers_off(s):

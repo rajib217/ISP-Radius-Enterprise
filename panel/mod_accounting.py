@@ -163,10 +163,11 @@ def payment_add():
         return redirect(url_for("payments"))
     if trx:
         note = ("bKash TrxID %s. %s" % (trx, note)).strip()
-    pid = insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by) "
-                 "VALUES (%s, %s, %s, 0, %s, %s, %s)",
+    pid = insert("INSERT INTO payments (subscriber_id, username, amount, days_added, method, note, received_by, seller_id) "
+                 "VALUES (%s, %s, %s, 0, %s, %s, %s, " + db.PAY_SELLER + ")",
                  (sub["id"], sub["username"], amount, f.get("method", "cash")[:32], note[:255],
-                  g.me["username"]))
+                  g.me["username"], sub["id"]))
+    core.hold_payment(pid, amount if core.company_bkash(sub, trx) else 0)
     try:
         core.bkash_bind(trx, "payment", pid, amount)
     except core.TrxRefused as e:
@@ -203,8 +204,8 @@ def payment_delete(pid):
     import voidlib
     if core.my_downline() is not None:
         abort(403)
-    p = q("SELECT id, days_added, collection_id, payer_id FROM payments_live WHERE id = %s", (pid,), one=True) or abort(404)
-    if (int(p["days_added"] or 0) > 0 or p.get("payer_id")) and g.me["role"] != "admin":
+    p = q("SELECT id, days_added, swap_days, collection_id, payer_id FROM payments_live WHERE id = %s", (pid,), one=True) or abort(404)
+    if (int(p["days_added"] or 0) > 0 or p["swap_days"] or p.get("payer_id")) and g.me["role"] != "admin":
         abort(403)
     reason = request.form.get("reason", "").strip()
     try:
@@ -402,11 +403,14 @@ def _cf_parts(f):
             args += [like] * 3
         parts.append((sql, args))
     if f["src"] in ("", "auto") and f["type"] in ("", "income") and f["category"] in ("", TOPUP_CATEGORY) and not f["ptype"]:
-        # a seller's customer paid the company's own bKash (SMS, or online in the portal): no seller was recharged
+        # a seller's customer paid the company's own bKash (SMS, online in the portal, or booked by hand): no seller was recharged
         for src, text, table, name, by in (
                 ("S", "bKash SMS", db.SMS_INCOME, "sp.username", "sp.done_by"),
-                ("P", "online bKash", db.PORTAL_INCOME, "COALESCE(s.username, '?')", "'portal'")):
-            joins = " JOIN panel_admins a ON a.id = sp.seller_id" + (" LEFT JOIN subscribers s ON s.id = sp.subscriber_id" if src == "P" else "")
+                ("P", "online bKash", db.PORTAL_INCOME, "COALESCE(s.username, '?')", "'portal'"),
+                ("B", "bKash by hand", db.PAY_INCOME, "sp.username", "sp.received_by"),
+                ("C", "bKash collection", db.COLLECT_INCOME, "sp.username", "COALESCE(c.username, '?')")):
+            joins = " JOIN panel_admins a ON a.id = sp.seller_id" + {"P": " LEFT JOIN subscribers s ON s.id = sp.subscriber_id",
+                                                                      "C": " LEFT JOIN panel_admins c ON c.id = sp.collector_id"}.get(src, "")
             sql = ("SELECT '" + src + "' AS src, sp.id AS rid, 'income' AS kind, sp.amount AS amount, NULL AS orig, '" + TOPUP_CATEGORY + "' AS category, "
                    "'' AS paid_to, " + _u8("CONCAT('" + text + " from customer ', " + name + ", ' (', a.username, ')')") + " AS note, 'bkash' AS method, "
                    + _u8(name) + " AS profile, 'subscriber' AS prole, NULL AS pbalance, " + _u8(by) + " AS created_by, sp.held_at AS at, DATE(sp.held_at) AS day "

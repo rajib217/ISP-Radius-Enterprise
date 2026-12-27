@@ -18,7 +18,7 @@
     <tr><td>Date</td><td>{{ p.paid_at|dt }}</td></tr>
     <tr><td>Customer</td><td>{{ sub.full_name or sub.username }}<br><span class="muted">{{ sub.username }}</span></td></tr>
     {% if p.plan_label %}<tr><td>Package</td><td>{{ p.plan_label }}</td></tr>{% endif %}
-    {% if p.days_added %}<tr><td>Period</td><td>{{ p.days_added }} days{% if p.period_to %}, until {{ p.period_to|d }}{% endif %}</td></tr>{% endif %}
+    {% if p.swap_days %}<tr><td>For</td><td>Package change, {{ p.swap_days }} days left{% if p.period_to %} (until {{ p.period_to|d }}){% endif %}</td></tr>{% elif p.days_added %}<tr><td>Period</td><td>{{ p.days_added }} days{% if p.period_to %}, until {{ p.period_to|d }}{% endif %}</td></tr>{% endif %}
     <tr><td>Method</td><td>{{ p.method }}</td></tr>
     {% if p.note %}<tr><td>Note</td><td>{{ p.note }}</td></tr>{% endif %}
     <tr class="total"><td>Amount paid</td><td>{{ cur }} {{ p.amount|money }}</td></tr>

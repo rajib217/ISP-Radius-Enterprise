@@ -137,7 +137,8 @@
     fees.forEach(function (f, i) {
       if (f > 0 && left + spare + 0.001 >= f) { items.push("Pays <b>" + esc(names[i]) + "</b>"); plain.push("Pays " + names[i]); var fromBal = Math.max(f - left, 0); left = Math.max(left - f, 0); spare -= fromBal; }
     });
-    if (left > 0.004) { var from = form.dataset.payer ? ", taken from " + form.dataset.payer + "'s balance" : ""; items.push("<b>" + tk + " " + money(left) + "</b> goes into the balance" + esc(from) + (pkg > 0 && a + 0.001 < pkg ? " (not enough to renew yet)" : "")); plain.push(tk + " " + money(left) + " goes into the balance" + from + (pkg > 0 && a + 0.001 < pkg ? " (not enough to renew yet)" : "")); }
+    var bk = (form.querySelector("[data-cf-method]:checked") || {}).value === "bkash";   /* on the company's number: no seller pays it in */
+    if (left > 0.004) { var from = form.dataset.payer && !bk ? ", taken from " + form.dataset.payer + "'s balance" : ""; items.push("<b>" + tk + " " + money(left) + "</b> goes into the balance" + esc(from) + (pkg > 0 && a + 0.001 < pkg ? " (not enough to renew yet)" : "")); plain.push(tk + " " + money(left) + " goes into the balance" + from + (pkg > 0 && a + 0.001 < pkg ? " (not enough to renew yet)" : "")); }
     out.className = "cl-effect";
     out.innerHTML = "<b>This payment:</b><ul><li>" + items.join("</li><li>") + "</li></ul>";
     form.dataset.confirm = confirmMsg();
@@ -151,7 +152,7 @@
       b.querySelectorAll("input").forEach(function (i) { i.required = !b.hidden; });
     });
   }
-  form.querySelectorAll("[data-cf-method]").forEach(function (r) { r.addEventListener("change", sync); });
+  form.querySelectorAll("[data-cf-method]").forEach(function (r) { r.addEventListener("change", function () { sync(); preview(); }); });
   var go = form.querySelector("[data-cl-go]");   /* one tap = one receipt; back to the page (browser Back) enables it again.
     The confirm dialog (app.js) intercepts the first submit, so only disable once the submit really goes through:
     disabling on the intercepted submit would leave the button disabled for the confirmed re-submit, which the

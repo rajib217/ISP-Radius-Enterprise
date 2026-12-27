@@ -54,7 +54,7 @@ def _gateway_of(pid):
 def _prepare(p, sub, max_age_hours=None, in_collection=False, refund_outside=False):
     """All the checks for voiding payment row p, and what the void will touch. Raises VoidRefused; writes nothing."""
     pid, sid = p["id"], p["subscriber_id"]
-    plan = {"renewal": int(p["days_added"] or 0) > 0, "fb": 0.0, "gateway": None, "gw_credit": None, "deposit": None, "credits": [], "claims": [],
+    plan = {"renewal": int(p["days_added"] or 0) > 0 or bool(p.get("swap_days")), "fb": 0.0, "gateway": None, "gw_credit": None, "deposit": None, "credits": [], "claims": [],
             "refund_outside": bool(refund_outside)}
     if p.get("voided_at") or core.q("SELECT 1 AS x FROM payment_voids WHERE source_table = 'payments' AND source_id = %s", (pid,), one=True):
         raise VoidRefused("This payment is already void.")
@@ -150,7 +150,7 @@ def _perform(vid, p, sub, plan, reason):
         if fb:
             # (mod_subs.seller_money reads this note: what the renewal used of the counted money counts again)
             # the extra it had put in goes out as the same kind of money
-            sms = fb < 0 and gw and gw[0] == "sms" and gw[1].get("held_at")
+            sms = fb < 0 and (p.get("held_at") or (gw and gw[0] == "sms" and gw[1].get("held_at")))      # the company's bKash money
             lid = core.insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, seller_part, direct_part) VALUES (%s, %s, %s, %s, %s, %s, %s)",
                               (sid, fb, round(now_bal - extra, 2), "Void of renewal #%d" % pid, by,
                                fb if sms or plan["deposit"] else None, fb if sms else None))
@@ -342,10 +342,10 @@ def void_collection(cid, reason):
     exact = bool(c.get("links_exact"))
     tag = r"receipt %s([^0-9]|$)" % re.escape(c["receipt_no"])
     if exact:
-        ledger = core.q("SELECT id, amount, seller_part, seller_id FROM sub_ledger WHERE subscriber_id = %s AND collection_id = %s", (sid, cid))
+        ledger = core.q("SELECT id, amount, seller_part, seller_id, direct_part FROM sub_ledger WHERE subscriber_id = %s AND collection_id = %s", (sid, cid))
         pays = core.q("SELECT * FROM payments WHERE subscriber_id = %s AND collection_id = %s AND voided_at IS NULL ORDER BY id", (sid, cid))
     else:                                                          # made before this release: by the unique receipt number
-        ledger = core.q("SELECT id, amount, seller_part, seller_id FROM sub_ledger WHERE subscriber_id = %s AND note REGEXP %s", (sid, tag))
+        ledger = core.q("SELECT id, amount, seller_part, seller_id, direct_part FROM sub_ledger WHERE subscriber_id = %s AND note REGEXP %s", (sid, tag))
         pays = core.q("SELECT * FROM payments WHERE subscriber_id = %s AND voided_at IS NULL AND (collection_id = %s OR (collection_id IS NULL AND note REGEXP %s)) ORDER BY id",
                       (sid, cid, tag))
     plans = []
@@ -384,9 +384,10 @@ def void_collection(cid, reason):
                 raise VoidRefused("The %.2f it put into the customer's balance has already been spent." % net)
             cur.execute("SELECT balance FROM subscribers WHERE id = %s", (sid,))
             after = float(cur.fetchone()["balance"])
-        lid = core.insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, collection_id, seller_part) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        direct = round(sum(float(r["direct_part"] or 0) for r in ledger), 2)         # bKash on the company's number (core.company_bkash)
+        lid = core.insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, collection_id, seller_part, direct_part) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
                           (sid, -net, after, "Void receipt %s" % c["receipt_no"], _who(), cid,
-                           round(_seller_used(sid, [r["id"] for r in ledger]) - sum(float(r["seller_part"]) for r in paid_in), 2)))
+                           round(_seller_used(sid, [r["id"] for r in ledger]) - sum(float(r["seller_part"]) for r in paid_in) - direct, 2), -direct or None))
         _line(vid, "sub_ledger", lid, -net, "balance of the receipt taken back")
     for r in paid_in:
         ulid = _give_back(r["seller_id"], float(r["amount"]), "Void of receipt %s: the balance of %s" % (c["receipt_no"], c["username"]))

@@ -1062,9 +1062,18 @@ def subscriber_new():
                            areas=core.area_names(), from_req=from_req)
 
 
+def _edit_seen(sub):
+    """The fields a renewal also changes, as the Edit page shows them (its hidden seen_* inputs)."""
+    return {"expiry_date": sub["expiry_date"].isoformat() if sub["expiry_date"] else "", "expiry_time": sub.get("expiry_time") or "",
+            "status": sub["status"] or "", "plan_id": str(sub["plan_id"] or "")}
+
+
 @app.route("/subscribers/<int:sid>/edit", methods=["GET", "POST"])
 def subscriber_edit(sid):
-    sub = q("SELECT * FROM subscribers WHERE id = %s", (sid,), one=True) or abort(404)
+    if request.method == "POST":           # locked until the save, so a renewal running now is finished first and then seen
+        sub = core.lock_customer(sid) or abort(404)
+    else:
+        sub = q("SELECT * FROM subscribers WHERE id = %s", (sid,), one=True) or abort(404)
     plans = core.filter_plans(q("SELECT * FROM plans ORDER BY download_mbps, label"))
     errors = {}
     form = dict(sub)
@@ -1075,13 +1084,19 @@ def subscriber_edit(sid):
     form["expiry_time"] = sub.get("expiry_time") or ""
     form["where"] = "%.6f, %.6f" % (sub["lat"], sub["lng"]) if sub.get("lat") is not None and sub.get("lng") is not None else ""
     if request.method == "POST":
-        form, errors = read_sub_form(request.form, creating=False, sub_id=sid)
+        # a field the person left as the page showed it keeps what the customer has NOW: a renewal booked while the page was
+        # open (bKash, a collector) is not undone by saving a new phone number (review 2026-12-26)
+        posted, now_is = request.form.copy(), _edit_seen(sub)
+        for k, now_val in now_is.items():
+            if "seen_" + k in posted and posted.get(k, "").strip() == posted["seen_" + k]:
+                posted[k] = now_val
+        form, errors = read_sub_form(posted, creating=False, sub_id=sid)
         form["username"] = sub["username"]
         # the time the account ends: only the administrator sets it here (empty = the package's time, else 23:59);
         # everyone else keeps the customer's current time
         new_time = sub.get("expiry_time")
-        if g.me["role"] == "admin" and "expiry_time" in request.form:
-            new_time = request.form.get("expiry_time", "").strip()[:5] or None
+        if g.me["role"] == "admin" and "expiry_time" in posted:
+            new_time = posted.get("expiry_time", "").strip()[:5] or None
             if new_time and not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", new_time):
                 errors["expiry_time"] = "Use a time like 14:30."
             if not form["expiry"]:
@@ -1129,7 +1144,7 @@ def subscriber_edit(sid):
                 flash(form["ip_warn"], "warn")
             return redirect(url_for("subscriber_view", sid=sid))
         flash("Please fix the highlighted fields.", "error")
-    return render_template("subscriber_form.html", mode="edit", plans=plans, form=form, errors=errors, sub=sub,
+    return render_template("subscriber_form.html", mode="edit", plans=plans, form=form, errors=errors, sub=sub, seen=_edit_seen(sub),
                            areas=core.area_names())
 
 
@@ -1253,6 +1268,16 @@ def subscriber_renew(sid):
             note = ("bKash TrxID %s. %s" % (trx, note)).strip()
     # paid from the balance and it is too low: the seller the customer belongs to puts in the rest (owner's rule, 2026-12-25)
     from_bal, short, who = bool(request.form.get("from_balance")), 0.0, None
+    if from_bal and g.me["role"] != "admin":
+        # what is above the package cost becomes the seller's profit, so only the price may leave the customer's balance: the
+        # rest is the customer's money, often bKash paid to the company (review 2026-12-26)
+        plan = mod_subs._plan(sub["plan_id"])
+        top = mod_subs.customer_price(sub, plan, days) if plan else 0.0
+        if amount > top + 0.005:
+            get_db().rollback()
+            flash("Not renewed: %d days of this package cost %.2f, so %.2f cannot be taken from the customer's balance. Nothing was changed."
+                  % (days, top, amount), "error")
+            return redirect(back)
     if from_bal:
         who = mod_subs.payer_for(sub)
         if who:
@@ -1262,8 +1287,9 @@ def subscriber_renew(sid):
             flash("Not renewed: %s's balance (%.2f) is %.2f short. Confirm that the rest is taken from %s balance, or add balance to the customer. Nothing was changed."
                   % (sub["username"], float(sub["balance"] or 0), short, "your" if who["mine"] else who["username"] + "'s"), "error")
             return redirect(back)
+    held = amount if core.company_bkash(sub, trx) else 0.0        # the money is on the company's bKash: as for a bKash SMS
     why = mod_subs.charge_me(sub, "Renewal %s +%d days" % (sub["username"], days), days,
-                             used=amount - short if from_bal else 0, short=short)
+                             used=amount - short if from_bal else 0, short=short, held=held)
     if why:
         flash("Not renewed: %s. Add balance first. Nothing was changed." % why, "error")
         return redirect(back)
@@ -1288,6 +1314,7 @@ def subscriber_renew(sid):
     new_expiry = mod_subs.do_renew(sub, days, amount, method, note,
                                    from_balance=taken if from_bal else 0)
     mod_subs.add_due(sub, who, short)
+    core.hold_payment(g.get("last_payment"), held)
     try:
         core.bkash_bind(trx, "payment", g.get("last_payment") or 0, amount)
     except core.TrxRefused as e:
@@ -1437,6 +1464,9 @@ def _mass_settings_form(f):
         if col in ex and not core.can_fn(key):
             del ex[col]
             out["dropped"].append(label)
+    if "created_by" in ex and not core.can_fn("usr.transfer"):       # giving a customer to someone else is a transfer
+        del ex["created_by"]
+        out["dropped"].append("Salesperson (needs Transfer Subscribers)")
     if out["status"] and not core.can_fn("svc.profile_status"):
         out["status"] = ""
         out["dropped"].append("Profile status")
@@ -1506,6 +1536,9 @@ def subscribers_bulk():
             flash("Enter the number of days to add (1-3650).", "error")
             return redirect(back)
     grace_days = 0
+    if action == "grace" and not core.can_fn("sub.grace"):
+        flash("You are not allowed to set a grace period.", "error")
+        return redirect(back)
     if action == "grace":
         try:
             grace_days = int(request.form.get("days", "0"))
@@ -1581,6 +1614,18 @@ def subscribers_bulk():
         if stopped:
             flash("Stopped: %s. Add balance first, then renew the rest." % stopped, "error")
         return redirect(back)
+    mine = {s["id"] for s in subs}
+    core.lock_customers(mine)              # a renewal running now finishes first, then the rows as they are: the whole row is
+    subs = [s for s in q("SELECT * FROM subscribers WHERE id IN (%s)" % marks, ids)               # written below, expiry included
+            if s["id"] in mine and (names is None or s["created_by"] in names)]
+    if mass.get("extra", {}).get("created_by"):
+        import mod_extras
+        to = mass["extra"]["created_by"]
+        full = mod_extras.room_for(to, sum(1 for s in subs if s["created_by"] != to))
+        if full:
+            get_db().rollback()
+            flash("Nothing was changed. " + full, "error")
+            return redirect(back)
     with get_db().cursor() as cur:
         for s in subs:
             cur_plan = plans_by_id.get(s["plan_id"])
@@ -1811,6 +1856,7 @@ def _import_choices():
 
 @app.route("/import", methods=["GET", "POST"])
 def import_csv():
+    import mod_extras
     report = None
     choices = _import_choices()
     if request.method == "POST":
@@ -1882,12 +1928,18 @@ def import_csv():
                         if not update:
                             report["skipped"] += 1
                             continue
-                        cur.execute("SELECT * FROM subscribers WHERE username = %s", (user,))
+                        cur.execute("SELECT * FROM subscribers WHERE username = %s FOR UPDATE", (user,))      # as they are now
                         old = cur.fetchone()
                         mine = core.my_downline()
                         if mine is not None and old["created_by"] not in mine:
                             # a reseller updates only their own (and their downline's) customers, never another's
                             raise ValueError("this username belongs to another account, so it was not changed")
+                        if owner and owner != old["created_by"]:
+                            if not core.can_fn("usr.transfer"):
+                                raise ValueError("moving a customer to another salesperson needs the Transfer Subscribers permission")
+                            full = mod_extras.room_for(owner)
+                            if full:
+                                raise ValueError(full)
                         if not core.can_fn("svc.packages"):
                             plan = None
                         if not core.can_fn("svc.profile_status"):
@@ -1921,6 +1973,9 @@ def import_csv():
                     else:
                         if not pw:
                             raise ValueError("password is required for new subscribers")
+                        full = mod_extras.room_for(owner or g.me["username"])
+                        if full:
+                            raise ValueError(full)
                         cur.execute(
                             "INSERT INTO subscribers (username, full_name, phone, email, address, area, plan_id, "
                             "status, expiry_date, static_ip, created_by, serial, nas_ip) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",

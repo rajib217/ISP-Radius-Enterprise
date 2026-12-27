@@ -466,7 +466,14 @@ These boxes are now enforced (before, they were only saved). Without a box, the 
 - **Connection Password** - the password in Edit subscriber and Import (a new customer still needs one). The separate Change Password button follows *Change Password*.
 - **SMS Status, Email Status** - hide the row on the profile and lock the switch; **Auto Mac Lock** and **Skip Auto Renew** lock their switches in Service settings.
 - **SMS/Email/Auto MAC, Connection Type, NAS, Total/Used Volume, Total/Used Session** - the same fields in Mass Settings are skipped, and a notice lists what was not changed.
-Not enforced (nothing in the panel uses them yet): Lock Volume Status, Lock Session Status, Custom Expiry, Mid-Period Package Change.
+Not enforced (nothing in the panel uses them yet): Lock Volume Status, Lock Session Status, Custom Expiry.
+
+**Mid-Period Package Change** (Subscriber group, off unless ticked): the person may pick another package in Activation while the present
+one still runs. Only the difference for the days left is charged, to the customer and to the seller, and the expiry date stays. Example:
+500 to 1000 with 20 of 30 days left: (1000 - 500) / 30 x 20 = 333.33 from the customer; a seller who pays 400 and 800 pays 266.67.
+A cheaper package costs nothing and nothing is returned. Without the tick the package can be changed only after it has ended. To renew
+as well, change the package first and activate once more. Custom Expiry cannot be used in the same activation.
+
 Changing a package does **not** charge the reseller. Only Activation and Renew do.
 
 ## Changing an expiry date

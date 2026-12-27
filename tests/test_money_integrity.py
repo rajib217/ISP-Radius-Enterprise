@@ -5333,6 +5333,587 @@ def t_n13_lint():
     f.done()
 
 
+# ============================================================================================ code review of 2026-12-26 (REV.*)
+def _sees(uid, *keys):
+    """The ticks of permcatalog this user's role has now."""
+    with X["app"].test_request_context("/"):
+        core = X["core"]
+        role = one("SELECT role r FROM panel_admins WHERE id=%s", (uid,))["r"]
+        have = core.load_funcs(role, core.load_perms(role))
+        return [k for k in keys if k in have]
+
+
+@test("REV.fixed_day_short_renewal", "review 2026-12-26 no. 1 (a package with a fixed expire day: a renewal for a few days gives those days, not the days up to the fixed day; a full period still ends on the fixed day)")
+def t_rev_fixed_day():
+    f = Failures()
+    rid, rname = mk_reseller(5000)
+    pid, val = X["plan"]["id"], int(X["plan"]["validity_days"] or 30)
+    day = (one("SELECT CURDATE() + INTERVAL 20 DAY d")["d"]).day
+    day = min(day, 28)
+    was = one("SELECT fixed_expire_day v FROM plans WHERE id=%s", (pid,))["v"]
+    run("UPDATE plans SET fixed_expire_day=%s WHERE id=%s", (day, pid))
+    try:
+        sid = cust("fx1", created_by=rname)
+        before = balance_of("panel_admins", rid)
+        client(rid).post("/subscribers/%d/renew" % sid, data={"_csrf": "ci", "days": "1", "amount": "20", "method": "cash"})
+        paid = round(before - balance_of("panel_admins", rid), 2)
+        f.expect(days_left(sid) == 1, "1 day was paid (%.2f) and %d days were given" % (paid, days_left(sid)))
+        s2 = cust("fx2", created_by=rname)
+        client(rid).post("/subscribers/%d/renew" % s2, data={"_csrf": "ci", "days": str(val), "amount": "500", "method": "cash"})
+        f.expect(one("SELECT DAY(expiry_date) d FROM subscribers WHERE id=%s", (s2,))["d"] == day, "a full period does not end on the fixed day any more")
+    finally:
+        run("UPDATE plans SET fixed_expire_day=%s WHERE id=%s", (was, pid))
+    f.done()
+
+
+@test("REV.renew_balance_cap", "review 2026-12-26 no. 2 (Renew paid from the customer's balance: a seller cannot take more than the price, so bKash money the customer sent to the company does not become the seller's; the administrator may)")
+def t_rev_cap():
+    f = Failures()
+    rid, rname = mk_reseller(1000)
+    price = _price_of(rname)
+    sid = cust("cap", created_by=rname, balance=5000)
+    run("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, seller_part, direct_part) VALUES (%s,5000,5000,'bKash CAPX (SMS)','bksms',5000,5000)", (sid,))
+    before = balance_of("panel_admins", rid)
+    client(rid).post("/subscribers/%d/renew" % sid, data={"_csrf": "ci", "days": "30", "amount": "5000", "method": "cash", "from_balance": "1"})
+    gained = balance_of("panel_admins", rid) - before
+    f.expect(gained <= price, "the seller took %.2f of the customer's bKash money into their own balance" % gained)
+    f.expect(balance_of("subscribers", sid) >= 5000 - price - 0.01, "%.2f left the customer's balance for a package of %.2f" % (5000 - balance_of("subscribers", sid), price))
+    s2 = cust("cap2", created_by=rname, balance=5000)
+    client(rid).post("/subscribers/%d/renew" % s2, data={"_csrf": "ci", "days": "30", "amount": "%.2f" % price, "method": "cash", "from_balance": "1"})
+    f.expect(days_left(s2) >= 28 and abs(balance_of("subscribers", s2) - (5000 - price)) < 0.01, "a renewal at the normal price does not work any more")
+    f.done()
+
+
+def _price_of(rname):
+    r = one("SELECT up.price + up.sub_profit p FROM user_plans up JOIN panel_admins a ON a.id = up.user_id WHERE a.username=%s AND up.plan_id=%s", (rname, X["plan"]["id"]))
+    return float(r["p"])
+
+
+@test("REV.refund_outside_admin", "review 2026-12-26 no. 3 (only the administrator may mark a reverted bKash renewal 'repaid outside the panel'; for a seller the money stays the customer's balance)")
+def t_rev_refund():
+    f = Failures()
+    src = open(os.path.join(ROOT, "panel", "mod_extras.py"), encoding="utf-8").read()
+    body = src[src.index("def subscriber_revert("):]
+    body = body[:body.index("\n@route")]
+    seen = {}
+    import voidlib
+    keep = voidlib.void_payment
+
+    def spy(pid, reason, **k):
+        seen["v"] = k.get("refund_outside")
+        raise voidlib.VoidRefused("spy")
+    rid, rname = mk_reseller(2000)
+    role_had = one("SELECT allowed a FROM role_funcs WHERE role='reseller' AND fkey='sub.revert'")
+    run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller','sub.revert',1) ON DUPLICATE KEY UPDATE allowed=1")
+    voidlib.void_payment = spy
+    try:
+        for who, want in ((rid, False), (admin_id(), True)):
+            sid = cust("ro", created_by=rname)
+            client(admin_id()).post("/subscribers/%d/renew" % sid, data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash"})
+            pay_id = one("SELECT MAX(id) i FROM payments WHERE subscriber_id=%s", (sid,))["i"]
+            seen.clear()
+            client(who).post("/subscribers/%d/revert" % sid, data={"_csrf": "ci", "payment_id": str(pay_id), "reason": "test", "refund_outside": "1"})
+            f.expect(seen.get("v") is want, "refund_outside for %s is %r" % ("the administrator" if want else "a seller", seen.get("v")))
+    finally:
+        voidlib.void_payment = keep
+        if role_had:
+            run("UPDATE role_funcs SET allowed=%s WHERE role='reseller' AND fkey='sub.revert'", (role_had["a"],))
+        else:
+            run("DELETE FROM role_funcs WHERE role='reseller' AND fkey='sub.revert'")
+    f.done()
+
+
+@test("REV.reverse_topup_trxid", "review 2026-12-26 no. 4 (Ledger > Reverse of a bKash top-up releases its TrxID, so the money can be booked for the right customer; a top-up without a TrxID is reversed as before)")
+def t_rev_reverse_trx():
+    f = Failures()
+    adm, trx = client(admin_id()), new_trx()
+    wrong, right = cust("rvw"), cust("rvr")
+    adm.post("/subscribers/%d/balance" % wrong, data={"_csrf": "ci", "amount": "300", "method": "bkash", "trx_id": trx})
+    f.expect(balance_of("subscribers", wrong) == 300, "set-up: the top-up was not booked")
+    lid = one("SELECT MAX(id) i FROM sub_ledger WHERE subscriber_id=%s", (wrong,))["i"]
+    adm.post("/subscribers/%d/balance" % right, data={"_csrf": "ci", "amount": "300", "method": "bkash", "trx_id": trx})
+    f.expect(balance_of("subscribers", right) == 0, "one TrxID was booked twice")
+    adm.post("/subscribers/%d/ledger/%d/reverse" % (wrong, lid), data={"_csrf": "ci"})
+    f.expect(balance_of("subscribers", wrong) == 0, "the top-up was not reversed")
+    adm.post("/subscribers/%d/balance" % right, data={"_csrf": "ci", "amount": "300", "method": "bkash", "trx_id": trx})
+    f.expect(balance_of("subscribers", right) == 300, "after the reversal the TrxID cannot be booked for the right customer")
+    f.done()
+
+
+@test("REV.reverse_topup_direct", "review 2026-12-26 no. 5 (reversing a seller's top-up that is already used never pays the seller from the bKash money the customer sent later)")
+def t_rev_reverse_direct():
+    f = Failures()
+    rid, rname = mk_reseller(2000)
+    sid = cust("rvd", created_by=rname)
+    client(rid).post("/subscribers/%d/balance" % sid, data={"_csrf": "ci", "amount": "500", "method": "cash"})
+    lid = one("SELECT MAX(id) i FROM sub_ledger WHERE subscriber_id=%s", (sid,))["i"]
+    client(rid).post("/subscribers/%d/renew" % sid, data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash", "from_balance": "1"})
+    f.expect(balance_of("subscribers", sid) == 0, "set-up: the money was not used")
+    run("UPDATE subscribers SET balance=600 WHERE id=%s", (sid,))
+    run("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, seller_part, direct_part) VALUES (%s,600,600,'bKash RVDX (SMS)','bksms',600,600)", (sid,))
+    before = balance_of("panel_admins", rid)
+    client(admin_id()).post("/subscribers/%d/ledger/%d/reverse" % (sid, lid), data={"_csrf": "ci"})
+    f.expect(abs(balance_of("panel_admins", rid) - before) < 0.01 and balance_of("subscribers", sid) == 600,
+             "the used top-up was reversed out of the customer's bKash money: seller %+.2f, customer %.2f" % (balance_of("panel_admins", rid) - before, balance_of("subscribers", sid)))
+    f.done()
+
+
+@test("REV.mass_activate_fresh", "review 2026-12-26 no. 6 (Mass Activation books each customer as he is when his turn comes, not as he was when the button was pressed)")
+def t_rev_mass_fresh():
+    f = Failures()
+    M, core = sys.modules["mod_subs"], X["core"]
+    sid = cust("mf", balance=5000)
+    other = one("SELECT * FROM plans WHERE id <> %s ORDER BY id LIMIT 1", (X["plan"]["id"],))
+    keep = core.lock_customer
+
+    def late(i):
+        if i == sid:                       # another person changes his package after the list was read
+            run("UPDATE subscribers SET plan_id=%s WHERE id=%s", (other["id"], sid))
+        return keep(i)
+    core.lock_customer = late
+    try:
+        client(admin_id()).post("/subscribers/mass-activate", data={"_csrf": "ci", "ids": str(sid), "method": "cash", "plan_id": "current"})
+    finally:
+        core.lock_customer = keep
+    got = one("SELECT plan_id p FROM subscribers WHERE id=%s", (sid,))["p"]
+    amount = float(payments(sid)[0]["amount"]) if payments(sid) else None
+    f.expect(got == other["id"], "the package chosen meanwhile was put back")
+    f.expect(amount is not None and amount != float(X["plan"]["price"]) or float(other["price"]) == float(X["plan"]["price"]), "booked at the old package's price %s" % amount)
+    f.done()
+
+
+@test("REV.charge_paid_link", "review 2026-12-26 no. 7 (Mark paid on ONE charge names the charge on its payment, as the bulk button does, so Mark unpaid and a void find it)")
+def t_rev_charge():
+    f = Failures()
+    sid = cust("chp", expired=False)
+    ch = run("INSERT INTO sub_charges (subscriber_id, name, amount) VALUES (%s,'Router',700)", (sid,))
+    adm = client(admin_id())
+    adm.post("/subscribers/charges/%d/paid" % ch, data={"_csrf": "ci"})
+    p = one("SELECT id, charge_id FROM payments WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (sid,))
+    f.expect(p is not None and p["charge_id"] == ch, "the payment does not name its charge")
+    adm.post("/subscribers/charges/bulk", data={"_csrf": "ci", "action": "unpaid", "ids": str(ch)})
+    f.expect(one("SELECT paid FROM sub_charges WHERE id=%s", (ch,))["paid"] == 0, "Mark unpaid did nothing")
+    f.done()
+
+
+@test("REV.transfer_double_click", "review 2026-12-26 no. 8 (My Users > Add Balance sent twice by a double click moves the money once)")
+def t_rev_transfer():
+    f = Failures()
+    rid, rname = mk_reseller(1000)
+    kid = uniq("sr")
+    kid_id = run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, created_by) VALUES (%s,%s,'x','subreseller',%s,%s)", (kid, kid, rid, rname))
+    run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller','usr.balance',1) ON DUPLICATE KEY UPDATE allowed=1")
+    tok = op_token(rid)
+    for _ in range(2):
+        send(rid, "/my-users/balance", {"user_id": str(kid_id), "amount": "200", "method": "cash"}, tok)
+    f.expect(balance_of("panel_admins", kid_id) == 200, "the same form sent twice gave %.2f" % balance_of("panel_admins", kid_id))
+    f.expect(balance_of("panel_admins", rid) == 800, "the giver has %.2f" % balance_of("panel_admins", rid))
+    f.done()
+
+
+@test("REV.message_log_scope", "review 2026-12-26 no. 9 (a seller sees, retries and cancels only the messages of their own customers and people, and writes only to their own customers; the office sees all)")
+def t_rev_messages():
+    f = Failures()
+    rid, rname = mk_reseller(100)
+    mine, theirs = cust("msm", created_by=rname), cust("msx")
+    run("UPDATE subscribers SET phone='01711222333' WHERE id IN (%s,%s)", (mine, theirs))
+    a = run("INSERT INTO outbox (channel, to_addr, body, subscriber_id, status, created_by) VALUES ('sms','8801900000001','OWN-MSG',%s,'pending','admin')", (mine,))
+    b = run("INSERT INTO outbox (channel, to_addr, body, subscriber_id, status, created_by) VALUES ('sms','8801900000002','OFFICE-MSG',%s,'pending','admin')", (theirs,))
+    c = client(rid)
+    r = c.get("/messages")
+    if r.status_code == 403:
+        raise NotRun("a reseller has no SMS module in this database")
+    page = r.get_data(as_text=True)
+    f.expect("OWN-MSG" in page, "the seller does not see their own customer's message")
+    f.expect("OFFICE-MSG" not in page and "8801900000002" not in page, "a seller reads the messages and phone numbers of customers that are not theirs")
+    f.expect("OFFICE-MSG" in client(admin_id()).get("/messages").get_data(as_text=True), "the office does not see every message")
+    c.post("/messages/cancel", data={"_csrf": "ci"})
+    f.expect(one("SELECT id FROM outbox WHERE id=%s", (b,)) is not None, "a seller cancelled the whole company's waiting messages")
+    f.expect(one("SELECT id FROM outbox WHERE id=%s", (a,)) is None, "the seller could not cancel their own")
+    uname = one("SELECT username u FROM subscribers WHERE id=%s", (theirs,))["u"]
+    c.post("/sms/compose", data={"_csrf": "ci", "audience": "single", "username": uname, "body": "FROM-SELLER {name}"})
+    f.expect(one("SELECT id FROM outbox WHERE subscriber_id=%s AND body LIKE 'FROM-SELLER%%'", (theirs,)) is None, "a seller wrote to a customer that is not theirs")
+    run("DELETE FROM outbox WHERE id=%s", (b,))
+    f.done()
+
+
+@test("REV.edit_keeps_renewal", "review 2026-12-26 no. 10 (a renewal booked while the Edit page was open is not undone by saving the page; a date the person really changes is still saved)")
+def t_rev_edit():
+    f = Failures()
+    sid = cust("ed")
+    old = one("SELECT expiry_date d, username u FROM subscribers WHERE id=%s", (sid,))
+    adm = client(admin_id())
+    page = adm.get("/subscribers/%d/edit" % sid).get_data(as_text=True)
+    m = re.search(r'name="seen_expiry_date" value="([^"]*)"', page)
+    form = {"_csrf": "ci", "full_name": "New Name", "phone": "", "plan_id": str(X["plan"]["id"]), "status": "active", "expiry_date": old["d"].isoformat(), "identity": "1"}
+    if m:
+        form["seen_expiry_date"] = m.group(1)
+    adm.post("/subscribers/%d/renew" % sid, data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash"})
+    adm.post("/subscribers/%d/edit" % sid, data=form)
+    f.expect(days_left(sid) == 30, "saving the open Edit page took the paid renewal away: %d days left" % days_left(sid))
+    f.expect(one("SELECT full_name n FROM subscribers WHERE id=%s", (sid,))["n"] == "New Name", "the other changes were not saved")
+    now = one("SELECT expiry_date d, CURDATE() + INTERVAL 50 DAY n FROM subscribers WHERE id=%s", (sid,))
+    adm.post("/subscribers/%d/edit" % sid, data=dict(form, seen_expiry_date=now["d"].isoformat(), expiry_date=now["n"].isoformat()))
+    f.expect(days_left(sid) == 50, "a date the person changed was not saved")
+    f.done()
+
+
+@test("REV.bulk_keeps_renewal", "review 2026-12-26 no. 11 (a bulk action on the list keeps a renewal that was booked while it ran)")
+def t_rev_bulk():
+    f = Failures()
+    A = sys.modules["app"]
+    sid = cust("bk")
+    keep, done = A.q, {}
+
+    def late(sql, *a, **k):
+        out = keep(sql, *a, **k)
+        if sql.startswith("SELECT * FROM plans") and not done:            # after the customers were read
+            done["x"] = 1
+            t = threading.Thread(target=lambda: run("UPDATE subscribers SET expiry_date = CURDATE() + INTERVAL 30 DAY WHERE id=%s", (sid,)))
+            t.start()
+            t.join(2)
+            done["t"] = t
+        return out
+    A.q = late
+    try:
+        client(admin_id()).post("/subscribers/bulk", data={"_csrf": "ci", "ids": str(sid), "action": "unbind"})
+    finally:
+        A.q = keep
+    done["t"].join(20)
+    f.expect(days_left(sid) == 30, "the renewal was overwritten: %d days left" % days_left(sid))
+    f.done()
+
+
+@test("REV.delete_seller_with_customers", "review 2026-12-26 no. 12 (a seller who still has customers, or open Customer Baki, is not deleted: the customers would become the office's and renew without anyone paying the package cost)")
+def t_rev_del_seller():
+    f = Failures()
+    rid, rname = mk_reseller(0)
+    sid = cust("ds", created_by=rname)
+    client(admin_id()).post("/admins/%d/delete" % rid, data={"_csrf": "ci"})
+    f.expect(one("SELECT id FROM panel_admins WHERE id=%s", (rid,)) is not None, "a seller with a customer was deleted")
+    run("UPDATE subscribers SET created_by='admin' WHERE id=%s", (sid,))
+    client(admin_id()).post("/admins/%d/delete" % rid, data={"_csrf": "ci"})
+    f.expect(one("SELECT id FROM panel_admins WHERE id=%s", (rid,)) is None, "a seller with nothing left could not be deleted")
+    f.done()
+
+
+@test("REV.transfer_side_doors", "review 2026-12-26 no. 13 (Mass Settings > Salesperson and Import do not move customers for someone without the Transfer Subscribers permission, and keep the subscriber limit)")
+def t_rev_side_doors():
+    f = Failures()
+    import io as _io
+    rid, rname = mk_reseller(1000)
+    kid = uniq("sk")
+    run("INSERT INTO panel_admins (username, full_name, password_hash, role, parent_id, created_by, max_subs) VALUES (%s,%s,'x','subreseller',%s,%s,1)", (kid, kid, rid, rname))
+    if _sees(rid, "usr.transfer"):
+        raise NotRun("resellers may transfer in this database")
+    for k in ("sub.mass_settings", "sub.import"):
+        run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller',%s,1) ON DUPLICATE KEY UPDATE allowed=1", (k,))
+    sid = cust("sd", created_by=rname)
+    owner = lambda: one("SELECT created_by o, username u FROM subscribers WHERE id=%s", (sid,))
+    client(rid).post("/subscribers/bulk", data={"_csrf": "ci", "ids": str(sid), "action": "settings", "salesperson": kid})
+    f.expect(owner()["o"] == rname, "Mass Settings moved the customer without the Transfer permission")
+    run("UPDATE subscribers SET created_by=%s WHERE id=%s", (rname, sid))
+    client(rid).post("/import", data={"_csrf": "ci", "mode": "update", "salesperson": kid, "file": (_io.BytesIO(("username\n%s\n" % owner()["u"]).encode()), "x.csv")}, content_type="multipart/form-data")
+    f.expect(owner()["o"] == rname, "Import moved the customer without the Transfer permission")
+    a, b = uniq("im"), uniq("im")
+    client(rid).post("/import", data={"_csrf": "ci", "salesperson": kid, "file": (_io.BytesIO(("username,password\n%s,Pass12345\n%s,Pass12345\n" % (a, b)).encode()), "x.csv")}, content_type="multipart/form-data")
+    n = one("SELECT COUNT(*) c FROM subscribers WHERE created_by=%s", (kid,))["c"]
+    f.expect(n == 1, "Import gave %d customers to a seller limited to 1" % n)
+    f.done()
+
+
+@test("REV.income_after_transfer", "review 2026-12-26 no. 14 (moving a reseller's customer to the office does not turn what the reseller earned from them into company income)")
+def t_rev_income():
+    f = Failures()
+    rid, rname = mk_reseller(1000)
+    sid = cust("inc", created_by=rname)
+    sql = "SELECT COALESCE(SUM(p.amount),0) t FROM payments_live p WHERE p.subscriber_id=%s AND " + X["db"].OWN_PAYMENT
+    client(rid).post("/subscribers/%d/renew" % sid, data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash"})
+    f.expect(renew_rows(sid) == 1 and float(one(sql, (sid,))["t"]) == 0, "set-up: a reseller's sale counts as company income")
+    run("UPDATE subscribers SET created_by='admin' WHERE id=%s", (sid,))
+    f.expect(float(one(sql, (sid,))["t"]) == 0, "after the move %.2f of the reseller's old sales counts as company income" % float(one(sql, (sid,))["t"]))
+    client(admin_id()).post("/subscribers/%d/renew" % sid, data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash"})
+    f.expect(float(one(sql, (sid,))["t"]) == 500, "the office's own later sale is not counted")
+    f.done()
+
+
+@test("REV.seller_free_time", "owner's decision 2026-12-26, no. 15 (a reseller / sub-reseller / retailer never gives time, grace or another package without paying, whatever is ticked; Activation on another package still works for them, and the administrator can still do all of it)")
+def t_rev_free_time():
+    f = Failures()
+    import io as _io
+    keys = ("sub.expiry", "sub.grace", "sub.migration", "svc.packages", "sub.mass_settings", "sub.import", "sub.edit", "sub.add")
+    was = allq("SELECT role, fkey, allowed FROM role_funcs WHERE role='reseller'")
+    for k in keys:                                                # even when an administrator ticked them
+        run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller',%s,1) ON DUPLICATE KEY UPDATE allowed=1", (k,))
+    dear = one("SELECT * FROM plans WHERE id <> %s ORDER BY id LIMIT 1", (X["plan"]["id"],))
+    try:
+        rid, rname = mk_reseller(2000)
+        run("INSERT INTO user_plans (user_id, plan_id, price, sub_profit, subreseller_profit) VALUES (%s,%s,900,100,0)", (rid, dear["id"]))
+        sid = cust("ft", expired=False, created_by=rname)
+        uname = one("SELECT username u FROM subscribers WHERE id=%s", (sid,))["u"]
+        row = lambda i=sid: one("SELECT expiry_date e, grace_until g, plan_id p, status s FROM subscribers WHERE id=%s", (i,))
+        old = row()
+        far = one("SELECT CURDATE() + INTERVAL 365 DAY d")["d"].isoformat()
+        rs, adm = client(rid), client(admin_id())
+        form = {"_csrf": "ci", "full_name": "N", "phone": "", "plan_id": str(dear["id"]), "status": "active", "expiry_date": far, "identity": "1"}
+        ways = {
+            "Edit": lambda c: c.post("/subscribers/%d/edit" % sid, data=form),
+            "Grace Period": lambda c: c.post("/subscribers/%d/grace" % sid, data={"_csrf": "ci", "days": "90"}),
+            "Migration": lambda c: c.post("/subscribers/%d/migrate" % sid, data={"_csrf": "ci", "plan_id": str(dear["id"])}),
+            "bulk grace": lambda c: c.post("/subscribers/bulk", data={"_csrf": "ci", "ids": str(sid), "action": "grace", "days": "90"}),
+            "bulk extend": lambda c: c.post("/subscribers/bulk", data={"_csrf": "ci", "ids": str(sid), "action": "extend", "days": "90"}),
+            "bulk package": lambda c: c.post("/subscribers/bulk", data={"_csrf": "ci", "ids": str(sid), "action": "plan", "plan_id": str(dear["id"])}),
+            "Mass Settings": lambda c: c.post("/subscribers/bulk", data={"_csrf": "ci", "ids": str(sid), "action": "settings", "plan_id": str(dear["id"]), "expiry": far}),
+            "Import": lambda c: c.post("/import", data={"_csrf": "ci", "mode": "update", "file": (_io.BytesIO(("username,plan,expiry\n%s,%s,%s\n" % (uname, dear["name"], far)).encode()), "x.csv")},
+                                       content_type="multipart/form-data"),
+        }
+        for name, go in ways.items():
+            go(rs)
+            f.expect(row() == old, "%s: a reseller changed %s to %s for free" % (name, old, row()))
+            run("UPDATE subscribers SET expiry_date=%s, grace_until=%s, plan_id=%s, status=%s WHERE id=%s", (old["e"], old["g"], old["p"], old["s"], sid))
+        f.expect(abs(balance_of("panel_admins", rid) - 2000) < 0.01, "the reseller's balance moved")
+        for name, go in ways.items():                             # the administrator: as before
+            go(adm)
+            f.expect(row() != old, "%s: the administrator cannot do it any more" % name)
+            run("UPDATE subscribers SET expiry_date=%s, grace_until=%s, plan_id=%s, status=%s WHERE id=%s", (old["e"], old["g"], old["p"], old["s"], sid))
+        new = uniq("ftn")
+        rs.post("/subscribers/new", data=dict(form, username=new, password="Pass12345"))
+        n = one("SELECT expiry_date < CURDATE() x, plan_id p FROM subscribers WHERE username=%s", (new,))
+        f.expect(n is not None and n["x"] == 1 and n["p"] == dear["id"], "a reseller's new customer: %s (should exist, start expired, with the chosen package)" % (n,))
+        s2 = cust("ft2", created_by=rname)
+        rs.post("/subscribers/activate", data={"_csrf": "ci", "username": one("SELECT username u FROM subscribers WHERE id=%s", (s2,))["u"], "plan_id": str(dear["id"]),
+                                               "payment": "on", "method": "cash", "amount": "1050"})
+        f.expect(row(s2)["p"] == dear["id"] and days_left(s2) > 0 and balance_of("panel_admins", rid) < 2000 - 800, "an ended customer cannot be activated on another package for its cost any more: package %s (wanted %s), %s days left, the reseller has %.2f. %s"
+                 % (row(s2)["p"], dear["id"], days_left(s2), balance_of("panel_admins", rid), re.findall(r"(?:Not activated|Nothing)[^<]{0,200}", rs.get("/subscribers").get_data(as_text=True))))
+        page = rs.get("/subscribers").get_data(as_text=True)
+        f.expect('<option value="grace">' not in page and '<option value="plan">' not in page, "the list still offers a reseller the bulk grace / package change")
+    finally:
+        run("DELETE FROM role_funcs WHERE role='reseller'")
+        for r in was:
+            run("INSERT INTO role_funcs (role, fkey, allowed) VALUES (%s,%s,%s)", (r["role"], r["fkey"], r["allowed"]))
+    f.done()
+
+
+@test("REV.hand_bkash", "review 2026-12-26 no. 16 (bKash money the administrator books by hand for a reseller's customer follows the bKash SMS rule: the company keeps the cost, the reseller gets the profit, it is company income once, and a void puts all of it back; cash, and a reseller's own entry, stay as they were)")
+def t_rev_hand_bkash():
+    f = Failures()
+    db = X["db"]
+    adm = client(admin_id())
+    uname = lambda s: one("SELECT username u FROM subscribers WHERE id=%s", (s,))["u"]
+
+    def income():
+        return round(float(one("SELECT COALESCE(SUM(p.amount),0) t FROM payments_live p WHERE " + db.OWN_PAYMENT)["t"])
+                     + float(one("SELECT COALESCE(SUM(sp.amount),0) t " + db.DIRECT_INCOME_FROM)["t"]), 2)
+
+    def activate(c, s, amount, method="bKash"):
+        c.post("/subscribers/activate", data={"_csrf": "ci", "username": uname(s), "plan_id": str(X["plan"]["id"]), "payment": "on", "method": method, "amount": str(amount), "trx_id": new_trx()})
+        return "payments", (one("SELECT MAX(id) i FROM payments WHERE subscriber_id=%s", (s,)) or {}).get("i")
+
+    def renew(c, s, amount, method="bkash"):
+        c.post("/subscribers/%d/renew" % s, data={"_csrf": "ci", "days": "30", "amount": str(amount), "method": method, "trx_id": new_trx()})
+        return "payments", (one("SELECT MAX(id) i FROM payments WHERE subscriber_id=%s", (s,)) or {}).get("i")
+
+    def collect(c, s, amount, method="bkash"):
+        return "collections", _receipt(s, amount, method=method, trx_id=new_trx())["id"]
+
+    # (what, how, received, the reseller gets, the customer's balance, renewed)
+    for what, go, got, gain, left, done in (("Activation", activate, 500, 100, 0, True), ("Activation, 200 more than the price", activate, 700, 100, 200, True),
+                                            ("Renew", renew, 500, 100, 0, True), ("Collection", collect, 500, 100, 0, True),
+                                            ("Collection, part of the price", collect, 300, 0, 300, False)):
+        rid, rname = mk_reseller(1000)
+        s = cust("hb", created_by=rname)
+        inc = income()
+        table, i = go(adm, s, got)
+        state = (balance_of("panel_admins", rid), balance_of("subscribers", s), days_left(s) > 0, round(income() - inc, 2))
+        f.expect(state == (1000 + gain, left, done, got), "%s of %d: reseller, customer, renewed, company income = %s, expected %s" % (what, got, state, (1000 + gain, left, done, got)))
+        if left:
+            with X["app"].test_request_context("/"):
+                with X["core"].get_db().cursor() as cur:
+                    import mod_subs
+                    m = mod_subs.money_parts(cur, s)
+            f.expect(abs(m["direct"] - left) < 0.01, "%s: %.2f of the %d left is marked as money sent to the company" % (what, m["direct"], left))
+        for page in ("/cashflow", "/cashflow.csv"):
+            f.expect(uname(s) in adm.get(page).get_data(as_text=True), "%s: not listed on %s" % (what, page))
+        v = _fn_void("void_payment" if table == "payments" else "void_collection", i, "wrong customer")
+        state = (balance_of("panel_admins", rid), balance_of("subscribers", s), days_left(s) > 0, round(income() - inc, 2))
+        f.expect(v[0] == "ok" and state == (1000, 0, False, 0), "%s, void: %s, state %s" % (what, v[:2], state))
+    # paid in two parts: the first waits as the company's money, then the second renews
+    rid, rname = mk_reseller(1000)
+    s = cust("hb2", created_by=rname)
+    inc = income()
+    collect(adm, s, 300)
+    collect(adm, s, 200)
+    f.expect((balance_of("panel_admins", rid), balance_of("subscribers", s), days_left(s) > 0, round(income() - inc, 2)) == (1100, 0, True, 500),
+             "two parts: reseller %.2f, customer %.2f, income %.2f" % (balance_of("panel_admins", rid), balance_of("subscribers", s), income() - inc))
+    # money that renews nothing is income as well
+    inc = income()
+    adm.post("/payments/add", data={"_csrf": "ci", "username": uname(s), "amount": "150", "method": "bkash", "trx_id": new_trx()})
+    f.expect(round(income() - inc, 2) == 150 and balance_of("panel_admins", rid) == 1100, "Payments > Add: income moved by %.2f, the reseller has %.2f" % (income() - inc, balance_of("panel_admins", rid)))
+    # as before: cash by the administrator, bKash typed by the reseller (their own number), and the office's own customer
+    for what, who, go, meth in (("cash by the administrator", None, activate, "cash"), ("the reseller's own bKash entry", 1, activate, "bKash"), ("the reseller's own bKash renewal", 1, renew, "bkash")):
+        rid, rname = mk_reseller(1000)
+        s = cust("hb3", created_by=rname)
+        inc = income()
+        go(client(rid) if who else adm, s, 500, meth)
+        f.expect((balance_of("panel_admins", rid), round(income() - inc, 2)) == (600, 0), "%s: the reseller has %.2f and income moved by %.2f" % (what, balance_of("panel_admins", rid), income() - inc))
+    s = cust("hb4")
+    inc = income()
+    activate(adm, s, 500)
+    f.expect(round(income() - inc, 2) == 500, "the office's own customer: income moved by %.2f" % (income() - inc))
+    f.done()
+
+
+@test("REV.income_keeps_owner", "review 2026-12-26 no. 17 (every payment remembers whose customer it was: moving or deleting the customer later never changes past company income)")
+def t_rev_income_owner():
+    f = Failures()
+    adm = client(admin_id())
+    total = lambda: round(float(one("SELECT COALESCE(SUM(p.amount),0) t FROM payments_live p WHERE " + X["db"].OWN_PAYMENT)["t"]), 2)
+    rid, rname = mk_reseller(1000)
+    office, theirs = cust("ow"), cust("ow", created_by=rname)
+    t0 = total()
+    for s in (office, theirs):
+        adm.post("/subscribers/%d/renew" % s, data={"_csrf": "ci", "days": "30", "amount": "500", "method": "cash"})
+        adm.post("/payments/add", data={"_csrf": "ci", "username": one("SELECT username u FROM subscribers WHERE id=%s", (s,))["u"], "amount": "50", "method": "cash"})
+    f.expect(round(total() - t0, 2) == 550, "set-up: income moved by %.2f, expected the office's 550" % (total() - t0))
+    run("UPDATE subscribers SET created_by=%s WHERE id=%s", (rname, office))
+    run("UPDATE subscribers SET created_by='admin' WHERE id=%s", (theirs,))
+    f.expect(round(total() - t0, 2) == 550, "after moving both customers the past income is %.2f instead of 550" % (total() - t0))
+    run("DELETE FROM subscribers WHERE id IN (%s,%s)", (office, theirs))
+    f.expect(round(total() - t0, 2) == 550, "after deleting both customers the past income is %.2f instead of 550" % (total() - t0))
+    f.done()
+
+
+@test("REV.mid_change", "owner's rule 2026-12-26, no. 18 (Mid-Period Package Change: a package changed while it still runs costs only the difference for the days left, for the customer and for the seller; the expiry stays; only with the tick; a void puts all of it back)")
+def t_rev_mid_change():
+    f = Failures()
+    was = allq("SELECT role, fkey, allowed FROM role_funcs WHERE role='reseller'")
+    adm = client(admin_id())
+    uname = lambda s: one("SELECT username u FROM subscribers WHERE id=%s", (s,))["u"]
+    mk = lambda name, price: (run("INSERT INTO plans (name, label, download_mbps, upload_mbps, price, validity_days) VALUES (%s,%s,10,10,%s,30)", (name, name, price)),
+                              one("SELECT * FROM plans WHERE name=%s", (name,)))[1]
+    cheap, dear = mk(uniq("mcl"), 500), mk(uniq("mch"), 1000)
+    tick = lambda on: run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller','sub.mid_change',%s) ON DUPLICATE KEY UPDATE allowed=VALUES(allowed)", (on,))
+    state = lambda s: one("SELECT plan_id p, expiry_date e, expiry_time t, status st, balance b FROM subscribers WHERE id=%s", (s,))
+    pays = lambda s: one("SELECT COUNT(*) c FROM payments_live WHERE subscriber_id=%s", (s,))["c"]
+
+    def seller(money):
+        rid, rname = mk_reseller(money)
+        for p, cost in ((cheap, 400), (dear, 800)):
+            run("INSERT INTO user_plans (user_id, plan_id, price, sub_profit, subreseller_profit) VALUES (%s,%s,%s,%s,0)", (rid, p["id"], cost, float(p["price"]) - cost))
+        return rid, rname
+
+    def mkcust(rname, plan=cheap, left=20, **k):
+        s = cust("mc", created_by=rname, **k)
+        run("UPDATE subscribers SET plan_id=%s, expiry_date=CURDATE() + INTERVAL %s DAY, expiry_time='23:30', status='active' WHERE id=%s", (plan["id"], left, s))
+        return s
+
+    def go(c, s, plan, amount=None, **k):
+        d = {"_csrf": "ci", "username": uname(s), "plan_id": str(plan["id"])}
+        if amount is not None:
+            d.update(payment="on", method="cash", amount=str(amount))
+        c.post("/subscribers/activate", data=dict(d, **k))
+
+    try:
+        rid, rname = seller(1000)
+        c = client(rid)
+        s = mkcust(rname)
+        old = state(s)
+        tick(0)
+        go(c, s, dear, 333.33)
+        f.expect(state(s) == old and balance_of("panel_admins", rid) == 1000 and pays(s) == 0, "without the tick a reseller changed a running package: %s" % state(s))
+        j = c.get("/subscribers/charge-info?u=%s&plan=%d" % (uname(s), dear["id"])).get_json()
+        f.expect("Mid-Period" in (j.get("error") or ""), "without the tick the window does not say why: %s" % j)
+        tick(1)
+        j = c.get("/subscribers/charge-info?u=%s&plan=%d" % (uname(s), dear["id"])).get_json()
+        f.expect((j.get("price"), (j.get("charge") or {}).get("cost"), j.get("switch")) == (333.33, 266.67, 20), "the window shows %s" % j)
+        # cash, 20 days left: 500 -> 1000 costs 333.33, the reseller pays 266.67
+        go(c, s, dear, 333.33)
+        n = state(s)
+        f.expect((n["p"], n["e"], n["t"], n["st"], float(n["b"])) == (dear["id"], old["e"], old["t"], "active", 0), "after the change: %s" % n)
+        f.expect(balance_of("panel_admins", rid) == 733.33, "the reseller has %.2f instead of 733.33" % balance_of("panel_admins", rid))
+        p = one("SELECT * FROM payments WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (s,)) or {}
+        f.expect((float(p.get("amount") or 0), float(p.get("cost") or 0), p.get("days_added"), p.get("swap_days")) == (333.33, 266.67, 0, 20), "the payment: %s" % p)
+        grp = [r["groupname"] for r in allq("SELECT groupname FROM radusergroup WHERE username=%s", (uname(s),))]
+        f.expect(dear["name"] in grp and cheap["name"] not in grp, "RADIUS still has %s" % grp)
+        for page in ("/subscribers/%d" % s, "/payments/%d/receipt" % p["id"]):
+            r = adm.get(page)
+            f.expect(r.status_code != 200 or "ackage change" in r.get_data(as_text=True), "%s does not name the package change" % page)
+        # a page opened before the change must not turn into a paid renewal
+        go(c, s, dear, 333.33, seen_expiry=old["e"].isoformat(), seen_plan=str(cheap["id"]))
+        f.expect(state(s) == n and balance_of("panel_admins", rid) == 733.33, "an old page booked a second time: %s" % state(s))
+        # the same package while it runs is an ordinary renewal, as before
+        s2 = mkcust(rname)
+        go(c, s2, cheap, 500)
+        f.expect(days_left(s2) == 50 and balance_of("panel_admins", rid) == 333.33, "an ordinary renewal: %s days, the reseller has %.2f" % (days_left(s2), balance_of("panel_admins", rid)))
+        # void puts the package and the money back
+        v = _fn_void("void_payment", p["id"], "wrong package")
+        f.expect(v[0] == "ok" and state(s) == old and balance_of("panel_admins", rid) == 600, "void: %s, %s, the reseller has %.2f" % (v[:2], state(s), balance_of("panel_admins", rid)))
+        # to a cheaper package: nothing is charged and nothing is returned
+        s3 = mkcust(rname, plan=dear)
+        e3 = state(s3)["e"]
+        go(c, s3, cheap, 0)
+        n = state(s3)
+        f.expect((n["p"], n["e"], float(n["b"])) == (cheap["id"], e3, 0) and balance_of("panel_admins", rid) == 600, "to a cheaper package: %s, the reseller has %.2f" % (n, balance_of("panel_admins", rid)))
+        # a typed date cannot be mixed in, and a suspended customer with days left is no way round
+        run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller','sub.custom_expiry',1) ON DUPLICATE KEY UPDATE allowed=1")
+        s4 = mkcust(rname)
+        o4 = state(s4)
+        go(c, s4, dear, 5000, custom="on", expiry=one("SELECT CURDATE() + INTERVAL 21 DAY d")["d"].isoformat())
+        f.expect(state(s4) == o4, "Custom Expiry together with a change: %s" % state(s4))
+        run("UPDATE subscribers SET status='suspended' WHERE id=%s", (s4,))
+        o4 = state(s4)
+        tick(0)
+        go(c, s4, dear, 1000)
+        f.expect(state(s4) == o4, "a suspended customer with 20 days left got the dear package without the tick: %s" % state(s4))
+        # an ended customer: the full month, no tick needed
+        s5 = mkcust(rname, left=-3)
+        rid2, rname2 = seller(1000)
+        run("UPDATE subscribers SET created_by=%s WHERE id=%s", (rname2, s5))
+        go(client(rid2), s5, dear, 1000)
+        f.expect(state(s5)["p"] == dear["id"] and days_left(s5) == 30 and balance_of("panel_admins", rid2) == 200, "an ended customer: %s, the reseller has %.2f" % (state(s5), balance_of("panel_admins", rid2)))
+        # the seller cannot pay the cost: nothing changes
+        tick(1)
+        rid3, rname3 = seller(200)
+        s6 = mkcust(rname3)
+        o6 = state(s6)
+        go(client(rid3), s6, dear, 333.33)
+        f.expect(state(s6) == o6 and balance_of("panel_admins", rid3) == 200, "a reseller with 200 paid 266.67: %s" % state(s6))
+        # Mass Activation on another package, paid from the customers' balance: the running one pays only the difference
+        rid4, rname4 = seller(1000)
+        s7, s8 = mkcust(rname4), mkcust(rname4)
+        run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('reseller','sub.mass_activation',1) ON DUPLICATE KEY UPDATE allowed=1")
+        adm.post("/subscribers/%d/balance" % s7, data={"_csrf": "ci", "amount": "400", "method": "cash"})          # taken from the reseller: 600 left
+        o7 = state(s7)
+        client(admin_id()).post("/subscribers/mass-activate", data={"_csrf": "ci", "ids": [str(s7), str(s8)], "plan_id": str(dear["id"]), "method": "balance"})
+        n = state(s7)
+        f.expect((n["p"], n["e"], round(float(n["b"]), 2)) == (dear["id"], o7["e"], 66.67) and state(s8)["p"] == cheap["id"], "Mass Activation: %s and %s" % (n, state(s8)))
+        f.expect(balance_of("panel_admins", rid4) == 666.66, "Mass Activation: the reseller has %.2f instead of 666.66 (600 + 66.66 profit)" % balance_of("panel_admins", rid4))
+        # bKash booked by the administrator: the company keeps it, the reseller gets the profit
+        s9 = mkcust(rname4)
+        go(adm, s9, dear, 333.33, method="bKash", trx_id=new_trx())
+        f.expect(state(s9)["p"] == dear["id"] and balance_of("panel_admins", rid4) == 733.32, "bKash by the administrator: the reseller has %.2f instead of 733.32" % balance_of("panel_admins", rid4))
+        # a sub-reseller at 450 / 900 pays 300, the reseller above (400 / 800) gets 33.33 of it; a void takes both back
+        up, _n = seller(1000)
+        sub, subname = seller(1000)
+        run("UPDATE panel_admins SET role='subreseller', parent_id=%s WHERE id=%s", (up, sub))
+        run("UPDATE user_plans SET price=IF(plan_id=%s,450,900), sub_profit=IF(plan_id=%s,50,100) WHERE user_id=%s", (cheap["id"], cheap["id"], sub))
+        s10 = mkcust(subname)
+        go(adm, s10, dear, 333.33)
+        f.expect((balance_of("panel_admins", sub), balance_of("panel_admins", up)) == (700, 1033.33), "sub-reseller %.2f and reseller %.2f instead of 700 and 1033.33" % (balance_of("panel_admins", sub), balance_of("panel_admins", up)))
+        _fn_void("void_payment", one("SELECT MAX(id) i FROM payments WHERE subscriber_id=%s", (s10,))["i"], "wrong package")
+        f.expect((balance_of("panel_admins", sub), balance_of("panel_admins", up)) == (1000, 1000), "void: sub-reseller %.2f and reseller %.2f" % (balance_of("panel_admins", sub), balance_of("panel_admins", up)))
+        # moved to another reseller within the first days: this profit moves too
+        rid5, rname5 = seller(0)
+        with X["app"].test_request_context("/"):
+            m = X["X"].running_profit([one("SELECT * FROM subscribers WHERE id=%s", (s9,))], one("SELECT * FROM panel_admins WHERE id=%s", (rid5,)))
+        f.expect([(x["share"], x["days"]) for x in m] == [(66.66, 0)], "transfer: %s" % [(x["share"], x["days"]) for x in m])
+    finally:
+        run("DELETE FROM role_funcs WHERE role='reseller'")
+        for r in was:
+            run("INSERT INTO role_funcs (role, fkey, allowed) VALUES (%s,%s,%s)", (r["role"], r["fkey"], r["allowed"]))
+    f.done()
+
+
 def setup():
     guard_env()
     import test_pages as T                       # noqa: E402 - sets up path, environment and the Windows shims
