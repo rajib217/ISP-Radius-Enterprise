@@ -4,7 +4,7 @@ isp-panel-gsm systemd service, the only process that opens the modem's serial po
 Every 5 seconds: list the SMS on the SIM (PDU mode), join long SMS that came in parts, keep each one in gsm_inbox,
 hand it to the bKash SMS auto-renew (mod_bksms.ingest: the same rules as the phone's forwarder app) and delete it
 from the SIM, so the SIM never fills up. Every 30 seconds: signal, SIM, network. All of it goes into a small state
-file that Settings > bKash SMS shows. Switched on and set up in Settings > bKash SMS (gsm_on, gsm_port, gsm_baud).
+file that Settings > bKash SMS shows. Incoming calls are off: the modem refuses them, or this service hangs up. Switched on and set up in Settings > bKash SMS (gsm_on, gsm_port, gsm_baud).
 
 When Settings > SMS sends "through the USB GSM modem" (sms_via = modem), this service is also the SMS gateway: it sends
 the waiting customer SMS of the outbox (2 per round, at most 10 a minute) and isp-panel-sender leaves them alone."""
@@ -166,8 +166,11 @@ class Service:
                 self.last_status = 0.0
             if time.time() - self.last_status > STATUS_EVERY:
                 self.state.update(self.modem.status())
+                self.state["calls_refused"] = self.modem.refuse_calls()       # incoming calls are always off
                 self.state["checked_at"] = datetime.now().isoformat(timespec="seconds")
                 self.last_status = time.time()
+            if not self.state.get("calls_refused") and self.modem.hang_up():
+                self.state["calls_ended"] = self.state.get("calls_ended", 0) + 1
             self.poll()
             self.send_round(s)
             self.state.update(connected=True, error="")

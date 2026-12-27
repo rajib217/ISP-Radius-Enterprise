@@ -4204,6 +4204,34 @@ def check_rules(flask_app, ids):
         def messages(self): return sorted(self.box.items())
         def delete(self, idx):
             self.deleted.append(idx); self.box.pop(idx, None); return True
+        def refuse_calls(self): return True
+        def hang_up(self): raise AssertionError("not needed: the modem refuses calls itself")
+
+    # incoming calls are off: SIM800 refuses them itself; on another modem a ringing call is hung up, a call we made is not
+    def _calls(answers):
+        m, sent = _G.Modem.__new__(_G.Modem), []
+        m.cmd = lambda line, timeout=5: (sent.append(line), answers.get(line, (False, ["ERROR"])))[1]
+        return m.refuse_calls(), m.hang_up(), sent
+    _ring = {"AT+CLCC": (True, ['+CLCC: 1,1,4,0,0,"01711000000",129'])}
+    check(_calls({"AT+GSMBUSY=1": (True, [])})[0] is True
+          and _calls(dict(_ring, **{"AT+CHUP": (True, [])})) == (False, True, ["AT+GSMBUSY=1", "AT+CLCC", "AT+CHUP"])
+          and _calls(dict(_ring, ATH=(True, [])))[1:] == (True, ["AT+GSMBUSY=1", "AT+CLCC", "AT+CHUP", "ATH"])
+          and _calls({"AT+CLCC": (True, [])})[1] is False and _calls({"AT+CLCC": (True, ["+CLCC: 1,0,3,0,0"])})[1] is False,
+          "GSM modem: incoming calls are refused by the modem, or hung up when it cannot")
+
+    class _RingModem(_FakeModem):
+        def __init__(self, port, baud):
+            _FakeModem.__init__(self, port, baud)
+            self.box = {}
+        def refuse_calls(self): return False
+        def hang_up(self): return True
+    run("INSERT INTO settings (skey, svalue) VALUES ('gsm_on', '1') ON DUPLICATE KEY UPDATE svalue = '1'")
+    _rsv = _gd.Service(flask_app, opener=_RingModem, finder=lambda b: "/dev/ci-modem")
+    _rsv.tick()
+    _G.write_state(dict(_rsv.state))
+    check(_rsv.state["connected"] and _rsv.state["calls_ended"] == 1
+          and "Incoming calls</dt><dd>Off · 1 ended" in adm.get("/settings/bkash-sms").get_data(as_text=True),
+          "GSM modem service: ends calls on a modem that cannot refuse them, and the page shows Incoming calls: Off")
 
     _made = []
     _gs = adm.post("/settings/bkash-sms", data={"_csrf": "ci", "part": "gsm", "gsm_on": "1", "gsm_port": "auto", "gsm_baud": "115200"})

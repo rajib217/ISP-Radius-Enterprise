@@ -369,6 +369,18 @@ class Modem:
                    "15": "SIM wrong"}.get(why, "error " + why)
         return ("no SIM: " + why if why and why != "ERROR" else "no SIM")[:60]
 
+    def refuse_calls(self):
+        """The modem is for SMS only: tell it to refuse every incoming call (the caller hears busy). The modem forgets this
+        when it restarts, so the service repeats it. False: this modem cannot, the service hangs up instead (hang_up)."""
+        return self.cmd("AT+GSMBUSY=1", 5)[0]
+
+    def hang_up(self):
+        """End an incoming call that is ringing or waiting. True when there was one."""
+        ok, lines = self.cmd("AT+CLCC", 5)
+        if not ok or not any(re.match(r"\+CLCC:\s*\d+,1,[45],", x) for x in lines):
+            return False
+        return self.cmd("AT+CHUP", 5)[0] or self.cmd("ATH", 5)[0]
+
     def messages(self):
         ok, lines = self.cmd("AT+CMGL=4", 15)
         if not ok:
