@@ -6346,6 +6346,19 @@ def check_rules(flask_app, ids):
           "Payment out of the expired notice (on the day it ended too, by auto renew as well): the live session is "
           "reconnected so it leaves the restricted IP; one already on the package is not disconnected "
           + repr((_rq_auto, _rq_groups, _rq_again)))
+    # Take payment (All Subscribers) with a minus amount: a reseller takes back what was added too much
+    run("UPDATE panel_admins SET balance = 5000 WHERE id = %s", (ids["reseller"],))
+    run("UPDATE subscribers SET balance = 0 WHERE id = %s", (_rsub["id"],))
+    _tb = []
+    for _am in ("100", "-100", "-1"):
+        _rc2.post("/subscribers/%d/balance" % _rsub["id"], data={"_csrf": "ci", "amount": _am, "method": "cash", "next": "/subscribers"})
+        _tb.append((float(one("SELECT balance FROM subscribers WHERE id = %s", (_rsub["id"],))["balance"]),
+                    float(one("SELECT balance FROM panel_admins WHERE id = %s", (ids["reseller"],))["balance"]),
+                    one("SELECT note FROM sub_ledger WHERE subscriber_id = %s ORDER BY id DESC LIMIT 1", (_rsub["id"],))["note"]))
+    _tb_inp = _re2.search(r'<input id="pay-amt"[^>]*>', _rc2.get("/subscribers").get_data(as_text=True))
+    check(_tb == [(100.0, 4900.0, "Payment (Cash)"), (0.0, 5000.0, "Taken back (Cash)"), (0.0, 5000.0, "Taken back (Cash)")]
+          and _tb_inp and "min=" not in _tb_inp.group(0) and "inputmode" not in _tb_inp.group(0),
+          "Take payment: a minus amount takes money back to the reseller, never below zero, and the form accepts it %r" % (_tb,))
     # Ledger > Reverse: only the administrator undoes a top-up made by mistake; a reseller's money goes back to them;
     # once only; never when the money is already spent
     run("UPDATE panel_admins SET balance = 5000 WHERE id = %s", (ids["reseller"],))

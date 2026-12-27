@@ -370,7 +370,7 @@ def subscriber_balance(sid):
     note = request.form.get("note", "").strip()
     method = dict(PAY_METHODS).get(request.form.get("method", ""))
     if method:
-        note = "Payment (%s)%s%s" % (method, (" · TrxID %s" % trx) if trx else "", (" · " + note) if note else "")
+        note = "%s (%s)%s%s" % ("Payment" if amount > 0 else "Taken back", method, (" · TrxID %s" % trx) if trx else "", (" · " + note) if note else "")
     lid = insert("INSERT INTO sub_ledger (subscriber_id, amount, balance_after, note, created_by, kind, seller_id, seller_part, direct_part) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                  (sid, amount, new, note[:255], g.me["username"], "topup" if amount > 0 else "", payer["id"] if payer and moves else 0) + parts)
     try:
