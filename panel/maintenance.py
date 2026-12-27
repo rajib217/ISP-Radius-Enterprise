@@ -522,7 +522,7 @@ def poll_olts(conn, cur, s=None):
     failed rounds it is marked down and, with Telegram alerts on, announced (and again when it is back)."""
     cur.execute("SELECT d.*, s.* FROM net_devices d JOIN olt_snmp s ON s.device_id = d.id "
                 "WHERE d.kind = 'olt' AND s.auto_poll = 1 LIMIT 40")
-    done = 0
+    done, began = 0, time.monotonic()
     for d in cur.fetchall():
         cfg = oltsync.cfg_of(d)       # every saved OID and divisor, the same settings Sync ONUs uses
         dev = {"id": d["id"], "ip": d["ip"]}
@@ -534,7 +534,7 @@ def poll_olts(conn, cur, s=None):
             conn.commit()
             continue
         conn.commit()
-        ok, msg = oltsync.poll(cur, dev, cfg, macs=True)
+        ok, msg = oltsync.poll(cur, dev, cfg, macs=time.monotonic() - began < 90)     # MAC tables are slow: the other OLTs next round
         conn.commit()
         done += ok
     # PON traffic: the NOC service samples every 30 s; without it, sample here so the graphs still fill (5 minutes)

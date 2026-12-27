@@ -294,7 +294,7 @@ After every OLT sync the panel links each ONU without a customer by itself, when
 
 - the ONU's name or serial on the OLT is the customer's PPPoE username;
 - the ONU's MAC is the customer's bound MAC, or the MAC of their live PPPoE session;
-- the OLT shows a MAC behind the ONU that belongs to one customer (their own router). This is read every 30 minutes, only from OLTs that list each ONU as an interface (EPON) and offer their MAC table over SNMP. Not tested on a real OLT.
+- the OLT shows a MAC behind the ONU that belongs to one customer (their own router). This is read every 30 minutes, only from OLTs that list each ONU as an interface (EPON) and offer their MAC table over SNMP (BDCOM: asked for each online ONU).
 
 Two customers behind one ONU, or one customer on two ONUs, is left for you. The list shows "auto link" under such a customer; filter Mapping > Linked automatically to check them.
 

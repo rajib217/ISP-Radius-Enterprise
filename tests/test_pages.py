@@ -973,8 +973,30 @@ def check_rules(flask_app, ids):
     _vs = _Walk({onulink._VSOL_ONU_MACS: [("1.3.1", b"\x02\x00\x00\x00\x00\x0a"), ("1.9.1", b"\x02\x00\x00\x00\x00\x0b")]})
     check(onulink.learned_macs(_std, {"vendor": "bdcom"}, _fo) == {"31": {"02:00:00:00:00:0A"}, "32": {"02:00:00:00:00:0C"}}
           and onulink.learned_macs(_vs, {"vendor": "vsol"}, _fo) == {"31": {"02:00:00:00:00:0A"}}
-          and onulink.learned_macs(_std, {"vendor": "bdcom"}, _fo, seconds=-1) == {},
+          and onulink.learned_macs(_std, {"vendor": "bdcom"}, _fo, seconds=-1) == {}
+          and onulink.learned_macs(_Walk({onulink._BDCOM_PORT_MACS + ".31": [("100.2.0.0.0.0.13", b"\x02\x00\x00\x00\x00\x0d")]}),
+                                   {"vendor": "bdcom"}, _fo) == {"31": {"02:00:00:00:00:0D"}},
           "MACs behind an ONU come from the bridge table or VSOL's own; the uplink is left out and a slow OLT gives nothing")
+    # a table the device does not sort (BDCOM): read to the end with any_order; a device that goes in circles is an error
+    import snmplib as _sl
+    _tb = _sl.parse_oid("1.3.6.1.2.1.17")
+
+    def _unsorted(order, circle=False, **how):
+        cl = _sl.Snmp.__new__(_sl.Snmp)
+        cl.version, seq = "v2c", [_tb + (i,) for i in order]
+
+        def ask(pdu, a, bulk, oids):
+            at = seq.index(oids[0]) + 1 if oids[0] in seq else 0
+            got = [seq[(at + i) % len(seq)] if circle else (seq + [(1, 3, 9)] * 99)[at + i] for i in range(2)]
+            return 0, [(o, 2, o[-1]) for o in got]
+        cl._ask = ask
+        try:
+            return [v for _, v in cl.walk("1.3.6.1.2.1.17", **how)]
+        except _sl.SnmpError:
+            return "error"
+    check(_unsorted([5, 3, 9, 1, 7], any_order=True) == [5, 3, 9, 1, 7] and _unsorted([5, 3, 9]) == [5]
+          and _unsorted([5, 3, 9], circle=True, any_order=True) == "error" and _unsorted([1, 2, 3]) == [1, 2, 3],
+          "SNMP: an unsorted MAC table is read whole, a device that repeats itself is stopped")
     run("DELETE FROM onus WHERE olt_id IN (%s, %s)", (_l1, _l2))
     run("DELETE FROM olt_snmp WHERE device_id IN (%s, %s)", (_l1, _l2))
     run("DELETE FROM net_devices WHERE name LIKE 'CI-OLT-L%%'")

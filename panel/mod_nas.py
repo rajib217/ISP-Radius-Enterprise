@@ -638,6 +638,7 @@ def onu_map(oid):
         x("UPDATE onus SET username = '', link_src = '', link_how = '', link_at = NULL WHERE id = %s", (oid,))
         olt = q("SELECT olt_id FROM onus WHERE id = %s", (oid,), one=True)["olt_id"]
         if olt:
+            x("UPDATE olt_snmp SET macs_at = NULL WHERE device_id = %s", (olt,))     # the next sync reads the OLT's MAC table again
             with get_db().cursor() as cur:
                 onulink.link(cur, olt)
         got = q("SELECT username FROM onus WHERE id = %s", (oid,), one=True)["username"]

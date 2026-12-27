@@ -11,6 +11,7 @@ ONUs, is left for a person. A link (or "no customer") set by hand is never touch
   'auto'    linked here; follows the customer to another ONU, and the ONU to another customer once the first was offline for 3 days
   'manual'  a person chose it
 On an OLT added by a reseller only customers of that reseller and everyone below them are used."""
+import random
 import re
 import time
 
@@ -20,7 +21,8 @@ SELLERS = ("reseller", "subreseller", "retailer")
 HOW = {"ONU name": "the ONU name on the OLT", "MAC": "the customer's MAC binding",
        "live session": "the MAC of the customer's live PPPoE session", "MAC behind ONU": "the customer's MAC, seen behind this ONU"}
 MAC_EVERY_MIN = 30          # the OLT's MAC table can be long: read at most this often, and only while an ONU has no customer
-MAC_SECONDS = 25            # ... and give up on a slow OLT
+MAC_SECONDS = 60            # ... and give up on a slow OLT (BDCOM: about 0.06 s for one ONU)
+_BDCOM_PORT_MACS = "1.3.6.1.4.1.3320.152.1.1.3"             # NMS-MAC-MIB, index ifIndex.VLAN.MAC: answers only when one port is asked
 _VSOL_ONU_MACS = "1.3.6.1.4.1.37950.1.1.5.12.1.26.1.5"      # V1600D MIB onuMacAddress, index PON.ONU.number (mibs.observium.org)
 _Q_FDB, _FDB = "1.3.6.1.2.1.17.7.1.2.2.1.2", "1.3.6.1.2.1.17.4.3.1.2"     # Q-BRIDGE-MIB / BRIDGE-MIB: MAC -> bridge port
 _BASE_IF = "1.3.6.1.2.1.17.1.4.1.2"                        # BRIDGE-MIB: bridge port -> ifIndex
@@ -39,8 +41,8 @@ def learned_macs(client, cfg, onus, seconds=MAC_SECONDS):
     finish in time: half a table could hide that two customers are behind one ONU."""
     end = time.monotonic() + seconds
 
-    def walk(oid):
-        for o, v in client.walk(oid):
+    def walk(oid, **how):
+        for o, v in client.walk(oid, **how):
             if time.monotonic() > end:
                 raise snmplib.SnmpError("the MAC table is too long")
             yield o, v
@@ -56,17 +58,41 @@ def learned_macs(client, cfg, onus, seconds=MAC_SECONDS):
                     out.setdefault(key, set()).add(mac)
             if out:
                 return out
+        if cfg.get("vendor") == "bdcom":
+            out = _bdcom_macs(client, onus, end)
+            if out:
+                return out
         keys = {o["key"] for o in onus}
         port_if = {o[-1]: str(v) for o, v in walk(_BASE_IF)}
         for table in (_Q_FDB, _FDB):
-            for o, port in walk(table):
-                key = port_if.get(port)
+            for o, port in walk(table, any_order=True):
+                key = port_if.get(port) if port_if else str(port)
                 if key in keys:                      # not an ONU: the uplink or a whole PON port
                     out.setdefault(key, set()).add(":".join("%02X" % (b & 255) for b in o[-6:]))
             if out:
                 break
     except (snmplib.SnmpError, ValueError, TypeError):
         return {}
+    return out
+
+
+def _bdcom_macs(client, onus, end):
+    """BDCOM, one ONU after the other. Each ONU is read whole or left out, so what was read before the time is over can be
+    used; the order changes every time, so the others get their turn. {} when this OLT does not have the table."""
+    todo = [o["key"] for o in onus if o.get("status", "online") == "online" and str(o["key"]).isdigit()]
+    random.shuffle(todo)
+    out = {}
+    for n, key in enumerate(todo):
+        if time.monotonic() > end or (n >= 25 and not out):
+            break
+        try:
+            macs = {mac12(v) for _, v in client.walk("%s.%s" % (_BDCOM_PORT_MACS, key), bulk=10, any_order=True)} - {""}
+        except snmplib.SnmpError:
+            if not out:
+                return {}
+            continue
+        if macs:
+            out[key] = macs
     return out
 
 

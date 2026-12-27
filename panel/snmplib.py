@@ -469,10 +469,11 @@ class Snmp:
             return out
         return {o: (None if v in ("NOSUCH", "END") else v) for o, (_, _, v) in zip(oids, binds)}
 
-    def walk(self, base, max_rows=20000, bulk=25):
-        """Yield (oid_tuple, value) for everything under base."""
+    def walk(self, base, max_rows=20000, bulk=25, any_order=False):
+        """Yield (oid_tuple, value) for everything under base. any_order: for tables a device does not sort (the MAC table of
+        BDCOM OLTs), like snmpwalk -Cc: follow the device, and stop with an error when it starts to repeat itself."""
         base = parse_oid(base)
-        cur, seen = base, 0
+        cur, seen, known = base, 0, set()
         while seen < max_rows:
             if self.version == "v1":
                 status, binds = self._ask(0xA1, 0, 0, [cur])
@@ -486,7 +487,11 @@ class Snmp:
                 return
             progressed = False
             for oid, tag, value in binds:
-                if value == "END" or oid[:len(base)] != base or oid <= cur:
+                if any_order and value != "END" and oid[:len(base)] == base:
+                    if oid in known:
+                        raise SnmpError("The device repeats itself in this table.")
+                    known.add(oid)
+                elif value == "END" or oid[:len(base)] != base or oid <= cur:
                     if not progressed and oid <= cur and value != "END" and oid[:len(base)] == base:
                         raise SnmpError("The device returned OIDs out of order.")
                     return
