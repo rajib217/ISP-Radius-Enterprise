@@ -876,6 +876,111 @@ def check_rules(flask_app, ids):
     run("DELETE FROM onus WHERE olt_id = %s", (_olt_a,))
     run("DELETE FROM net_devices WHERE name LIKE 'CI-OLT-%%'")
 
+    # ---- ONUs are linked to their customer after a sync, a person's choice stays (onulink.py)
+    import onulink
+    import oltsync as _ols
+    for _nm, _by in (("CI-OLT-L1", "admin"), ("CI-OLT-L2", "karim")):
+        run("INSERT INTO net_devices (name, kind, ip, created_by) VALUES (%s, 'olt', '10.9.0.9', %s)", (_nm, _by))
+        run("INSERT INTO olt_snmp (device_id) SELECT id FROM net_devices WHERE name = %s", (_nm,))
+    _l1, _l2 = (one("SELECT id FROM net_devices WHERE name = %s", (n,))["id"] for n in ("CI-OLT-L1", "CI-OLT-L2"))
+    for _i in range(1, 9):
+        run("INSERT INTO subscribers (username, full_name, plan_id, status, expiry_date, created_by) SELECT %s, %s, "
+            "MIN(id), 'active', CURDATE() + INTERVAL 9 DAY, %s FROM plans", ("cilink%d" % _i, "Link %d" % _i, "karim" if _i == 8 else "admin"))
+    run("UPDATE subscribers SET mac_bind = '02:00:00:00:00:02' WHERE username = 'cilink2'")
+
+    def _sess(user, mac):
+        run("INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, acctstarttime, callingstationid) "
+            "VALUES (%s, %s, %s, '10.0.0.1', NOW(), %s)", ("cil" + user, "cil" + user, user, mac))
+    for _i in (3, 4, 5, 6):
+        _sess("cilink%d" % _i, "02-00-00-00-00-0%d" % _i)
+
+    def _lo(key, name="", mac="", status="online"):
+        return {"key": key, "name": name, "serial": "CIL" + key, "mac": mac, "pon": "EPON0/1", "rx": None, "tx": None, "temp": None,
+                "volt": None, "curr": None, "dist": None, "status": status}
+    _rows = [_lo("1", "CILINK1"), _lo("2", mac="02:00:00:00:00:02"), _lo("3", mac="02:00:00:00:00:03"), _lo("4"), _lo("5"),
+             _lo("6", "cilink7"), _lo("7", "cilink7"), _lo("8", "cilink3", mac="02:00:00:00:00:02")]
+    _behind = {"4": {"02:00:00:00:00:04", "0A:0A:0A:0A:0A:0A"}, "5": {"02:00:00:00:00:05", "02:00:00:00:00:06"}}
+    _rr0, _mb0 = _ols.read_onus, _ols._macs_behind
+    _ols.read_onus = lambda device, cfg: [dict(o) for o in _rows]
+    _mb_calls = []
+    _ols._macs_behind = lambda d, cfg, found: (_mb_calls.append(1), _behind)[1]
+
+    def _lsync(olt=None, macs=True):
+        with db.connect() as _c7:
+            with _c7.cursor() as _cur:
+                _ok = _ols.poll(_cur, {"id": olt or _l1, "ip": "10.9.0.9"}, _ols.cfg_of({"vendor": "bdcom", "pon_type": "EPON"}), macs=macs)
+            _c7.commit()
+        return _ok
+
+    def _links(olt=None):
+        return {r["onu_key"]: (r["username"], r["link_src"], r["link_how"]) for r in
+                run_q("SELECT onu_key, username, link_src, link_how FROM onus WHERE olt_id = %s AND (username <> '' OR link_src <> '')", (olt or _l1,))}
+    try:
+        _m1 = _lsync()[1]
+        _want = {"1": ("cilink1", "auto", "ONU name"), "2": ("cilink2", "auto", "MAC"), "3": ("cilink3", "auto", "live session"),
+                 "4": ("cilink4", "auto", "MAC behind ONU")}
+        check(_links() == _want and "4 linked to their customer" in _m1,
+              "a sync links ONUs by name, bound MAC, live session and a MAC behind the ONU; two customers on one ONU, one customer on "
+              "two ONUs and clues that disagree are left alone %r" % (_links(),))
+        _lsync()
+        check(_links() == _want and len(_mb_calls) == 1, "the next sync changes nothing and does not read the MAC table again within 30 minutes")
+        _ids = {r["onu_key"]: r["id"] for r in run_q("SELECT id, onu_key FROM onus WHERE olt_id = %s", (_l1,))}
+        adm.post("/onus/%d/map" % _ids["1"], data={"_csrf": "ci", "username": "cilink5"})
+        adm.post("/onus/%d/map" % _ids["2"], data={"_csrf": "ci", "username": ""})
+        _lsync()
+        check(_links()["1"][:2] == ("cilink5", "manual") and _links()["2"][:2] == ("", "manual"),
+              "a customer chosen by hand, and an ONU unlinked by hand, stay as they are after a sync %r" % (_links(),))
+        _lp = adm.get("/onus?olt=%d&mapping=auto&per=100" % _l1).get_data(as_text=True)
+        check("auto link: live session" in _lp and "CIL3" in _lp and "CIL1<" not in _lp and 'name="find"' in _lp,
+              "Network > ONUs: automatic links are marked and can be listed; the window offers Find automatically")
+        adm.post("/onus/%d/map" % _ids["1"], data={"_csrf": "ci", "find": "1"})
+        check(_links()["1"] == ("cilink1", "auto", "ONU name"), "Find automatically gives the ONU back to the panel")
+        # the customer gets a new ONU: the link moves when the old one is off; while it is on, both stay as they are
+        _rows[7] = _lo("8", mac="02:00:00:00:00:03")
+        _rows[2] = _lo("3")
+        _lsync()
+        _a = (_links().get("3", ("",))[0], _links().get("8", ("",))[0])
+        _rows[2] = _lo("3", status="offline")
+        _rows[2]["mac"] = "02:00:00:00:00:99"
+        _lsync()
+        _b = (_links().get("3", ("",))[0], _links().get("8", ("",))[0])
+        check(_a == ("cilink3", "") and _b == ("", "cilink3"), "a replaced ONU: the link follows the customer once the old ONU is off %r" % ((_a, _b),))
+        # another customer on an ONU linked before: only after the first was offline for 3 days
+        _rows[3] = _lo("4", "cilink7")
+        _rows[5], _rows[6] = _lo("6"), _lo("7")
+        _behind.clear()
+        _lsync()
+        _a = _links()["4"][0]
+        run("UPDATE radacct SET acctstoptime = NOW() - INTERVAL 4 DAY WHERE username = 'cilink4'")
+        _lsync()
+        check((_a, _links()["4"][0]) == ("cilink4", "cilink7"), "an ONU given to another customer: relinked only when the first is gone %r" % (_a,))
+        # a reseller's own OLT: only their customers
+        _rows[:] = [_lo("1", "cilink6"), _lo("2", "cilink8")]
+        _lsync(_l2)
+        check(_links(_l2) == {"2": ("cilink8", "auto", "ONU name")}, "on a reseller's OLT only their own customers are linked %r" % (_links(_l2),))
+    finally:
+        _ols.read_onus, _ols._macs_behind = _rr0, _mb0
+
+    class _Walk:
+        def __init__(self, tables):
+            self.t = tables
+
+        def walk(self, oid, **k):
+            return [(tuple(int(p) for p in (oid + "." + s).split(".")), v) for s, v in self.t.get(oid, [])]
+    _fo = [{"key": "31", "pon_no": "1", "onu_no": 3}, {"key": "32", "pon_no": "1", "onu_no": 4}]
+    _std = _Walk({onulink._BASE_IF: [("7", 31), ("8", 32), ("9", 5)],
+                  onulink._Q_FDB: [("100.2.0.0.0.0.10", 7), ("100.2.0.0.0.0.11", 9), ("100.2.0.0.0.0.12", 8)]})
+    _vs = _Walk({onulink._VSOL_ONU_MACS: [("1.3.1", b"\x02\x00\x00\x00\x00\x0a"), ("1.9.1", b"\x02\x00\x00\x00\x00\x0b")]})
+    check(onulink.learned_macs(_std, {"vendor": "bdcom"}, _fo) == {"31": {"02:00:00:00:00:0A"}, "32": {"02:00:00:00:00:0C"}}
+          and onulink.learned_macs(_vs, {"vendor": "vsol"}, _fo) == {"31": {"02:00:00:00:00:0A"}}
+          and onulink.learned_macs(_std, {"vendor": "bdcom"}, _fo, seconds=-1) == {},
+          "MACs behind an ONU come from the bridge table or VSOL's own; the uplink is left out and a slow OLT gives nothing")
+    run("DELETE FROM onus WHERE olt_id IN (%s, %s)", (_l1, _l2))
+    run("DELETE FROM olt_snmp WHERE device_id IN (%s, %s)", (_l1, _l2))
+    run("DELETE FROM net_devices WHERE name LIKE 'CI-OLT-L%%'")
+    run("DELETE FROM radacct WHERE username LIKE 'cilink%%'")
+    run("DELETE FROM subscribers WHERE username LIKE 'cilink%%'")
+
     # ---- deleting an OLT deletes every ONU under it (synced and hand-added) and their history
     for _dn, _how in (("CI-OLT-DEL1", "olts"), ("CI-OLT-DEL2", "devices")):
         run("INSERT INTO net_devices (name, kind, ip, created_by) VALUES (%s, 'olt', '10.9.0.9', 'admin')", (_dn,))
@@ -1747,6 +1852,26 @@ def check_rules(flask_app, ids):
           "alarm settings save thresholds and notification ticks (PON busy mark follows)")
     adm.post("/alarms/settings", data=dict(_form, alarm_sms_to="call me"))
     check(db_settings().get("alarm_sms_to") == "01711000009", "bad SMS numbers are refused")
+    # Settings > Alerts (Telegram): the same switch turns the OLT messages off and on; a page opened before it was there keeps it
+    _al = {"_csrf": "ci", "al_nas": "1", "al_drop_pct": "25", "al_cpu": "90", "al_ram": "90", "al_disk": "85", "al_daily_hour": "8"}
+    _tick = lambda: re.search(r'<input[^>]*name="alarm_tg"[^>]*>', adm.get("/settings/alerts").get_data(as_text=True)).group(0)
+    _states, _sends = [], []
+    _keep = {k: db_settings().get(k) for k in ("alarm_rules", "pon_util_pct")}
+    alertlib.send = lambda s, text: (_sends.append(text), (True, ""))[1]
+    try:
+        for _post in ({"alarm_tg_shown": "1"}, {}, {"alarm_tg_shown": "1", "alarm_tg": "1"}, {}):
+            adm.post("/settings/alerts", data=dict(_al, **_post))
+            _states.append((db_settings().get("alarm_tg"), "checked" in _tick()))
+            _ns = dict(_s, alarm_tg=db_settings().get("alarm_tg"), alarm_sms_to="", alarm_cooldown_min="0")
+            with db.connect() as _c6:
+                with _c6.cursor() as _cur:
+                    oltalarms.notify(_cur, _ns, [{"id": 0, "akey": "x", "rule": "olt_down", "severity": "critical", "msg": "OLT-X"}], [])
+                _c6.rollback()
+            _states[-1] += (len(_sends),)
+    finally:
+        alertlib.send = _real_send
+    check(_states == [("0", False, 0), ("0", False, 0), ("1", True, 1), ("1", True, 2)] and {k: db_settings().get(k) for k in _keep} == _keep,
+          "Settings > Alerts: OLT messages to Telegram off and on, the alarm rules stay as they were %r" % (_states,))
     for _d in (_aa, _ab):
         adm.post("/olts/%d/delete" % _d, data={"_csrf": "ci"})
     check(not run_q("SELECT 1 FROM olt_alarms WHERE olt_id IN (%s, %s)", (_aa, _ab)), "deleting an OLT removes its alarms")

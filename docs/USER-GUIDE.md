@@ -288,6 +288,18 @@ Network > ONUs lists every ONU with filters (OLT, status, signal, mapped/unmappe
 
 The round menu button at the top left of every page hides or shows the left menu, so wide tables get the full screen. The choice is remembered in the browser.
 
+### ONU and customer: linked automatically
+
+After every OLT sync the panel links each ONU without a customer by itself, when everything it finds points to one single customer:
+
+- the ONU's name or serial on the OLT is the customer's PPPoE username;
+- the ONU's MAC is the customer's bound MAC, or the MAC of their live PPPoE session;
+- the OLT shows a MAC behind the ONU that belongs to one customer (their own router). This is read every 30 minutes, only from OLTs that list each ONU as an interface (EPON) and offer their MAC table over SNMP. Not tested on a real OLT.
+
+Two customers behind one ONU, or one customer on two ONUs, is left for you. The list shows "auto link" under such a customer; filter Mapping > Linked automatically to check them.
+
+**Wrong?** Press the link button, type the right username and Save. A link saved by hand (also an empty one) is never changed by the panel. **Find automatically** gives the ONU back to the panel. On an OLT added by a reseller only that reseller's own customers are linked.
+
 ### ONU detail page
 
 The eye button on an ONU opens its page: details, current metrics (RX, TX, temperature, voltage, bias current, distance) and a Signal History chart (last hour, 6 hours, 24 hours, 7 days). History is saved at every OLT poll (every 5 minutes) and kept for 8 days. Voltage, current and distance appear once their OIDs are set on the OLT (Advanced section). After each sync the OLTs page shows how many ONUs returned RX, TX and temperature values, which tells you whether those OIDs are right.
@@ -625,9 +637,11 @@ Not built: forgot-password by SMS/OTP, self-registration, two-factor, changing p
 - server CPU / RAM / disk above your limits (CPU must stay high for 2 samples);
 - a morning summary (online, expiring today / tomorrow / 2-3 days, yesterday's new customers and collection).
 
+**OLT, PON and ONU problems** has its own tick here. Off: no OLT message goes to Telegram; the Alarms page and the alarm SMS keep working. It is the same switch as "Send alarms to Telegram" under Network > Alarms > Settings, where you also choose which alarms are sent.
+
 **Set up:** create a bot with @BotFather, paste its token under Settings > Alerts, press Save, open the bot in Telegram, press Start and send any word, press **Find my chat ID**, then **Send test message**. A group works too (add the bot to the group, write there, press Find).
 
-Notes: the server needs internet to api.telegram.org. The bot token is stored in the panel database (same as other gateway keys). Router checks use ICMP ping, so a router that blocks ping will look "down": allow ping from the panel server on it, or switch router alerts off. Only routers in the NAS list are checked (not OLTs or other devices). Not built: alerts for low reseller balance, failed bKash payments, OLT/ONU problems and repeated alerts while a problem lasts. Tested only with a simulated database and a simulated Telegram, not the real Telegram service. No database change is needed (settings only).
+Notes: the server needs internet to api.telegram.org. The bot token is stored in the panel database (same as other gateway keys). Router checks use ICMP ping, so a router that blocks ping will look "down": allow ping from the panel server on it, or switch router alerts off. Only routers in the NAS list are checked (not OLTs or other devices). Not built: alerts for low reseller balance, failed bKash payments and repeated alerts while a problem lasts. Tested only with a simulated database and a simulated Telegram, not the real Telegram service. No database change is needed (settings only).
 
 ## Import: NAS and salesperson
 

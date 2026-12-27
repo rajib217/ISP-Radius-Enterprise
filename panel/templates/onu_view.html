@@ -31,7 +31,7 @@
       <dt>Last offline</dt><dd>{{ o.last_down_at or '—' }}{% if o.last_down_at and o.cause_label %} <small class="muted">({{ o.cause_label }})</small>{% endif %}</dd>
       <dt>Signal Status</dt><dd>{% if o.sig %}<span class="pill {{ o.sig[2] }}">{{ o.sig[1] }}</span>{% else %}—{% endif %}</dd>
       <dt>Customer</dt><dd>{{ o.cust_name or '—' }}</dd>
-      <dt>Subscriber</dt><dd>{% if o.username %}{% if o.sid %}<a class="pill ok" href="{{ url_for('subscriber_view', sid=o.sid) }}">{{ o.username }}</a>{% else %}<span class="pill ok">{{ o.username }}</span>{% endif %}{% else %}<span class="pill warn">Unmapped</span>{% endif %}</dd>
+      <dt>Subscriber</dt><dd>{% if o.username %}{% if o.sid %}<a class="pill ok" href="{{ url_for('subscriber_view', sid=o.sid) }}">{{ o.username }}</a>{% else %}<span class="pill ok">{{ o.username }}</span>{% endif %}{% if o.link_src == 'auto' %}<small class="muted" style="display:block" title="Linked by the panel{{ ' on ' ~ o.link_at.strftime('%d %b %Y %H:%M') if o.link_at }}. If it is wrong, change it with Link to subscriber.">auto link: {{ o.link_how }}</small>{% endif %}{% else %}<span class="pill warn">Unmapped</span>{% endif %}</dd>
       <dt>Last Seen</dt><dd>{{ (o.last_seen|ago) if o.last_seen else ('Added by hand' if o.source != 'snmp' else '—') }}</dd>
       {% if o.note %}<dt>Note</dt><dd>{{ o.note }}</dd>{% endif %}
     </dl>

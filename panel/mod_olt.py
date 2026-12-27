@@ -242,7 +242,7 @@ def _sync_in_background(devices):
         for d, cfg in devices:
             try:
                 with conn.cursor() as cur:
-                    oltsync.poll(cur, d, cfg)
+                    oltsync.poll(cur, d, cfg, macs=True)
                 conn.commit()
             except Exception:
                 conn.rollback()

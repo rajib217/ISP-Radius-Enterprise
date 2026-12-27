@@ -297,8 +297,26 @@ def read_onus(device, cfg):
     return out
 
 
-def poll(cur, device, cfg):
-    """Read the OLT and update `onus`. Returns (ok, message). Never raises for SNMP trouble."""
+def _macs_behind(device, cfg, found):
+    """The MACs the OLT learned behind each ONU (onulink.learned_macs); {} when the OLT does not tell."""
+    import onulink
+    if p_mode_table(cfg):                      # only OLTs that show each ONU as an interface
+        return {}
+    c = None
+    try:
+        c = client(device, cfg)
+        return onulink.learned_macs(c, cfg, found)
+    except (snmplib.SnmpError, ValueError):
+        return {}
+    finally:
+        if c:
+            c.close()
+
+
+def poll(cur, device, cfg, macs=False):
+    """Read the OLT and update `onus`, then link ONUs to their customers (onulink.py). macs: also read the OLT's MAC table
+    when it is time (background jobs only, it can take a while). Returns (ok, message). Never raises for SNMP trouble."""
+    import onulink
     now = datetime.now()
     try:
         found = read_onus(device, cfg)
@@ -310,6 +328,9 @@ def poll(cur, device, cfg):
                     (now, str(exc)[:255], device["id"]))
         cur.execute("UPDATE net_devices SET last_status = 'down', last_checked = %s WHERE id = %s", (now, device["id"]))
         return False, str(exc)
+    behind, macs = {}, macs and onulink.macs_due(cur, device["id"])
+    if macs:                                   # before the first write below: nothing is locked while the OLT answers
+        behind = _macs_behind(device, cfg, found)
     cur.execute("SELECT id, onu_key, status FROM onus WHERE olt_id = %s AND onu_key <> ''", (device["id"],))
     have = {r["onu_key"]: (r["id"], r["status"]) for r in cur.fetchall()}
     seen, events = set(), []
@@ -361,11 +382,16 @@ def poll(cur, device, cfg):
     cur.execute("INSERT INTO onu_metrics (onu_id, ts, rx_dbm, tx_dbm, temp_c) SELECT id, %s, rx_dbm, tx_dbm, temp_c "
                 "FROM onus WHERE olt_id = %s AND source = 'snmp' AND status = 'online' AND last_seen = %s "
                 "AND (rx_dbm IS NOT NULL OR tx_dbm IS NOT NULL OR temp_c IS NOT NULL)", (now, device["id"], now))
+    linked = onulink.after_poll(cur, device["id"], behind)
+    if macs:
+        cur.execute("UPDATE olt_snmp SET macs_at = %s WHERE device_id = %s", (now, device["id"]))
     msg = "%d ONUs read, %d online" % (len(found), online)
     if p_mode_table(cfg):
         msg += " (RX %d, TX %d, temp %d)" % (sum(o["rx"] is not None for o in found),
                                               sum(o["tx"] is not None for o in found),
                                               sum(o["temp"] is not None for o in found))
+    if linked:
+        msg += ", %d linked to their customer" % linked
     cur.execute("UPDATE olt_snmp SET last_poll = %s, last_ok = 1, last_msg = %s WHERE device_id = %s",
                 (now, msg, device["id"]))
     cur.execute("UPDATE net_devices SET last_status = 'up', last_checked = %s WHERE id = %s", (now, device["id"]))

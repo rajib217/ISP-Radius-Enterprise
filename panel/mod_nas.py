@@ -494,6 +494,8 @@ def onu_filters(args):
         where.append("o.username <> ''")
     elif args.get("mapping") == "unmapped":
         where.append("o.username = ''")
+    elif args.get("mapping") == "auto":
+        where.append("o.username <> '' AND o.link_src = 'auto'")
     osc, osp = core.onu_scope("o")
     if osc:
         where.append(osc[5:])
@@ -628,14 +630,28 @@ def onu_view(oid):
 
 @route("/onus/<int:oid>/map", module="network", methods=["POST"])
 def onu_map(oid):
-    """Link an ONU to a subscriber by username (empty username unlinks it)."""
+    """Link an ONU to a subscriber by username (empty username unlinks it). A choice made here is never changed by the
+    automatic link (onulink.py); "Find automatically" gives the ONU back to it."""
     _own_onu(oid)
+    if request.form.get("find") == "1":
+        import onulink
+        x("UPDATE onus SET username = '', link_src = '', link_how = '', link_at = NULL WHERE id = %s", (oid,))
+        olt = q("SELECT olt_id FROM onus WHERE id = %s", (oid,), one=True)["olt_id"]
+        if olt:
+            with get_db().cursor() as cur:
+                onulink.link(cur, olt)
+        got = q("SELECT username FROM onus WHERE id = %s", (oid,), one=True)["username"]
+        audit("onu_mapped", "#%d" % oid, "automatic: %s" % (got or "nobody found yet"))
+        commit()
+        flash("ONU linked to %s." % got if got else "No customer found for this ONU yet. The panel looks again after every OLT sync.",
+              "success" if got else "warn")
+        return redirect(core.safe_next(request.form.get("next")) or url_for("onus"))
     user = request.form.get("username", "").strip()[:64]
     ssc, ssp = core.scope_sql("s")
     if user and not q("SELECT id FROM subscribers s WHERE s.username = %s" + ssc, [user] + ssp, one=True):
         flash("No subscriber with the username %s." % user, "error")
         return redirect(core.safe_next(request.form.get("next")) or url_for("onus"))
-    x("UPDATE onus SET username = %s WHERE id = %s", (user, oid))
+    x("UPDATE onus SET username = %s, link_src = 'manual', link_how = '', link_at = NOW() WHERE id = %s", (user, oid))
     audit("onu_mapped", "#%d" % oid, user or "unlinked")
     commit()
     flash("ONU linked to %s." % user if user else "ONU unlinked.", "success")
@@ -752,7 +768,7 @@ def match_onu_customers(rows):
       2. the ONU's MAC is the customer's bound MAC (MAC binding)
       3. the ONU's MAC is the calling MAC of a customer's live PPPoE session (an ONU in router mode dials PPPoE itself)
     Sets r["guess"] = {"sid", "username", "full_name", "how"}. Only customers this person may see are used. Nothing is
-    saved: the pages offer a Link button for that."""
+    saved: the pages offer a Link button for that, and the next OLT sync saves the clear ones itself (onulink.py)."""
     todo = [r for r in rows if not r.get("sid") and not r.get("username")]
     if not todo:
         return

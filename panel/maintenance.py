@@ -534,7 +534,7 @@ def poll_olts(conn, cur, s=None):
             conn.commit()
             continue
         conn.commit()
-        ok, msg = oltsync.poll(cur, dev, cfg)
+        ok, msg = oltsync.poll(cur, dev, cfg, macs=True)
         conn.commit()
         done += ok
     # PON traffic: the NOC service samples every 30 s; without it, sample here so the graphs still fill (5 minutes)

@@ -623,6 +623,13 @@ ALTER TABLE onus ADD COLUMN IF NOT EXISTS slot_no      VARCHAR(16) NOT NULL DEFA
 ALTER TABLE onus ADD COLUMN IF NOT EXISTS pon_no       VARCHAR(16) NOT NULL DEFAULT '';
 ALTER TABLE onus ADD COLUMN IF NOT EXISTS onu_no       INT NULL;
 ALTER TABLE onus ADD INDEX IF NOT EXISTS idx_olt_pon (olt_id, pon_port);
+-- who linked the ONU to its customer (onulink.py): '' = not decided (a customer saved before this counts as by hand),
+-- auto = found by the panel, manual = chosen by a person ('' as username then means "no customer") and never changed
+ALTER TABLE onus ADD COLUMN IF NOT EXISTS link_src VARCHAR(8)  NOT NULL DEFAULT '';
+ALTER TABLE onus ADD COLUMN IF NOT EXISTS link_how VARCHAR(16) NOT NULL DEFAULT '';
+ALTER TABLE onus ADD COLUMN IF NOT EXISTS link_at  DATETIME NULL;
+ALTER TABLE onus ADD INDEX IF NOT EXISTS idx_onu_user (username);
+ALTER TABLE olt_snmp ADD COLUMN IF NOT EXISTS macs_at DATETIME NULL;
 CREATE TABLE IF NOT EXISTS onu_events (
   id      INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   onu_id  INT UNSIGNED NOT NULL,

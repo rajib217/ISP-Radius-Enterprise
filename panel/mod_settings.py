@@ -209,6 +209,8 @@ def settings_alerts():
             flash("Check the limits: drop 5-90%, CPU/RAM 50-100%, disk 50-99%, hour 0-23. Nothing was saved.", "error")
             return redirect(url_for("settings_alerts"))
         new["tg_token"], new["tg_chat"] = token, chat
+        if f.get("alarm_tg_shown"):      # the same switch as Network > Alarms > Settings; a page opened before it was here leaves it alone
+            new["alarm_tg"] = "1" if f.get("alarm_tg") == "1" else "0"
         _save(new)
         audit("settings_saved", "alerts")
         commit()
