@@ -400,10 +400,7 @@
 
 
 {% if edit %}
-<dialog class="modal" id="migrate-dlg" aria-labelledby="mg-title"><form method="post" action="{{ url_for('subscriber_migrate', sid=sub.id) }}">{{ csrf_input() }}
-  <div class="modal-head"><h2 id="mg-title">Migrate to another package</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
-  <div class="modal-body"><div class="field"><label class="lbl" for="mg-plan">New package</label><select id="mg-plan" name="plan_id">{% for p in plans %}<option value="{{ p.id }}" {{ 'selected' if p.id == sub.plan_id }}>{{ p.label }} ({{ currency }} {{ p.price|money }})</option>{% endfor %}</select><div class="help">The expiry date stays the same. The new speed applies at the customer's next login.</div></div></div>
-  <div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Migrate</button></div></form></dialog>
+{% include "_migrate_dialog.html" %}
 {% if transfer_to %}<dialog class="modal" id="transfer-dlg" aria-labelledby="tr-title"><form method="post" action="{{ url_for('subscriber_transfer', sid=sub.id) }}">{{ csrf_input() }}
   <div class="modal-head"><h2 id="tr-title">Transfer to another reseller</h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
   <div class="modal-body stack"><p class="muted">{{ sub.username }} now belongs to <b>{{ sub.created_by or 'the office' }}</b>. After the transfer the customer, their open tickets and every later renewal belong to the new owner. The customer's balance goes with them; payments and ledger stay as they are.</p>
@@ -458,6 +455,7 @@
 {% block scripts %}
 <script src="{{ asset('js/live-rate.js') }}"></script>
 <script src="{{ asset('js/loc-picker.js') }}"></script>
+<script src="{{ asset('js/migrate.js') }}"></script>
 <script>
 /* Renew from a balance that is too low: a seller puts in the rest, so ask first and send the amount that was agreed to */
 (function () {

@@ -3123,6 +3123,42 @@ dialog.modal.bal-modal { width: min(520px, 94vw); }
 .bal-sum b.bad { color: var(--bad); }
 @media (max-width: 640px) { dialog.modal.bal-modal { width: calc(100vw - 16px); } }
 
+/* ---- Migration popup: both packages, the line from the start to the end, and the sum ---- */
+dialog.modal.mig-modal { width: min(760px, 94vw); }
+.mig-modal .modal-head h2 small { font-weight: 500; font-size: calc(13px + var(--fs-d)); color: var(--text-muted); margin-left: 6px; }
+.mig-modal [hidden] { display: none !important; }
+.mig-form { display: grid; grid-template-columns: 1.5fr 1fr .8fr 1.2fr; gap: 12px; }
+.mig-form .field { min-width: 0; }
+.mig-pair { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: center; }
+.mig-pk { padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-md); min-width: 0; }
+.mig-pk.new { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--accent-soft); }
+.mig-pk > div { display: flex; justify-content: space-between; gap: 10px; font-size: calc(16px + var(--fs-d)); }
+.mig-pk > div b { overflow-wrap: anywhere; } .mig-pk > div b.num { flex: none; }
+.mig-modal small { color: var(--text-muted); font-size: calc(12px + var(--fs-d)); }
+.mig-to { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); }
+.mig-line { display: flex; align-items: flex-start; text-align: center; }
+.mig-at { flex: none; width: 104px; display: grid; justify-items: center; }
+.mig-at i { display: grid; place-items: center; width: 36px; height: 36px; margin-bottom: 4px; border-radius: 50%; background: var(--surface-2); color: var(--text-muted); }
+.mig-at.now i { background: var(--accent-soft); color: var(--accent); } .mig-at.end i { background: var(--accent); color: var(--on-accent); }
+.mig-at b { font-size: calc(13px + var(--fs-d)); }
+.mig-seg { flex: 1 1 0; min-width: 0; margin: 0 -28px; padding-top: 17px; position: relative; }
+.mig-seg.next { flex-grow: 2.4; }
+.mig-seg::before { content: ""; display: block; height: 3px; background: var(--border-strong); }
+.mig-seg.next::before { background: var(--accent); }
+.mig-seg small { position: absolute; left: 0; right: 0; top: -4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mig-seg.next small { color: var(--accent); font-weight: 600; }
+.mig-sum { display: grid; gap: 8px; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-md); font-size: calc(13.5px + var(--fs-d)); }
+.mig-sum h3 { margin: 0; font-size: calc(14px + var(--fs-d)); }
+.mig-sum > div { display: flex; justify-content: space-between; gap: 12px; }
+.mig-sum > div > b { flex: none; font-variant-numeric: tabular-nums; }
+.mig-sum .mig-pay { padding: 10px 12px; border-radius: var(--r-sm); background: var(--accent-soft); font-weight: 700; font-size: calc(16px + var(--fs-d)); }
+@media (max-width: 640px) {
+  dialog.modal.mig-modal { width: calc(100vw - 16px); }
+  .mig-form { grid-template-columns: 1fr 1fr; } .mig-form .field:first-child, .mig-form .field:last-child { grid-column: 1 / -1; }
+  .mig-pair { grid-template-columns: 1fr; } .mig-to { margin: -4px auto; transform: rotate(90deg); }
+  .mig-at { width: 84px; } .mig-seg { margin: 0 -20px; } .mig-seg small { display: none; }
+}
+
 /* ---- Subscribers page: light, modern look (scoped to .subs-tools / .subs-panel) ---- */
 .subs-tools { gap: 8px; margin-bottom: 16px; }
 .subs-tools .btn { height: 36px; padding: 0 14px; border-radius: 10px; font-weight: 500; }

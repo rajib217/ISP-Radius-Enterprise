@@ -1,0 +1,38 @@
+{# Migration: the present and the new package, a line from the start to the end, and how the price is worked out (js/migrate.js
+   fills it from subscriber_charge_info?mig=1; the server works the same sum out again before anything is booked). #}
+{% from "_macros.html" import icon %}
+<dialog class="modal mig-modal" id="migrate-dlg" aria-labelledby="mg-title"><form method="post" action="{{ url_for('subscriber_migrate', sid=sub.id) }}" id="migrate-form"
+  data-charge="{{ url_for('subscriber_charge_info') }}" data-u="{{ sub.username }}" data-plan="{{ sub.plan_id or '' }}" data-currency="{{ currency }}">{{ csrf_input() }}
+  <input type="hidden" name="seen_price" value=""><input type="hidden" name="cover_ok" value="">
+  <div class="modal-head"><h2 id="mg-title">Package change <small>{{ sub.username }}</small></h2><button type="button" class="btn sm icon" data-close aria-label="Close" title="Close">{{ icon('x') }}</button></div>
+  <div class="modal-body">
+    <div class="mig-form">
+      <div class="field"><label class="lbl" for="mg-plan">New package</label><select id="mg-plan" name="plan_id">{% for p in plans %}<option value="{{ p.id }}" {{ 'selected' if p.id == sub.plan_id }}>{{ p.label }} ({{ currency }} {{ p.price|money }})</option>{% endfor %}</select></div>
+      {% if can_fn('sub.custom_expiry') %}<div class="field"><label class="lbl" for="mg-exp">Expiry date</label><input id="mg-exp" name="expiry" type="date" value="{{ x.mig.date }}" min="{{ x.mig.min }}"></div>
+      {% if me.role == 'admin' or not can_fn('sub.custom_expiry_nt') %}<div class="field"><label class="lbl" for="mg-time">Expiry time</label><input id="mg-time" name="expiry_time" type="time" step="60" value="{{ x.mig.time }}"></div>{% endif %}{% endif %}
+      <div class="field"><label class="lbl" for="mg-method">Payment</label><select id="mg-method" name="method"><option value="balance">Subscriber Balance</option><option value="cash">Cash received</option></select></div>
+    </div>
+    <div class="mig-pair">
+      <div class="mig-pk"><small>Current package</small><div><b>{{ sub.plan_label or 'None' }}</b><b class="num">{% if sub.plan_label and x.cust_price is not none %}{{ x.cust_price|money }}{% endif %}</b></div>
+        <small>{% if sub.validity_days %}{{ sub.validity_days }} days{% endif %}{% if x.mig.used is not none %}, {{ x.mig.used }} used{% endif %}</small></div>
+      <span class="mig-to">{{ icon('swap') }}</span>
+      <div class="mig-pk new"><small>New package</small><div><b data-mg="name">Choose one above</b><b class="num" data-mg="full"></b></div><small data-mg="for">&nbsp;</small></div>
+    </div>
+    <div class="mig-line" data-mg="line" hidden>
+      {% if x.mig.start %}<div class="mig-at"><i>{{ icon('play') }}</i><small>Started</small><b>{{ x.mig.start|d }}</b></div>
+      <div class="mig-seg"><small>{{ x.mig.used }} day{{ '' if x.mig.used == 1 else 's' }} used</small></div>{% endif %}
+      <div class="mig-at now"><i>{{ icon('swap') }}</i><small>Changes</small><b>Today</b></div>
+      <div class="mig-seg next"><small data-mg="days"></small></div>
+      <div class="mig-at end"><i>{{ icon('check') }}</i><small>Internet until</small><b data-mg="ends"></b></div>
+    </div>
+    <div class="mig-sum" data-mg="sum" hidden>
+      <h3>How the price is worked out</h3>
+      <div data-mg="row-new"><span></span><b></b></div>
+      <div data-mg="row-old"><span></span><b></b></div>
+      <div data-mg="row-extra"><span></span><b></b></div>
+      <div class="mig-pay"><span>To pay</span><b data-mg="total"></b></div>
+      <div data-mg="row-cost"><span></span><b></b></div>
+    </div>
+    <div class="help" data-mg="note" role="status"></div>
+  </div>
+  <div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Migrate</button></div></form></dialog>

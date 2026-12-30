@@ -1614,6 +1614,51 @@ def subscribers_bulk():
         if stopped:
             flash("Stopped: %s. Add balance first, then renew the rest." % stopped, "error")
         return redirect(back)
+    if action == "plan":
+        # one customer per transaction, as Mass Activation: a package that still runs costs the difference for the days left
+        # (mod_subs.change_package), taken from the customer's balance
+        done, same, failed, charged, stopped = 0, 0, [], 0.0, ""
+        for s in subs:
+            try:
+                s = core.lock_customer(s["id"])
+                if not s or (names is not None and s["created_by"] not in names):      # deleted or moved meanwhile
+                    get_db().rollback()
+                    failed.append((s or {}).get("username") or "?")
+                    continue
+                if s["plan_id"] == plan["id"]:
+                    get_db().rollback()
+                    same += 1
+                    continue
+                res = mod_subs.change_package(s, plan, label="Bulk package change")
+                if not res["ok"]:
+                    get_db().rollback()
+                    if res.get("seller"):
+                        stopped = res["error"]
+                        break
+                    failed.append(s["username"])
+                    continue
+                commit()
+                done += 1
+                charged += res["price"]
+            except Exception as exc:  # noqa: BLE001 - only a busy customer is skipped
+                if not db.is_lock_error(exc):
+                    raise
+                get_db().rollback()
+                failed.append(s["username"] if s else "?")
+        audit("bulk_plan", "%d subscribers" % done, "to %s, %.2f charged" % (plan["name"], charged))
+        mod_bulkjobs.record("plan", len(subs), done, len(subs) - done - same,
+                            note=("Stopped: %s" % stopped) if stopped else (", ".join(failed) and "Not changed: " + ", ".join(failed)))
+        commit()
+        if done:
+            flash("%d customer(s) moved to %s, %.2f charged for the days left." % (done, plan["label"] or plan["name"], charged), "success")
+        if same:
+            flash("%d customer(s) already had this package." % same, "warn")
+        if failed:
+            flash("Not changed %d (the balance is lower than the difference for the days left, or only the Administrator may charge it): %s."
+                  % (len(failed), mod_subs._names(failed)), "warn")
+        if stopped:
+            flash("Stopped after %d: %s" % (done, stopped), "error")
+        return redirect(back)
     mine = {s["id"] for s in subs}
     core.lock_customers(mine)              # a renewal running now finishes first, then the rows as they are: the whole row is
     subs = [s for s in q("SELECT * FROM subscribers WHERE id IN (%s)" % marks, ids)               # written below, expiry included
@@ -1640,8 +1685,6 @@ def subscribers_bulk():
                 kicked_names.append(s["username"])
             elif action == "activate":
                 status = "active"
-            elif action == "plan":
-                pid, cur_plan = plan["id"], plan
             elif action == "extend":
                 expiry = max(expiry or date.today(), date.today()) + timedelta(days=days)
                 status = "active"

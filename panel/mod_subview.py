@@ -2,7 +2,7 @@
 import tracelog
 import os
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from flask import abort, flash, g, jsonify, redirect, request, send_file, url_for
 
@@ -55,6 +55,16 @@ def _back(sid, tab=""):
 def context(sub, sessions):
     sid, user = sub["id"], sub["username"]
     out = {}
+    import mod_subs
+    end = mod_subs.end_moment(sub, _plan(sub["plan_id"]))
+    runs = bool(end and end > datetime.now())        # the Migration window: the present end, or empty for an ended account
+    out["mig"] = {"date": end.strftime("%Y-%m-%d") if runs else "", "time": end.strftime("%H:%M") if runs else "",
+                  "min": end.strftime("%Y-%m-%d") if runs else (date.today() + timedelta(days=1)).isoformat(), "start": None, "used": None}
+    last = q("SELECT period_to, days_added FROM payments_live WHERE subscriber_id = %s AND days_added > 0 ORDER BY id DESC LIMIT 1", (sid,), one=True)
+    if runs and last and last["period_to"] == sub["expiry_date"]:        # else the date was typed by hand: when it began is not known
+        start = last["period_to"] - timedelta(days=int(last["days_added"]))
+        if start <= date.today():
+            out["mig"].update(start=start, used=(date.today() - start).days)
     out["photo"] = url_for("subscriber_photo", sid=sid, v=int(os.path.getmtime(_photo_path(sid)))) if _photo_path(sid) else ""
     out["due_charges"] = float(q("SELECT COALESCE(SUM(amount), 0) AS t FROM sub_charges WHERE subscriber_id = %s AND paid = 0",
                                  (sid,), one=True)["t"] or 0)
@@ -276,8 +286,11 @@ def subscriber_transfer(sid):
 
 
 @route("/subscribers/<int:sid>/migrate", module="subscribers", methods=["POST"])
+@core.money_retry
 def subscriber_migrate(sid):
-    sub = _sub(sid)
+    """Change the package. A package that still runs costs the difference for the days left (mod_subs.change_package)."""
+    import mod_subs
+    _sub(sid)
     if not core.can_fn("svc.packages"):
         flash("You are not allowed to change packages (Service Settings > Packages).", "error")
         return _back(sid)
@@ -289,12 +302,39 @@ def subscriber_migrate(sid):
     allowed = core.allowed_plan_ids()
     if allowed is not None and plan["id"] not in allowed:
         abort(403)
-    x("UPDATE subscribers SET plan_id = %s, quota_hit = '' WHERE id = %s", (plan["id"], sid))
-    with get_db().cursor() as cur:
-        radius.sync_subscriber(cur, sub["username"], plan, sub["status"], sub["expiry_date"], sub["static_ip"])
-    audit("migrated", sub["username"], "to %s" % plan["name"])
+    core.lock_customer(sid) or abort(404)
+    sub = _sub(sid)                    # as it is now, and still theirs
+    if plan["id"] == sub["plan_id"]:   # also a form that was sent twice: nothing is charged again
+        get_db().rollback()
+        flash("%s already has %s. Nothing was changed." % (sub["username"], plan["label"] or plan["name"]), "warn")
+        return _back(sid)
+    terms = mod_subs.migration_terms(sub, plan, request.form.get("expiry"), request.form.get("expiry_time"))
+    if terms.get("error"):
+        get_db().rollback()
+        flash(terms["error"] + " Nothing was changed.", "error")
+        return _back(sid)
+    if (terms["extra"] or terms["at"]) and not core.can_fn("sub.custom_expiry"):
+        get_db().rollback()
+        flash("You do not have permission to set a custom expiry date. Nothing was changed.", "error")
+        return _back(sid)
+    left, extra, price = terms["left"], terms["extra"], terms["price"]
+    seen = request.form.get("seen_price", "")
+    if seen and seen != "%.2f" % price:            # what the window showed is not what would be charged now
+        get_db().rollback()
+        flash("The price changed while this window was open: it is now %.2f. Nothing was changed: open Migration again." % price, "error")
+        return _back(sid)
+    res = mod_subs.change_package(sub, plan, from_balance=request.form.get("method") != "cash", cover=True, extra=extra, at=terms["at"])
+    if not res["ok"]:
+        get_db().rollback()
+        flash(res["error"], "error")
+        return _back(sid)
+    paid_for = " and ".join(t for t in ("%d days left" % left if left else "", "%d more days" % extra if extra else "") if t)
+    audit("migrated", sub["username"], "to %s%s%s" % (plan["name"], ", %.2f for %s" % (price, paid_for) if paid_for else "",
+                                                      ", ends %s" % terms["ends"] if extra or terms["at"] else ""))
     commit()
-    flash("%s moved to %s. The new speed applies at the next login." % (sub["username"], plan["label"] or plan["name"]), "success")
+    flash("%s moved to %s.%s The new speed applies at the next login." % (
+        sub["username"], plan["label"] or plan["name"], (" %.2f charged for the %s. It ends %s." % (price, paid_for, terms["ends"]) if paid_for else "")
+        + mod_subs.short_text(res["short"], res["who"])), "success")
     return _back(sid)
 
 

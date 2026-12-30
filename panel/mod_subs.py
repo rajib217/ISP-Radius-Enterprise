@@ -136,12 +136,13 @@ def new_end_time(sub, plan, custom=False, custom_time=""):
 
 
 def do_renew(sub, days, amount, method="cash", note="", notify=True, exact=False, expiry_time=_KEEP, from_balance=0.0,
-             prev_plan_id=_KEEP, swap=0):
+             prev_plan_id=_KEEP, swap=0, keep_status=False):
     """Add days (from today, or from the current expiry if it is later), activate and record the payment.
     exact=True uses a date the person typed as it is (no whole-month or fixed-day rounding).
     expiry_time: "HH:MM" (or None for the package's time / end of day) to store with the new expiry; left out, the
     subscriber's stored time is kept.
-    swap: only the package changes, `amount` is for these days left (plan_switch): the expiry stays as it is."""
+    swap: only the package changes, `amount` is for these days left (plan_switch): the expiry stays as it is.
+    keep_status: a suspended customer stays suspended (change_package); otherwise the account becomes active."""
     # the expiry as it is in the database now, locked until the commit: an auto renew (or a second payment) that ran
     # since this customer was read is counted from, never overwritten
     fresh = q("SELECT expiry_date, expiry_time, status FROM subscribers WHERE id = %s FOR UPDATE", (sub["id"],), one=True)
@@ -150,7 +151,8 @@ def do_renew(sub, days, amount, method="cash", note="", notify=True, exact=False
     base = max(sub["expiry_date"] or date.today(), date.today())
     plan = _plan(sub["plan_id"])
     new_expiry = sub["expiry_date"] if swap else renew_until(sub, days, exact)
-    x("UPDATE subscribers SET expiry_date = %s, status = 'active' WHERE id = %s", (new_expiry, sub["id"]))
+    status = "suspended" if keep_status and sub["status"] == "suspended" else "active"
+    x("UPDATE subscribers SET expiry_date = %s, status = %s WHERE id = %s", (new_expiry, status, sub["id"]))
     if expiry_time is not _KEEP:
         x("UPDATE subscribers SET expiry_time = %s WHERE id = %s", (expiry_time, sub["id"]))
     # what a reseller / sub-reseller / retailer paid for this package (set by charge_me just before), kept for the profit report
@@ -170,11 +172,11 @@ def do_renew(sub, days, amount, method="cash", note="", notify=True, exact=False
             save_credits(cur, pay_id, charged[2])
     with get_db().cursor() as cur:
         # renewed out of the expired / disabled policy: sync_subscriber queues the reconnect (radius.py)
-        radius.sync_subscriber(cur, sub["username"], plan, "active", new_expiry, sub["static_ip"])
+        radius.sync_subscriber(cur, sub["username"], plan, status, new_expiry, sub["static_ip"])
     if notify:
         core.notify("payment", sub["id"], {"amount": core.fmt_money(amount)}, key=pay_id)
     import appnotify             # in the customer's app, always (the SMS / email switch above is separate)
-    if amount or not swap:
+    if (amount or not swap) and status == "active":      # it says until when the internet runs
         with get_db().cursor() as cur:
             appnotify.payment(cur, sub["id"], amount, new_expiry, core.cfg().get("currency"), pay_id, g.me["username"])
     return new_expiry
@@ -630,6 +632,17 @@ def subscriber_charge_info():
     if not rows or not plan or not core.plan_allowed(plan_id, rows[0]["plan_id"]):
         return jsonify({"charge": None, "price": None})
     sub = rows[0]
+    if request.args.get("mig"):                    # the Migration window
+        t = migration_terms(sub, plan, request.args.get("exp"), request.args.get("t"))
+        if t.get("error"):
+            return jsonify({"charge": None, "price": None, "error": t["error"]})
+        to = dict(sub, plan_id=plan_id)
+        costs = [c for c in (charge_info(to, t["left"], sub["plan_id"]) if t["left"] else None, charge_info(to, t["extra"]) if t["extra"] else None) if c]
+        old, card = _plan(sub["plan_id"]), lambda p: {"name": p["label"] or p["name"], "price": customer_price(sub, p), "days": int(p["validity_days"] or 30)}
+        return jsonify({"new": card(plan), "old": card(old) if old else None, "diff": switch_price(sub, plan, t["left"]) if t["left"] else 0.0,
+                        "charge": dict(costs[0], cost=round(sum(c["cost"] for c in costs), 2)) if costs else None, "price": t["price"],
+                        "balance": round(float(sub["balance"] or 0), 2), "ends": t["ends"], "switch": t["left"], "extra": t["extra"],
+                        "cover": (payer_for(sub) or {}).get("username")})
     custom = bool(request.args.get("exp"))
     if custom and _time_only(sub, request.args.get("exp")):
         # the current expiry date kept: only the time changes, nothing is charged (subscriber_activate)
@@ -665,7 +678,7 @@ def subscriber_charge_info():
 
 
 def activate_one(sub, plan, days, from_balance, method, received, custom=False, custom_time="", user_note="",
-                 notify=True, label="Activation", free=False, cover=False, held=False):
+                 notify=True, label="Activation", free=False, cover=False, held=False, keep_status=False):
     """Activate / renew one customer for `days` on `plan` (the rules of the Activation window, also used by Mass
     Activation). Nothing is committed here: the caller commits, or rolls back on failure.
 
@@ -680,7 +693,7 @@ def activate_one(sub, plan, days, from_balance, method, received, custom=False, 
     held: `received` came to the company itself (a bKash SMS, core.company_bkash), not to a seller: it pays the seller's package cost, the rest
     is their profit (charge_me, held).
     Another package while the present one still runs: only the difference for the days left is paid and the expiry stays (plan_switch);
-    `days` is not used then. "switch" returns those days."""
+    `days` is not used then. "switch" returns those days. keep_status: as in do_renew."""
     plan_id = plan["id"]
     q("SELECT id FROM subscribers WHERE id = %s FOR UPDATE", (sub["id"],), one=True)   # customer before any seller (audit B6)
     left = plan_switch(sub, plan)
@@ -766,7 +779,7 @@ def activate_one(sub, plan, days, from_balance, method, received, custom=False, 
         new_time = end_moment(sub, _plan(sub["plan_id"])).strftime("%H:%M")
         x("UPDATE subscribers SET quota_hit = '' WHERE id = %s", (sub["id"],))      # as Migration does
     new_expiry = do_renew(sub2, days, price, pay_method[:32], note, notify=notify and price > 0, exact=custom,
-                          expiry_time=new_time, from_balance=-change, prev_plan_id=sub["plan_id"], swap=left)
+                          expiry_time=new_time, from_balance=-change, prev_plan_id=sub["plan_id"], swap=left, keep_status=keep_status)
     if extra_line:
         x("UPDATE user_ledger SET payment_id = %s WHERE id = %s", (g.last_payment, extra_line))     # a void gives exactly this back
     add_due(sub, who, short)
@@ -774,6 +787,74 @@ def activate_one(sub, plan, days, from_balance, method, received, custom=False, 
                                                                      (", balance %+.2f" % change) if change else ""))
     return {"ok": True, "expiry": new_expiry, "time": new_time, "price": price, "method": pay_method, "change": change,
             "short": short, "who": who, "switch": left}
+
+
+def migration_terms(sub, plan, expiry="", at=""):
+    """What Migration to `plan` costs and where it ends (owner's rule, 2026-12-30): the difference between the packages for the
+    days left, and the new package's own price for every day after the present expiry, up to the date picked. The date can only be
+    kept or moved later; another time on the same date is free, as in Activation. Without a date an ended account stays ended and
+    nothing is charged. Returns {"left", "extra", "price", "at" ("" = keep the time), "ends"} or {"error"}."""
+    left = plan_switch(sub, plan)
+    expiry, at = (expiry or "").strip(), "" if time_hidden() else (at or "").strip()[:5]
+    now_date = sub["expiry_date"].isoformat() if sub.get("expiry_date") else ""
+    end = end_moment(sub, _plan(sub["plan_id"]))
+    runs = bool(end and end > datetime.now())          # also true with no package yet, where nothing is left to charge for
+    extra = 0
+    if expiry and not (runs and expiry == now_date):
+        extra = _custom_days(sub, expiry)
+        if extra is None:
+            return {"error": "Pick a date after %s (within 10 years). The expiry can only be kept or moved later."
+                             % max(sub["expiry_date"] or date.today(), date.today()).strftime("%d %b %Y")}
+    if at and not TIME_RE.match(at):
+        return {"error": "Enter the expiry time as HH:MM."}
+    was = end.strftime("%H:%M") if runs else ""
+    if at == was or not (runs or extra):               # the same time, or the account stays ended: a time alone means nothing
+        at = ""
+    if at and not extra:
+        end = end.replace(hour=int(at[:2]), minute=int(at[3:]))
+        if end <= datetime.now():
+            return {"error": "%s %s has already passed: pick a later time, or a later date." % (end.strftime("%d %b %Y"), _clock(at))}
+    if extra:
+        end = datetime.combine(renew_until(sub, extra, exact=True), datetime.min.time())
+        at = at or was                 # a running account keeps its time; else the moment of the change (new_end_time)
+    price = (switch_price(sub, plan, left) if left else 0.0) + (customer_price(sub, plan, extra) if extra else 0.0)
+    return {"left": left, "extra": extra, "price": round(price, 2), "at": at,
+            "ends": end.strftime("%d %b %Y") + " " + _clock(at or was or datetime.now().strftime("%H:%M")) if runs or extra else ""}
+
+
+def change_package(sub, plan, from_balance=True, label="Migration", cover=False, extra=0, at=""):
+    """Migration and the bulk "Change plan" (owner's rule, 2026-12-30): while the present package still runs, the difference for
+    the days left is always charged, by the same sums as Activation (plan_switch, activate_one). With no days left nothing is
+    charged and only the package changes; the next activation costs its full price. The expiry and a suspension stay.
+    extra, at: from migration_terms: that many days more on the new package, a renewal of its own (a payment that can be voided
+    first), and the time the account ends.
+    `sub` is the locked row; nothing is committed here: the caller rolls back when it is not ok. Returns what activate_one returns."""
+    left = plan_switch(sub, plan)
+    if (left or extra) and g.me["role"] not in ("admin",) + core.SELLER_ROLES:       # money is booked: core.require_seller_payment_entry
+        return {"ok": False, "seller": False, "error": "This change of %s's package books a payment. Only the Administrator may do that. "
+                                                       "Nothing was changed." % sub["username"]}
+    res = {"ok": True, "price": 0.0, "switch": left, "short": 0.0, "who": None}
+    if left:
+        res = activate_one(sub, plan, left, from_balance, "cash", 0.0 if from_balance else switch_price(sub, plan, left), label=label,
+                           cover=cover, keep_status=True)
+        if not res["ok"]:
+            return res
+    else:
+        x("UPDATE subscribers SET plan_id = %s, quota_hit = '' WHERE id = %s", (plan["id"], sub["id"]))
+    if not extra:
+        if at:
+            x("UPDATE subscribers SET expiry_time = %s WHERE id = %s", (at, sub["id"]))      # before the sync, which reads it
+        if at or not left:
+            with get_db().cursor() as cur:
+                radius.sync_subscriber(cur, sub["username"], plan, sub["status"], sub["expiry_date"], sub["static_ip"])
+        return res
+    now = q("SELECT * FROM subscribers WHERE id = %s", (sub["id"],), one=True)
+    more = activate_one(now, plan, extra, from_balance, "cash", 0.0 if from_balance else customer_price(now, plan, extra), custom=True,
+                        custom_time=at, label=label, cover=cover, keep_status=True)
+    if more["ok"]:
+        more = dict(more, price=round(res["price"] + more["price"], 2), short=round(res["short"] + more["short"], 2),
+                    who=more["who"] or res["who"], switch=left)
+    return more
 
 
 def short_text(short, who):

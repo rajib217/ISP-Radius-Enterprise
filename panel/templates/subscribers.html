@@ -51,7 +51,7 @@
     <select name="action" data-bulk-action aria-label="Bulk action">
       <option value="suspend">Suspend</option>
       <option value="activate">Activate</option>
-      {% if can_fn('svc.packages') %}<option value="plan">Change plan</option>{% endif %}
+      {% if can_fn('svc.packages') %}<option value="plan">Change plan (days left are charged)</option>{% endif %}
       {% if can_fn('sub.grace') %}<option value="grace">Grace period</option>{% endif %}
       <option value="unbind">Remove MAC binding</option>
       {% if transfer_to %}<option value="transfer">Transfer to…</option>{% endif %}

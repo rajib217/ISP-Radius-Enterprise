@@ -5672,10 +5672,12 @@ def t_rev_free_time():
             f.expect(row() == old, "%s: a reseller changed %s to %s for free" % (name, old, row()))
             run("UPDATE subscribers SET expiry_date=%s, grace_until=%s, plan_id=%s, status=%s WHERE id=%s", (old["e"], old["g"], old["p"], old["s"], sid))
         f.expect(abs(balance_of("panel_admins", rid) - 2000) < 0.01, "the reseller's balance moved")
+        run("UPDATE subscribers SET balance=20000 WHERE id=%s", (sid,))      # Migration and the bulk change take the days left from it (rule 2026-12-30)
         for name, go in ways.items():                             # the administrator: as before
             go(adm)
             f.expect(row() != old, "%s: the administrator cannot do it any more" % name)
             run("UPDATE subscribers SET expiry_date=%s, grace_until=%s, plan_id=%s, status=%s WHERE id=%s", (old["e"], old["g"], old["p"], old["s"], sid))
+        run("UPDATE panel_admins SET balance=2000 WHERE id=%s", (rid,))
         new = uniq("ftn")
         rs.post("/subscribers/new", data=dict(form, username=new, password="Pass12345"))
         n = one("SELECT expiry_date < CURDATE() x, plan_id p FROM subscribers WHERE username=%s", (new,))
@@ -5911,6 +5913,130 @@ def t_rev_mid_change():
         run("DELETE FROM role_funcs WHERE role='reseller'")
         for r in was:
             run("INSERT INTO role_funcs (role, fkey, allowed) VALUES (%s,%s,%s)", (r["role"], r["fkey"], r["allowed"]))
+    f.done()
+
+
+@test("REV.migration_charge", "owner's rule 2026-12-30, no. 19 (Migration and the bulk package change always charge the days left, as Activation does: the difference, for the customer and the seller; the expiry and a suspension stay; nothing when no days are left; once only; a void puts all of it back)")
+def t_rev_migration_charge():
+    f = Failures()
+    adm = client(admin_id())
+    mk = lambda name, price: (run("INSERT INTO plans (name, label, download_mbps, upload_mbps, price, validity_days) VALUES (%s,%s,10,10,%s,30)", (name, name, price)),
+                              one("SELECT * FROM plans WHERE name=%s", (name,)))[1]
+    cheap, dear = mk(uniq("mgl"), 500), mk(uniq("mgh"), 1000)
+    state = lambda s: one("SELECT plan_id p, expiry_date e, expiry_time t, status st, balance b FROM subscribers WHERE id=%s", (s,))
+    pays = lambda s: one("SELECT COUNT(*) c FROM payments_live WHERE subscriber_id=%s", (s,))["c"]
+    last = lambda s: one("SELECT * FROM payments WHERE subscriber_id=%s ORDER BY id DESC LIMIT 1", (s,)) or {}
+
+    def seller(money):
+        rid, rname = mk_reseller(money)
+        for p, cost in ((cheap, 400), (dear, 800)):
+            run("INSERT INTO user_plans (user_id, plan_id, price, sub_profit, subreseller_profit) VALUES (%s,%s,%s,%s,0)", (rid, p["id"], cost, float(p["price"]) - cost))
+        return rid, rname
+
+    def mkcust(by, plan=cheap, left=20, bal=0, status="active"):
+        s = cust("mg", created_by=by)
+        run("UPDATE subscribers SET plan_id=%s, expiry_date=CURDATE() + INTERVAL %s DAY, expiry_time='23:30', status=%s, balance=%s WHERE id=%s", (plan["id"], left, status, bal, s))
+        return s
+
+    mig = lambda s, plan, c=None, **k: (c or adm).post("/subscribers/%d/migrate" % s, data=dict({"_csrf": "ci", "plan_id": str(plan["id"])}, **k))
+    # a company customer, from the balance, and the same form sent twice
+    s = mkcust("admin", bal=400)
+    old = state(s)
+    mig(s, dear)
+    mig(s, dear)
+    n = state(s)
+    f.expect((n["p"], n["e"], n["t"], float(n["b"]), pays(s)) == (dear["id"], old["e"], old["t"], 66.67, 1), "from the balance, sent twice: %s, %s payments" % (n, pays(s)))
+    f.expect((float(last(s)["amount"]), last(s)["swap_days"], last(s)["days_added"]) == (333.33, 20, 0), "the payment: %s" % last(s))
+    v = _fn_void("void_payment", last(s)["id"], "wrong package")
+    f.expect(v[0] == "ok" and state(s) == old, "void: %s, %s" % (v[:2], state(s)))
+    # the balance is too low, or the window showed another price: nothing changes
+    s = mkcust("admin", bal=100)
+    old = state(s)
+    mig(s, dear)
+    mig(s, dear, method="cash", seen_price="300.00")
+    f.expect(state(s) == old and pays(s) == 0, "balance too low / another price shown: %s" % state(s))
+    mig(s, dear, method="cash", seen_price="333.33")
+    f.expect((state(s)["p"], float(state(s)["b"]), pays(s)) == (dear["id"], 100, 1), "cash: %s" % state(s))
+    # a reseller's customer: the reseller pays 266.67; a short balance only after it was confirmed
+    rid, rname = seller(1000)
+    s = mkcust(rname)
+    mig(s, dear, method="cash")
+    f.expect(state(s)["p"] == dear["id"] and balance_of("panel_admins", rid) == 733.33, "a reseller's customer, cash: the reseller has %.2f instead of 733.33" % balance_of("panel_admins", rid))
+    s = mkcust(rname)
+    mig(s, dear)
+    f.expect(state(s)["p"] == cheap["id"] and balance_of("panel_admins", rid) == 733.33, "the shortfall was taken without a confirmation")
+    mig(s, dear, cover_ok="333.33")
+    f.expect(state(s)["p"] == dear["id"] and balance_of("panel_admins", rid) == 466.66
+             and float(one("SELECT COALESCE(SUM(amount),0) t FROM seller_dues WHERE subscriber_id=%s", (s,))["t"]) == 333.33, "the reseller puts in the rest: %.2f instead of 466.66" % balance_of("panel_admins", rid))
+    rid2, rname2 = seller(100)
+    s = mkcust(rname2)
+    old = state(s)
+    mig(s, dear, method="cash")
+    f.expect(state(s) == old and pays(s) == 0 and balance_of("panel_admins", rid2) == 100, "a reseller with 100 paid 266.67: %s" % state(s))
+    # cheaper: nothing charged; ended: only the package; suspended: charged and still suspended
+    s = mkcust("admin", plan=dear, bal=50)
+    mig(s, cheap)
+    f.expect((state(s)["p"], float(state(s)["b"])) == (cheap["id"], 50), "to a cheaper package: %s" % state(s))
+    s = mkcust("admin", left=-3, bal=50)
+    old = state(s)
+    mig(s, dear)
+    f.expect(state(s) == dict(old, p=dear["id"]) and pays(s) == 0, "an ended customer: %s" % state(s))
+    s = mkcust("admin", bal=400, status="suspended")
+    mig(s, dear)
+    f.expect((state(s)["p"], state(s)["st"], float(state(s)["b"])) == (dear["id"], "suspended", 66.67), "a suspended customer: %s" % state(s))
+    # ticked customers: each from the own balance, a low one is skipped
+    a, b, c = mkcust("admin", bal=400), mkcust("admin", bal=10), mkcust("admin", plan=dear, bal=400)
+    adm.post("/subscribers/bulk", data={"_csrf": "ci", "ids": [str(a), str(b), str(c)], "action": "plan", "plan_id": str(dear["id"])})
+    f.expect([(state(i)["p"], float(state(i)["b"])) for i in (a, b, c)] == [(dear["id"], 66.67), (cheap["id"], 10), (dear["id"], 400)], "bulk change: %s" % [state(i) for i in (a, b, c)])
+    # Expiry date and time: every day picked is paid for (the difference for the days left + the new package's price for the days after)
+    day = lambda n: one("SELECT CURDATE() + INTERVAL %s DAY d", (n,))["d"].isoformat()
+    rid4, rname4 = seller(1000)
+    s = mkcust(rname4, bal=0)
+    old = state(s)
+    name = one("SELECT username u FROM subscribers WHERE id=%s", (s,))["u"]
+    j = adm.get("/subscribers/charge-info?mig=1&u=%s&plan=%d&exp=%s&t=22:15" % (name, dear["id"], day(30))).get_json()
+    f.expect((j.get("price"), j.get("switch"), j.get("extra"), (j.get("charge") or {}).get("cost")) == (666.66, 20, 10, 533.34) and "10:15" in (j.get("ends") or ""), "the window with 10 days more: %s" % j)
+    f.expect((j.get("diff"), (j.get("new") or {}).get("price"), (j.get("old") or {}).get("price"), (j.get("old") or {}).get("days")) == (333.33, 1000, 500, 30), "the steps of the sum: %s" % j)
+    mig(s, dear, method="cash", expiry=day(30), expiry_time="22:15", seen_price="666.66")
+    n = state(s)
+    f.expect((n["p"], n["e"].isoformat(), n["t"], float(n["b"]), pays(s)) == (dear["id"], day(30), "22:15", 0, 2), "10 days more: %s, %s payments" % (n, pays(s)))
+    f.expect(balance_of("panel_admins", rid4) == 466.66, "10 days more: the reseller has %.2f instead of 466.66" % balance_of("panel_admins", rid4))
+    for _i in range(2):                                            # the later payment first
+        v = _fn_void("void_payment", one("SELECT MAX(id) i FROM payments_live WHERE subscriber_id=%s", (s,))["i"], "wrong package")
+        f.expect(v[0] == "ok", "void: %s" % (v[:2],))
+    f.expect(state(s) == old and balance_of("panel_admins", rid4) == 1000, "after both voids: %s, the reseller has %.2f" % (state(s), balance_of("panel_admins", rid4)))
+    s = mkcust("admin", bal=500)                                   # enough for the first part only: neither is booked
+    old = state(s)
+    mig(s, dear, expiry=day(30))
+    f.expect(state(s) == old and pays(s) == 0, "half of it was booked: %s, %s payments" % (state(s), pays(s)))
+    mig(s, dear, expiry=day(10))
+    f.expect(state(s) == old and pays(s) == 0, "an earlier date was accepted: %s" % state(s))
+    mig(s, dear, expiry=day(20), expiry_time="21:00")              # the same date: only the difference; the time is free
+    n = state(s)
+    f.expect((n["p"], n["e"], n["t"], float(n["b"]), pays(s)) == (dear["id"], old["e"], "21:00", 166.67, 1), "the same date, another time: %s" % n)
+    s = mkcust("admin", left=-3, bal=400)                          # ended: the days from today
+    mig(s, dear, expiry=day(10), expiry_time="20:00")
+    n = state(s)
+    f.expect((n["p"], n["e"].isoformat(), n["t"], float(n["b"]), pays(s)) == (dear["id"], day(10), "20:00", 66.67, 1), "an ended customer, 10 days: %s" % n)
+    # staff book no payments, so they cannot change a running package, whatever is ticked
+    was = allq("SELECT role, fkey, allowed FROM role_funcs WHERE role='support'")
+    try:
+        for k in ("sub.migration", "svc.packages"):
+            run("INSERT INTO role_funcs (role, fkey, allowed) VALUES ('support',%s,1) ON DUPLICATE KEY UPDATE allowed=1", (k,))
+        rid3, _n = mk_reseller(0)
+        run("UPDATE panel_admins SET role='support' WHERE id=%s", (rid3,))
+        s = mkcust("admin", bal=400)
+        old = state(s)
+        mig(s, dear, c=client(rid3))
+        f.expect(state(s) == old, "staff changed a running package: %s" % state(s))
+    finally:
+        run("DELETE FROM role_funcs WHERE role='support'")
+        for r in was:
+            run("INSERT INTO role_funcs (role, fkey, allowed) VALUES (%s,%s,%s)", (r["role"], r["fkey"], r["allowed"]))
+    page = adm.get("/subscribers/%d" % a).get_data(as_text=True)
+    f.expect('id="migrate-form"' in page and "js/migrate.js" in page and 'data-mg="sum"' in page and 'id="mg-exp"' in page and 'id="mg-time"' in page, "the Migration window does not show the price")
+    j = adm.get("/subscribers/charge-info?u=%s&plan=%d" % (one("SELECT username u FROM subscribers WHERE id=%s", (b,))["u"], dear["id"])).get_json()
+    f.expect((j.get("price"), j.get("switch"), j.get("balance")) == (333.33, 20, 10), "the window would show %s" % j)
     f.done()
 
 

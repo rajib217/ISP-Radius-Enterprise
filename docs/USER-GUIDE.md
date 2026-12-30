@@ -486,7 +486,23 @@ one still runs. Only the difference for the days left is charged, to the custome
 A cheaper package costs nothing and nothing is returned. Without the tick the package can be changed only after it has ended. To renew
 as well, change the package first and activate once more. Custom Expiry cannot be used in the same activation.
 
-Changing a package does **not** charge the reseller. Only Activation and Renew do.
+**Migration** (customer page) and **Change plan** (ticked customers in the list) follow the same sums, always: while the present
+package runs, the difference for the days left is charged to the customer and to the seller they belong to, and the expiry stays.
+Migration shows the amount first and takes it from the Subscriber Balance or as Cash received; Change plan takes it from each
+customer's balance and skips (and names) those whose balance is too low. With no days left nothing is charged: the next activation
+costs the full price. A suspended customer stays suspended.
+
+The Migration window shows the present and the new package, when the period started, the days used and left, and each step of the sum.
+It also has an **Expiry date** and an **Expiry time**, filled with the present end. Every day picked is paid for: a later date
+costs the difference for the days left plus the new package's price for each day after the present expiry. Example: 500 to 1000 with
+20 days left and 10 days more: 333.33 + 1000 / 30 x 10 = 666.66; a seller who pays 400 and 800 pays 266.67 + 266.67. The two parts are
+two payments; to undo them, void the later one first. An earlier date is refused; another time on the same date is free. For an ended
+customer the date is empty: leave it so to change only the package, or pick a date to pay for the days from today.
+
+Because a payment is booked, only the Administrator can change a running
+package this way; sellers use Activation. The payment can be voided like any other, which puts the old package back.
+
+A package changed in Edit subscriber, Mass Settings or an Import file is a correction and charges nobody.
 
 ## Changing an expiry date
 The permission **Subscriber > Expiration Date** is now enforced. Without it a seller cannot type or change the expiry date
