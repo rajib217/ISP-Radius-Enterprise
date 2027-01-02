@@ -318,15 +318,6 @@ dialog[open] { animation: pop .14s ease-out; }
 pre.log { margin: 0; padding: 14px 18px; background: #0B1120; color: #CBD5E1; font: calc(12.5px + var(--fs-d))/1.55 var(--mono); overflow: auto; max-height: 340px; border-radius: 0 0 var(--r-lg) var(--r-lg); white-space: pre-wrap; word-break: break-word; }
 code { font-family: var(--mono); font-size: calc(12.5px + var(--fs-d)); }
 
-/* ---------- login ---------- */
-.login { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
-.login-art { color: #fff; padding: 48px; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden; }
-.login-art .rings { position: absolute; right: -210px; top: -190px; width: 620px; height: 620px; }
-.login-art h2 { max-width: 12em; position: relative; }
-.login-art p { max-width: 28em; margin-top: 12px; position: relative; }
-.login-form { display: grid; place-items: center; padding: 32px; }
-.login-form form { display: grid; gap: 16px; }
-
 /* ---------- responsive ---------- */
 @media (max-width: 1100px) {
   .kpis { grid-template-columns: repeat(3, 1fr); }
@@ -338,8 +329,6 @@ code { font-family: var(--mono); font-size: calc(12.5px + var(--fs-d)); }
 @media (max-width: 900px) {
   .hero { grid-template-columns: 1fr; }
   .hero-num { border-right: 0; border-bottom: 1px solid var(--rule); }
-  .login { grid-template-columns: 1fr; }
-  .login-art { display: none; }
   .hide-sm { display: none; }
 }
 /* Phase 2 shell breakpoints: drawer below 768px, icon rail 768-1023px (see shell section) */
@@ -982,18 +971,67 @@ dialog.modal::backdrop { background: rgb(2 6 23 / .55); backdrop-filter: blur(2p
 .kvc { border-radius: var(--r-md); }
 .kvc .panel-head h2 { font-size: calc(15px + var(--fs-d)); }
 
-/* ---- sign in ---- */
-.login-art { background: linear-gradient(160deg, #0B1220 0%, #050810 100%); }
-.login-art .rings { opacity: .5; }
-.login-art .rings circle:nth-child(1) { stroke: #2563EB; stroke-width: 30; }
-.login-art .rings circle:nth-child(2) { stroke: #10B981; stroke-width: 30; }
-.login-art .rings circle:nth-child(3) { fill: #3B82F6; opacity: .35; }
-.login-art h2 { font-family: var(--font-display); font-size: calc(36px + var(--fs-d)); font-weight: 700; letter-spacing: -.03em; line-height: 1.1; }
-.login-art p { color: #94A3B8; font-size: calc(15px + var(--fs-d)); line-height: 1.6; }
-.login-form { background: var(--bg); }
-.login-form form { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 32px; box-shadow: var(--shadow-pop); width: min(400px, 100%); }
-.login-form h1 { font-size: calc(24px + var(--fs-d)); letter-spacing: -.03em; }
-.login-form .btn.primary { height: 44px !important; border-radius: var(--r-md); font-size: calc(15px + var(--fs-d)); }
+/* ---- sign in (login.html, login_2fa.html, _login_art.html) ----
+   Its own blue, taken from the RIGHT NET logo: Theme Settings changes the font here, not the colours. */
+.si-page { --accent: #236AA8; --accent-hover: #1C5789; --accent-ring: rgb(47 123 189 / .3); --si-line: #A9C9E4; --si-flow: #2F7BBD; --si-art: #EDF4FA;
+  --bg: #FFFFFF; --surface: #FFFFFF; --surface-2: #EDF4FA; --text: #14263A; --text-muted: #566779; --muted: #566779; --border: #D2DCE6; --border-strong: #A9BCCE; background: var(--bg); color: var(--text); }
+:root[data-theme="dark"] .si-page { --accent: #7DB8E8; --accent-hover: #A5CFF1; --accent-ring: rgb(125 184 232 / .35); --si-line: #31536F; --si-flow: #5BA3DC; --si-art: #14222F;
+  --bg: #0F1923; --surface: #1B2B3A; --surface-2: #223547; --text: #EAF1F8; --text-muted: #A0B1C2; --muted: #A0B1C2; --border: #33475A; --border-strong: #4A647C; }
+.si { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 44fr) minmax(0, 56fr); }
+.si-art { background: var(--si-art); padding: 40px 48px 0; display: flex; flex-direction: column; overflow: hidden; }
+.si-brand { display: flex; align-items: center; gap: 16px; min-width: 0; }
+.si-brand b { font-family: var(--font-display); font-size: calc(32px + var(--fs-d)); font-weight: 700; line-height: 1.1; letter-spacing: -.02em; text-transform: uppercase; overflow-wrap: anywhere; }
+.si-logo { flex: none; width: 80px; height: 80px; padding: 9px; border-radius: 16px; background: #fff; }
+.si-logo img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.si-about { margin-top: 40px; }
+.si-about h2 { margin: 0; font-size: calc(30px + var(--fs-d)); font-weight: 700; letter-spacing: -.02em; line-height: 1.2; }
+.si-about p { margin: 10px 0 0; color: var(--text-muted); font-size: calc(15px + var(--fs-d)); line-height: 1.5; }
+.si-about ul { list-style: none; margin: 26px 0 0; padding: 0; display: grid; gap: 16px; }
+.si-about li { display: flex; align-items: center; gap: 14px; }
+.si-about li > span { flex: none; width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: var(--surface); color: var(--accent); }
+.si-about li .i { width: 21px; height: 21px; }
+.si-about li b { display: block; font-size: calc(15px + var(--fs-d)); font-weight: 600; line-height: 1.35; }
+.si-about li small { font-size: calc(13px + var(--fs-d)); color: var(--text-muted); }
+.si-net { position: relative; flex: none; height: 190px; margin: auto -48px 0; }
+.si-net > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.si-net path { vector-effect: non-scaling-stroke; }
+.si-net .ln { stroke: var(--si-line); stroke-width: 3; }
+.si-net .go { stroke: var(--si-flow); stroke-width: 5; stroke-linecap: round; stroke-dasharray: 22 218; animation: si-flow 4s linear infinite; }
+.si-net .go.b { animation-delay: -1.3s; } .si-net .go.c { animation-delay: -2.6s; }
+@keyframes si-flow { from { stroke-dashoffset: 240; } to { stroke-dashoffset: 0; } }
+.si-net .nd { position: absolute; width: 42px; height: 42px; transform: translate(-50%, -50%); border-radius: 50%; display: grid; place-items: center; background: var(--surface); border: 2px solid var(--si-flow); color: var(--accent); }
+.si-net .nd .i { width: 20px; height: 20px; }
+.si-net .nd.main { width: 54px; height: 54px; background: #236AA8; color: #fff; }
+.si-net .nd.main .i { width: 25px; height: 25px; }
+.si-form { display: grid; grid-template-rows: 1fr auto; justify-items: center; align-items: center; padding: 56px 32px 24px; }
+.si-form form { display: grid; gap: 20px; width: min(400px, 100%); }
+.si-form h1 { font-size: calc(30px + var(--fs-d)); font-weight: 700; letter-spacing: -.02em; line-height: 1.2; }
+.si-form .muted { margin: 4px 0 0; }
+.si-form .si-help { margin: 0; text-align: center; font-size: calc(13px + var(--fs-d)); }
+.si-copy { margin: 24px 0 0; font-size: calc(13px + var(--fs-d)); color: var(--text-muted); }
+.si-in { position: relative; }
+.si-in > .i { position: absolute; left: 15px; top: 50%; width: 19px; height: 19px; transform: translateY(-50%); color: var(--accent); pointer-events: none; }
+.si-in input { background: var(--surface); height: 50px; padding-left: 46px; border-radius: 12px; font-size: 16px; }
+.si-form .pw-eye { right: 7px; }
+.si-form .btn.primary { height: 52px; border-radius: 12px; font-size: calc(16px + var(--fs-d)); font-weight: 600; gap: 9px; }
+:root .si-page .si-form form .btn.primary { background: #236AA8; border-color: #236AA8; color: #fff !important; }
+:root .si-page .si-form form .btn.primary:hover { background: #1C5789 !important; border-color: #1C5789 !important; }   /* over the Theme Settings hover colour */
+@media (min-width: 901px) and (max-height: 720px) { .si-art { padding-top: 26px; } .si-about { margin-top: 24px; } .si-about ul { margin-top: 18px; gap: 11px; } .si-net { height: 150px; } }
+@media (min-width: 901px) and (max-height: 590px) { .si-net { display: none; } }
+@media (max-width: 900px) {
+  .si { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .si-art { padding: 20px 22px 0; }
+  .si-brand { gap: 13px; padding-right: 52px; }
+  .si-brand b { font-size: calc(26px + var(--fs-d)); }
+  .si-logo { width: 64px; height: 64px; padding: 7px; border-radius: 13px; }
+  .si-about { display: none; }
+  .si-net { height: 128px; width: min(520px, calc(100% + 44px)); margin: 10px -22px 0; }
+  .si-net .nd { width: 36px; height: 36px; } .si-net .nd.main { width: 44px; height: 44px; }
+  .si-net .nd .i { width: 18px; height: 18px; } .si-net .nd.main .i { width: 21px; height: 21px; }
+  .si-form { padding: 32px 22px 22px; align-items: start; }
+}
+@media (max-height: 640px) and (max-width: 900px) { .si-net { display: none; } .si-art { padding-bottom: 16px; } }
+@media (prefers-reduced-motion: reduce) { .si-net .go { animation: none; stroke-dashoffset: -60; } }
 
 /* ---- small screens (the full mobile shell is Phase 2) ---- */
 @media (max-width: 900px) { .topbar { padding: 12px 16px; } .content { padding: 20px 16px 48px; } }
@@ -1616,12 +1654,6 @@ dialog.modal.confirm-dlg { width: min(420px, calc(100vw - 24px)); }
 .pw-eye { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 36px; height: 36px; display: grid; place-items: center; background: none; border: 0; border-radius: var(--r-sm); color: var(--text-muted); cursor: pointer; }
 .pw-eye:hover { color: var(--text); background: var(--surface-2); }
 .login-theme { position: fixed; top: 14px; right: 14px; z-index: 5; }
-.login-art .rings .ra { stroke: var(--accent); }
-.login-art .rings .rb { stroke: var(--online); }
-.login-art .rings .rc { fill: var(--accent); }
-.login-mark .ring-outer { stroke: var(--accent); }
-.login-mark .ring-inner { stroke: var(--online); }
-.login-mark .ring-dot { fill: var(--accent); }
 
 /* ---- customer portal (moved from portal_base.html inline style) ---- */
 .pt { max-width: 880px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }

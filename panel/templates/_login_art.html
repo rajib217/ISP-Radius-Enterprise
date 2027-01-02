@@ -1,0 +1,29 @@
+{# Left side of the sign in pages (top strip on a phone): logo, name, what the panel does, and the line from server to homes.
+   The logo is the one uploaded in Settings > Branding, else the RIGHT NET logo that ships with the panel. #}
+{% set _si_name = 'RIGHT NET' if pwa_name in ('', 'My ISP', 'ISP Panel') else pwa_name %}
+<section class="si-art">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="si-tree" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="15" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/><path d="M12 9v3M6 15v-1a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="si-router" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 17.5h.01M11 17.5h.01M16 14v-3M12.8 8.2a4.6 4.6 0 0 1 6.4 0M10.400 5.400a8 8 0 0 1 11.200 0"/></symbol>
+    <symbol id="si-office" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16M9.500 7.500h.01M14.500 7.500h.01M9.500 11.500h.01M14.500 11.500h.01M10 21v-5h4v5"/></symbol>
+    <symbol id="si-shop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V11M19 21V11M3 7l2-4h14l2 4v1a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0zM3 7h18M10 21v-5h4v5"/></symbol>
+  </svg>
+  <div class="si-brand"><span class="si-logo"><img src="{{ brand.logo or asset('img/rightnet-logo.jpg') }}" alt=""></span><b>{{ _si_name }}</b></div>
+  <div class="si-about">
+    <h2>Run your ISP from one place</h2>
+    <p>Subscribers, billing, payments and your network, all in one dashboard.</p>
+    <ul>
+      <li><span>{{ icon('users') }}</span><div><b>Subscribers and packages</b><small>PPPoE users, packages and expiry</small></div></li>
+      <li><span>{{ icon('wallet') }}</span><div><b>Billing and payments</b><small>Invoices, bKash and reseller balance</small></div></li>
+      <li><span><svg class="i" aria-hidden="true"><use href="#si-tree"/></svg></span><div><b>Live network</b><small>Routers, OLT and live usage</small></div></li>
+    </ul>
+  </div>
+  <div class="si-net" aria-hidden="true">
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" fill="none"><path class="ln" d="M13 50H66M37 50C52 50 52 20 66 20H86M37 50C52 50 52 80 66 80H86"/><path class="go a" d="M13 50H37C52 50 52 20 66 20H86"/><path class="go b" d="M13 50H66"/><path class="go c" d="M13 50H37C52 50 52 80 66 80H86"/></svg>
+    <span class="nd main" style="left:13%;top:50%">{{ icon('server') }}</span>
+    <span class="nd" style="left:37%;top:50%"><svg class="i"><use href="#si-router"/></svg></span>
+    <span class="nd" style="left:86%;top:20%">{{ icon('home') }}</span>
+    <span class="nd" style="left:66%;top:50%"><svg class="i"><use href="#si-office"/></svg></span>
+    <span class="nd" style="left:86%;top:80%"><svg class="i"><use href="#si-shop"/></svg></span>
+  </div>
+</section>
